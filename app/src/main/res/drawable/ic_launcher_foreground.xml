@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Ledger book body (within 66dp safe zone) -->
+    <path
+        android:fillColor="#FDFBF7"
+        android:pathData="M34,27 C30.7,27 28,29.7 28,33 L28,75 C28,78.3 30.7,81 34,81 L70,81 C73.3,81 76,78.3 76,75 L76,33 C76,29.7 73.3,27 70,27 Z" />
+    <!-- Spine accent -->
+    <path
+        android:fillColor="#D9EFE6"
+        android:pathData="M34,27 L38,27 L38,81 L34,81 C30.7,81 28,78.3 28,75 L28,33 C28,29.7 30.7,27 34,27 Z" />
+    <!-- Ledger lines -->
+    <path
+        android:fillColor="#0D5C46"
+        android:pathData="M43,39 L67,39 L67,43 L43,43 Z" />
+    <path
+        android:fillColor="#0D5C46"
+        android:pathData="M43,49 L62,49 L62,53 L43,53 Z" />
+    <path
+        android:fillColor="#0D5C46"
+        android:pathData="M43,59 L55,59 L55,63 L43,63 Z" />
+    <!-- Gold receipt/installment seal -->
+    <path
+        android:fillColor="#F59E0B"
+        android:pathData="M67,56 A13,13 0 1,0 67,82 A13,13 0 1,0 67,56 Z" />
+    <!-- Crisp checkmark inside seal -->
+    <path
+        android:fillColor="#FDFBF7"
+        android:pathData="M61.5,69.5 L65.2,73.2 L73.0,64.8 L75.5,67.2 L65.2,78.2 L59.0,72.0 Z" />
+</vector>

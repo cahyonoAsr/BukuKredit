@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <cache-path
+        name="kyc_camera"
+        path="kyc_camera/" />
+    <cache-path
+        name="shared_agreements"
+        path="shared_agreements/" />
+    <cache-path
+        name="app_updates"
+        path="app_updates/" />
+    <cache-path
+        name="chat_camera_videos"
+        path="chat_camera_videos/" />
+    <cache-path
+        name="promo_cards"
+        path="promo_cards/" />
+    <files-path
+        name="online_portal_apks"
+        path="online_portal_apks/" />
+</paths>

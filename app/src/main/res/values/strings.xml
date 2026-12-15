@@ -1,0 +1,15 @@
+<resources>
+    <string name="app_name">BukuKredit</string>
+    <string name="app_tagline">Catatan Kredit Barang &amp; Arus Kas Usaha</string>
+    <string name="sign_in_google">Masuk dengan Google</string>
+    <string name="sign_out">Keluar / Ganti Akun</string>
+    <string name="reminder_channel_id">due_date_reminders_v2</string>
+    <string name="reminder_channel_name">Pengingat Jatuh Tempo</string>
+    <string name="reminder_channel_desc">Notifikasi tagihan cicilan yang jatuh tempo hari ini atau terlambat</string>
+    <string name="super_user_alert_channel_id">super_user_headsup_alerts_v3</string>
+    <string name="super_user_alert_channel_name">Notifikasi Penting Super User</string>
+    <string name="super_user_alert_channel_desc">Pop-up layar langsung untuk chat, perpanjangan sewa, pendaftaran baru, dan peringatan Super User walau aplikasi tidak digunakan</string>
+    <string name="super_admin_monitor_channel_id">super_admin_realtime_monitor</string>
+    <string name="super_admin_monitor_channel_name">Pemantau Real-Time Super User Utama</string>
+    <string name="super_admin_monitor_channel_desc">Menjaga koneksi notifikasi langsung tetap aktif di latar belakang untuk Super User Utama</string>
+</resources>

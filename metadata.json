@@ -1,0 +1,6 @@
+{
+  "name": "BukuKredit",
+  "description": "Aplikasi pencatatan usaha kredit barang dengan cicilan harian, mingguan, dan bulanan, pengingat jatuh tempo, laporan arus kas, cetak struk Bluetooth, dan backup Google Drive.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

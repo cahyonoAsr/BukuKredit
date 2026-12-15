@@ -1,0 +1,1872 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    // Master application owner (saputragadel@gmail.com) exclusively manages Super User licenses & day limits
+    function isMasterOwner() {
+      return isSignedIn() &&
+             request.auth.token.email_verified == true &&
+             request.auth.token.email.lower() == 'saputragadel@gmail.com';
+    }
+
+    function memberDocPath(workspaceId) {
+      return /databases/$(database)/documents/users/$(workspaceId)/members/$(request.auth.uid);
+    }
+
+    function hasActiveMemberDoc(workspaceId) {
+      return isSignedIn() &&
+             exists(memberDocPath(workspaceId)) &&
+             get(memberDocPath(workspaceId)).data.active == true;
+    }
+
+    function memberRole(workspaceId) {
+      return get(memberDocPath(workspaceId)).data.role;
+    }
+
+    // Single-lookup workspace role resolver to stay well below Firestore Rules' 1000-expression limit
+    function workspaceRole(workspaceId) {
+      return isOwner(workspaceId)
+        ? 'SUPER_USER'
+        : (
+            isSignedIn() &&
+            exists(memberDocPath(workspaceId)) &&
+            get(memberDocPath(workspaceId)).data.active == true
+              ? get(memberDocPath(workspaceId)).data.role
+              : ''
+          );
+    }
+
+    // Tier 1: Super User (workspace owner or explicit SUPER_USER member)
+    function isWorkspaceSuperUser(workspaceId) {
+      return isOwner(workspaceId) ||
+             (hasActiveMemberDoc(workspaceId) && memberRole(workspaceId) == 'SUPER_USER');
+    }
+
+    // Tier 2: Operator (SUPER_USER or USER)
+    function isWorkspaceOperator(workspaceId) {
+      return isOwner(workspaceId) ||
+             (hasActiveMemberDoc(workspaceId) && memberRole(workspaceId) in ['SUPER_USER', 'USER']);
+    }
+
+    // Tier 3: Any active member including field collector (SUPER_USER, USER, or COLEKTOR)
+    function isWorkspaceMember(workspaceId) {
+      return isOwner(workspaceId) ||
+             (hasActiveMemberDoc(workspaceId) && memberRole(workspaceId) in ['SUPER_USER', 'USER', 'COLEKTOR']);
+    }
+
+    function isValidUserProfile(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80 &&
+             data.email is string && data.email.size() <= 120 &&
+             data.storeName is string && data.storeName.size() >= 1 && data.storeName.size() <= 80 &&
+             data.storePhone is string && data.storePhone.size() <= 30 &&
+             data.storeAddress is string && data.storeAddress.size() <= 200 &&
+             (!('storeLogoBase64' in data) || (data.storeLogoBase64 is string && data.storeLogoBase64.size() <= 220000)) &&
+             (!('receiptFooterNote' in data) || (data.receiptFooterNote is string && data.receiptFooterNote.size() <= 200)) &&
+             (!('agreementTemplate' in data) || (data.agreementTemplate is string && data.agreementTemplate.size() <= 5000)) &&
+             (!('firstPartySignatureBase64' in data) || (data.firstPartySignatureBase64 is string && data.firstPartySignatureBase64.size() <= 120000)) &&
+             (!('defaultWitness1Name' in data) || (data.defaultWitness1Name is string && data.defaultWitness1Name.size() <= 80)) &&
+             (!('defaultWitness1SignatureBase64' in data) || (data.defaultWitness1SignatureBase64 is string && data.defaultWitness1SignatureBase64.size() <= 120000)) &&
+             (!('defaultWitness2Name' in data) || (data.defaultWitness2Name is string && data.defaultWitness2Name.size() <= 80)) &&
+             (!('defaultWitness2SignatureBase64' in data) || (data.defaultWitness2SignatureBase64 is string && data.defaultWitness2SignatureBase64.size() <= 120000)) &&
+             (!('superUserPasswordHash' in data) || (data.superUserPasswordHash is string && data.superUserPasswordHash.size() <= 128)) &&
+             (!('superUserPhone' in data) || (data.superUserPhone is string && data.superUserPhone.size() <= 30)) &&
+             (!('superUserKtpNumber' in data) || (data.superUserKtpNumber is string && data.superUserKtpNumber.size() <= 32)) &&
+             (!('superUserAddress' in data) || (data.superUserAddress is string && data.superUserAddress.size() <= 200)) &&
+             (!('superUserFacePhotoBase64' in data) || (data.superUserFacePhotoBase64 is string && data.superUserFacePhotoBase64.size() <= 250000)) &&
+             (!('superUserKtpPhotoBase64' in data) || (data.superUserKtpPhotoBase64 is string && data.superUserKtpPhotoBase64.size() <= 300000)) &&
+             (!('activeWorkspaceId' in data) || (data.activeWorkspaceId is string && data.activeWorkspaceId.size() <= 128)) &&
+             (!('activePortalStoreCode' in data) || (data.activePortalStoreCode is string && data.activePortalStoreCode.size() <= 24 && (data.activePortalStoreCode == '' || data.activePortalStoreCode.matches('^[A-Z0-9\\-]+$')))) &&
+             (!('customRegionsInitialized' in data) || data.customRegionsInitialized is bool) &&
+             (!('defaultRegionCodeForNewData' in data) || isValidRegionCode(data.defaultRegionCodeForNewData)) &&
+             (!('kolektorFollowsParentRegion' in data) || data.kolektorFollowsParentRegion is bool) &&
+             (!('allowSharedUnassignedProducts' in data) || data.allowSharedUnassignedProducts is bool) &&
+             (!('strictRegionIsolation' in data) || data.strictRegionIsolation is bool) &&
+             data.autoBackupEnabled is bool &&
+             data.reminderEnabled is bool &&
+             data.lastBackupAtMillis is int && data.lastBackupAtMillis >= 0 &&
+             data.lastBackupFileName is string && data.lastBackupFileName.size() <= 120;
+    }
+
+    function isValidRegionCode(code) {
+      return code is string &&
+             (code == '' || (code.size() >= 1 && code.size() <= 64 && code.matches('^[A-Za-z0-9_\\-]+$')));
+    }
+
+    function isValidRegionItem(data, workspaceId) {
+      return data.userId is string && data.userId == workspaceId &&
+             data.code is string && data.code.size() >= 1 && data.code.size() <= 64 &&
+             data.code.matches('^[A-Za-z0-9_\\-]+$') &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 60 &&
+             data.shortLabel is string && data.shortLabel.size() >= 1 && data.shortLabel.size() <= 16 &&
+             data.description is string && data.description.size() <= 200 &&
+             data.colorIndex is int && data.colorIndex >= 0 && data.colorIndex <= 15 &&
+             data.sortOrder is int && data.sortOrder >= 0 && data.sortOrder <= 9999;
+    }
+
+    function isValidAllowedRegionCodes(codes) {
+      return codes is list &&
+             codes.size() <= 30 &&
+             (codes.size() == 0 || isValidRegionCode(codes[0])) &&
+             (codes.size() <= 1 || isValidRegionCode(codes[1])) &&
+             (codes.size() <= 2 || isValidRegionCode(codes[2]));
+    }
+
+    function isValidStaffAccount(data, workspaceId) {
+      return data.userId is string && data.userId == workspaceId &&
+             data.username is string && data.username.size() >= 2 && data.username.size() <= 60 &&
+             (!('googleEmail' in data) || (data.googleEmail is string && data.googleEmail.size() <= 120)) &&
+             data.passwordHash is string && data.passwordHash.size() >= 16 && data.passwordHash.size() <= 128 &&
+             data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80 &&
+             data.role in ['USER', 'COLEKTOR'] &&
+             data.parentAccountId is string && data.parentAccountId.size() <= 128 &&
+             data.phone is string && data.phone.size() <= 30 &&
+             data.ktpNumber is string && data.ktpNumber.size() <= 32 &&
+             data.address is string && data.address.size() <= 200 &&
+             (!('facePhotoBase64' in data) || (data.facePhotoBase64 is string && data.facePhotoBase64.size() <= 250000)) &&
+             (!('ktpPhotoBase64' in data) || (data.ktpPhotoBase64 is string && data.ktpPhotoBase64.size() <= 300000)) &&
+             data.active is bool &&
+             (!('canCreateCustomer' in data) || data.canCreateCustomer is bool) &&
+             (!('canEditCustomer' in data) || data.canEditCustomer is bool) &&
+             (!('canCreateProduct' in data) || data.canCreateProduct is bool) &&
+             (!('canCreateCredit' in data) || data.canCreateCredit is bool) &&
+             (!('canEditAgreement' in data) || data.canEditAgreement is bool) &&
+             (!('canCancelPayment' in data) || data.canCancelPayment is bool) &&
+             (!('canViewReports' in data) || data.canViewReports is bool) &&
+             (!('canExportBackup' in data) || data.canExportBackup is bool) &&
+             (!('canAddCollector' in data) || data.canAddCollector is bool) &&
+             (!('allowedAppMode' in data) || data.allowedAppMode in ['KREDIT', 'HUTANG_PIUTANG', 'BOTH']) &&
+             (!('regionCode' in data) || isValidRegionCode(data.regionCode)) &&
+             (!('allowedRegionCodes' in data) || isValidAllowedRegionCodes(data.allowedRegionCodes));
+    }
+
+    function isValidSuperUserLicense(data) {
+      return data.email is string && data.email.size() >= 3 && data.email.size() <= 120 &&
+             data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80 &&
+             data.passwordHash is string && data.passwordHash.size() <= 128 &&
+             data.phone is string && data.phone.size() <= 30 &&
+             data.notes is string && data.notes.size() <= 200 &&
+             data.durationDays is int && data.durationDays >= 1 && data.durationDays <= 3650 &&
+             data.expiresAtMillis is int && data.expiresAtMillis > 0 &&
+             data.active is bool &&
+             data.managedByEmail is string && data.managedByEmail == 'saputragadel@gmail.com' &&
+             (!('allowedAppMode' in data) || data.allowedAppMode in ['KREDIT', 'HUTANG_PIUTANG', 'BOTH']) &&
+             (!('maxStaffAccounts' in data) || (data.maxStaffAccounts is int && data.maxStaffAccounts >= 0 && data.maxStaffAccounts <= 500)) &&
+             (!('canExportBackup' in data) || data.canExportBackup is bool) &&
+             (!('canUseCalculator' in data) || data.canUseCalculator is bool) &&
+             (!('suspendReason' in data) || (data.suspendReason is string && data.suspendReason.size() <= 200)) &&
+             (!('adminTag' in data) || (data.adminTag is string && data.adminTag.size() <= 40)) &&
+             (!('allowedAiFeatures' in data) || (data.allowedAiFeatures is list && data.allowedAiFeatures.size() <= 40)) &&
+             (!('firebaseAppCheckDebugToken' in data) || (data.firebaseAppCheckDebugToken is string && data.firebaseAppCheckDebugToken.size() <= 64));
+    }
+
+    function isValidSuperUserRequest(data) {
+      return data.requesterUid is string && isValidId(data.requesterUid) &&
+             data.email is string && data.email.size() >= 3 && data.email.size() <= 120 &&
+             data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80 &&
+             data.passwordHash is string && data.passwordHash.size() >= 16 && data.passwordHash.size() <= 128 &&
+             data.requestedDays is int && data.requestedDays >= 1 && data.requestedDays <= 3650 &&
+             data.whatsappNumber is string && data.whatsappNumber.size() >= 4 && data.whatsappNumber.size() <= 30 &&
+             data.status in ['PENDING', 'APPROVED', 'REJECTED'] &&
+             data.reviewedByEmail is string && data.reviewedByEmail.size() <= 120 &&
+             data.reviewedAtMillis is int && data.reviewedAtMillis >= 0;
+    }
+
+    function isValidSuperUserChat(data) {
+      return data.senderUid is string && isValidId(data.senderUid) &&
+             data.senderEmail is string && data.senderEmail.size() >= 3 && data.senderEmail.size() <= 120 &&
+             data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 80 &&
+             data.targetEmail is string && data.targetEmail.size() >= 3 && data.targetEmail.size() <= 120 &&
+             data.targetName is string && data.targetName.size() >= 1 && data.targetName.size() <= 80 &&
+             data.visibleToEmails is list && data.visibleToEmails.size() == 2 &&
+             data.visibleToEmails[0] is string && data.visibleToEmails[0].size() >= 3 && data.visibleToEmails[0].size() <= 120 &&
+             data.visibleToEmails[1] is string && data.visibleToEmails[1].size() >= 3 && data.visibleToEmails[1].size() <= 120 &&
+             data.messageText is string && data.messageText.size() <= 1000 &&
+             (!('mediaType' in data) || data.mediaType in ['NONE', 'IMAGE', 'VIDEO']) &&
+             (!('mediaBase64' in data) || (data.mediaBase64 is string && data.mediaBase64.size() <= 700000)) &&
+             (!('videoThumbBase64' in data) || (data.videoThumbBase64 is string && data.videoThumbBase64.size() <= 100000)) &&
+             (!('mediaFileName' in data) || (data.mediaFileName is string && data.mediaFileName.size() <= 120)) &&
+             (!('mediaDurationMs' in data) || (data.mediaDurationMs is int && data.mediaDurationMs >= 0 && data.mediaDurationMs <= 3600000)) &&
+             (!('readByEmails' in data) || (data.readByEmails is list && data.readByEmails.size() <= 100)) &&
+             (!('readAtMillis' in data) || (data.readAtMillis is int && data.readAtMillis >= 0)) &&
+             (!('isAutoReply' in data) || data.isAutoReply is bool) &&
+             (
+               data.messageText.size() >= 1 ||
+               ('mediaType' in data && data.mediaType in ['IMAGE', 'VIDEO'] && 'mediaBase64' in data && data.mediaBase64.size() >= 10)
+             ) &&
+             data.sentAtMillis is int && data.sentAtMillis > 0;
+    }
+
+    function isValidSuperUserBillingConfig(data) {
+      return data.bankName is string && data.bankName.size() <= 80 &&
+             data.accountNumber is string && data.accountNumber.size() <= 60 &&
+             data.accountHolderName is string && data.accountHolderName.size() <= 80 &&
+             data.otherPaymentMethods is string && data.otherPaymentMethods.size() <= 600 &&
+             data.priceNote is string && data.priceNote.size() <= 600 &&
+             (!('dailyPriceRupiah' in data) || (data.dailyPriceRupiah is int && data.dailyPriceRupiah >= 0 && data.dailyPriceRupiah <= 100000000)) &&
+             data.whatsappContact is string && data.whatsappContact.size() <= 30 &&
+             data.qrisPhotoBase64 is string && data.qrisPhotoBase64.size() <= 250000 &&
+             data.managedByEmail is string && data.managedByEmail == 'saputragadel@gmail.com' &&
+             (!('allowNewRegistrations' in data) || data.allowNewRegistrations is bool) &&
+             (!('defaultTrialDays' in data) || (data.defaultTrialDays is int && data.defaultTrialDays >= 1 && data.defaultTrialDays <= 365)) &&
+             (!('maintenanceMode' in data) || data.maintenanceMode is bool) &&
+             (!('maintenanceMessage' in data) || (data.maintenanceMessage is string && data.maintenanceMessage.size() <= 300)) &&
+             (!('globalAnnouncement' in data) || (data.globalAnnouncement is string && data.globalAnnouncement.size() <= 400)) &&
+             (!('expiryWarningDays' in data) || (data.expiryWarningDays is int && data.expiryWarningDays >= 1 && data.expiryWarningDays <= 30)) &&
+             (!('autoReplyEnabled' in data) || data.autoReplyEnabled is bool) &&
+             (!('autoReplyMessage' in data) || (data.autoReplyMessage is string && data.autoReplyMessage.size() <= 500));
+    }
+
+    function isValidSuperUserRenewal(data) {
+      return data.requesterUid is string && isValidId(data.requesterUid) &&
+             data.email is string && data.email.size() >= 3 && data.email.size() <= 120 &&
+             data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80 &&
+             data.requestedDays is int && data.requestedDays >= 1 && data.requestedDays <= 3650 &&
+             data.amountPaid is int && data.amountPaid >= 0 &&
+             data.paymentMethod is string && data.paymentMethod.size() >= 1 && data.paymentMethod.size() <= 60 &&
+             data.senderAccountName is string && data.senderAccountName.size() <= 80 &&
+             data.notes is string && data.notes.size() <= 300 &&
+             data.proofPhotoBase64 is string && data.proofPhotoBase64.size() >= 10 && data.proofPhotoBase64.size() <= 300000 &&
+             data.status in ['PENDING', 'APPROVED', 'REJECTED'] &&
+             data.reviewedByEmail is string && data.reviewedByEmail.size() <= 120 &&
+             data.reviewedAtMillis is int && data.reviewedAtMillis >= 0;
+    }
+
+    function isValidAppUpdateRelease(data) {
+      return data.versionName is string && data.versionName.size() >= 1 && data.versionName.size() <= 40 &&
+             data.versionCode is int && data.versionCode >= 1 && data.versionCode <= 1000000 &&
+             data.apkFileName is string && data.apkFileName.size() >= 1 && data.apkFileName.size() <= 160 &&
+             data.apkFileSizeBytes is int && data.apkFileSizeBytes >= 0 && data.apkFileSizeBytes <= 2147483647 &&
+             data.downloadUrl is string && data.downloadUrl.size() >= 8 && data.downloadUrl.size() <= 1200 &&
+             data.downloadUrl.matches('^https://.+') &&
+             data.releaseNotes is string && data.releaseNotes.size() <= 1500 &&
+             data.mandatory is bool &&
+             data.active is bool &&
+             data.publishedByEmail is string && data.publishedByEmail == 'saputragadel@gmail.com' &&
+             data.publishedAtMillis is int && data.publishedAtMillis > 0;
+    }
+
+    function isValidOnlinePortalApkRelease(data) {
+      return data.versionName is string && data.versionName.size() >= 1 && data.versionName.size() <= 40 &&
+             data.versionCode is int && data.versionCode >= 1 && data.versionCode <= 1000000 &&
+             data.apkFileName is string && data.apkFileName.size() >= 1 && data.apkFileName.size() <= 160 &&
+             data.apkFileSizeBytes is int && data.apkFileSizeBytes >= 0 && data.apkFileSizeBytes <= 2147483647 &&
+             data.downloadUrl is string && data.downloadUrl.size() >= 8 && data.downloadUrl.size() <= 1200 &&
+             data.downloadUrl.matches('^https://.+') &&
+             data.releaseNotes is string && data.releaseNotes.size() <= 1500 &&
+             data.active is bool &&
+             data.publishedByEmail is string && data.publishedByEmail == 'saputragadel@gmail.com' &&
+             data.publishedAtMillis is int && data.publishedAtMillis > 0;
+    }
+
+    function isValidWorkspaceMember(data, workspaceId, memberUid) {
+      return data.workspaceId is string && data.workspaceId == workspaceId &&
+             data.memberUid is string && data.memberUid == memberUid &&
+             data.email is string && data.email.size() <= 120 &&
+             data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80 &&
+             data.role in ['SUPER_USER', 'USER', 'COLEKTOR'] &&
+             data.inviteId is string && data.inviteId.size() <= 128 &&
+             data.active is bool;
+    }
+
+    function isValidWorkspaceInvite(data) {
+      return data.workspaceId is string && isValidId(data.workspaceId) &&
+             data.workspaceName is string && data.workspaceName.size() >= 1 && data.workspaceName.size() <= 80 &&
+             data.invitedByUid is string && isValidId(data.invitedByUid) &&
+             data.invitedByEmail is string && data.invitedByEmail.size() <= 120 &&
+             data.adminUids is list && data.adminUids.size() >= 1 && data.adminUids.size() <= 20 &&
+             data.adminUids[0] is string &&
+             data.targetEmail is string && data.targetEmail.size() >= 3 && data.targetEmail.size() <= 120 &&
+             data.targetName is string && data.targetName.size() >= 1 && data.targetName.size() <= 80 &&
+             data.role in ['SUPER_USER', 'USER', 'COLEKTOR'] &&
+             data.status in ['PENDING', 'ACCEPTED', 'REVOKED'] &&
+             data.acceptedUid is string && data.acceptedUid.size() <= 128;
+    }
+
+    function isValidJoinedWorkspace(data, userId, workspaceId) {
+      return data.userId is string && data.userId == userId &&
+             data.workspaceId is string && data.workspaceId == workspaceId &&
+             data.workspaceName is string && data.workspaceName.size() >= 1 && data.workspaceName.size() <= 80 &&
+             data.role in ['SUPER_USER', 'USER', 'COLEKTOR'] &&
+             data.inviteId is string && data.inviteId.size() >= 1 && data.inviteId.size() <= 128;
+    }
+
+    function isValidCustomer(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             (!('ownerAccountId' in data) || (data.ownerAccountId is string && data.ownerAccountId.size() <= 128)) &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
+             (!('ktpNumber' in data) || (data.ktpNumber is string && data.ktpNumber.size() <= 32)) &&
+             data.phone is string && data.phone.size() <= 30 &&
+             data.address is string && data.address.size() <= 200 &&
+             data.notes is string && data.notes.size() <= 200 &&
+             (!('facePhotoBase64' in data) || (data.facePhotoBase64 is string && data.facePhotoBase64.size() <= 250000)) &&
+             (!('ktpPhotoBase64' in data) || (data.ktpPhotoBase64 is string && data.ktpPhotoBase64.size() <= 300000)) &&
+             (!('signatureBase64' in data) || (data.signatureBase64 is string && data.signatureBase64.size() <= 120000)) &&
+             (!('googleEmail' in data) || (data.googleEmail is string && data.googleEmail.size() <= 120)) &&
+             (!('googleUid' in data) || (data.googleUid is string && data.googleUid.size() <= 128)) &&
+             (!('creditLimitRupiah' in data) || (data.creditLimitRupiah is int && data.creditLimitRupiah >= 0 && data.creditLimitRupiah <= 10000000000)) &&
+             (!('onlinePortalEnabled' in data) || data.onlinePortalEnabled is bool) &&
+             (!('appMode' in data) || data.appMode in ['KREDIT', 'HUTANG_PIUTANG']) &&
+             (!('regionCode' in data) || isValidRegionCode(data.regionCode));
+    }
+
+    function isValidProduct(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             (!('ownerAccountId' in data) || (data.ownerAccountId is string && data.ownerAccountId.size() <= 128)) &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 100 &&
+             data.category is string && data.category.size() <= 60 &&
+             data.cashPrice is int && data.cashPrice >= 0 &&
+             (!('creditMarginPercent' in data) || (data.creditMarginPercent is number && data.creditMarginPercent >= 0 && data.creditMarginPercent <= 1000)) &&
+             data.defaultCreditPrice is int && data.defaultCreditPrice >= 0 &&
+             data.stock is int && data.stock >= 0 &&
+             (!('photoBase64' in data) || (data.photoBase64 is string && data.photoBase64.size() <= 250000)) &&
+             (!('appMode' in data) || data.appMode in ['KREDIT', 'HUTANG_PIUTANG']) &&
+             (!('regionCode' in data) || isValidRegionCode(data.regionCode));
+    }
+
+    function isValidCredit(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             (!('ownerAccountId' in data) || (data.ownerAccountId is string && data.ownerAccountId.size() <= 128)) &&
+             (!('assignedCollectorId' in data) || (data.assignedCollectorId is string && data.assignedCollectorId.size() <= 128)) &&
+             data.customerId is string && data.customerId.size() >= 1 && data.customerId.size() <= 128 &&
+             data.customerName is string && data.customerName.size() >= 1 && data.customerName.size() <= 80 &&
+             data.customerPhone is string && data.customerPhone.size() <= 30 &&
+             (!('customerKtpNumber' in data) || (data.customerKtpNumber is string && data.customerKtpNumber.size() <= 32)) &&
+             (!('customerGoogleEmail' in data) || (data.customerGoogleEmail is string && data.customerGoogleEmail.size() <= 120)) &&
+             (!('customerGoogleUid' in data) || (data.customerGoogleUid is string && data.customerGoogleUid.size() <= 128)) &&
+             data.productId is string && data.productId.size() >= 1 && data.productId.size() <= 128 &&
+             data.productName is string && data.productName.size() >= 1 && data.productName.size() <= 100 &&
+             (!('contractType' in data) || data.contractType in ['KREDIT', 'HUTANG']) &&
+             (!('appMode' in data) || data.appMode in ['KREDIT', 'HUTANG_PIUTANG']) &&
+             (!('regionCode' in data) || isValidRegionCode(data.regionCode)) &&
+             data.totalPrice is int && data.totalPrice > 0 &&
+             data.downPayment is int && data.downPayment >= 0 && data.downPayment <= data.totalPrice &&
+             data.principalFinanced is int && data.principalFinanced >= 0 &&
+             data.frequency in ['DAILY', 'WEEKLY', 'MONTHLY'] &&
+             data.totalInstallments is int && data.totalInstallments >= 1 && data.totalInstallments <= 3650 &&
+             data.installmentAmount is int && data.installmentAmount > 0 &&
+             data.paidInstallments is int && data.paidInstallments >= 0 &&
+             data.paidInstallmentsAmount is int && data.paidInstallmentsAmount >= 0 &&
+             data.remainingBalance is int && data.remainingBalance >= 0 &&
+             data.startDateMillis is int && data.startDateMillis > 0 &&
+             data.nextDueDateMillis is int && data.nextDueDateMillis >= 0 &&
+             (!('finalDueDateMillis' in data) || (data.finalDueDateMillis is int && data.finalDueDateMillis >= 0)) &&
+             data.status in ['ACTIVE', 'PAID_OFF'] &&
+             (!('handoverPhotoBase64' in data) || (data.handoverPhotoBase64 is string && data.handoverPhotoBase64.size() <= 250000)) &&
+             (!('agreementTemplateId' in data) || (data.agreementTemplateId is string && data.agreementTemplateId.size() <= 60)) &&
+             (!('agreementText' in data) || (data.agreementText is string && data.agreementText.size() <= 6000)) &&
+             (!('customerSignatureBase64' in data) || (data.customerSignatureBase64 is string && data.customerSignatureBase64.size() <= 120000)) &&
+             (!('firstPartySignatureBase64' in data) || (data.firstPartySignatureBase64 is string && data.firstPartySignatureBase64.size() <= 120000)) &&
+             (!('witness1Name' in data) || (data.witness1Name is string && data.witness1Name.size() <= 80)) &&
+             (!('witness1SignatureBase64' in data) || (data.witness1SignatureBase64 is string && data.witness1SignatureBase64.size() <= 120000)) &&
+             (!('witness2Name' in data) || (data.witness2Name is string && data.witness2Name.size() <= 80)) &&
+             (!('witness2SignatureBase64' in data) || (data.witness2SignatureBase64 is string && data.witness2SignatureBase64.size() <= 120000)) &&
+             (!('agreementSignedAtMillis' in data) || (data.agreementSignedAtMillis is int && data.agreementSignedAtMillis >= 0));
+    }
+
+    function canUpdateCreditFields(userId) {
+      let role = workspaceRole(userId);
+      let changed = incoming().diff(existing()).affectedKeys();
+      return role == 'SUPER_USER'
+        ? (
+            // SUPER_USER: installment progress, cancellation, agreement/region metadata, or full financial/schedule detail edit
+            incoming().customerId == existing().customerId &&
+            incoming().productId == existing().productId &&
+            changed.hasOnly([
+              'customerName', 'productName', 'customerPhone', 'customerKtpNumber',
+              'customerGoogleEmail', 'customerGoogleUid',
+              'totalPrice', 'downPayment', 'principalFinanced',
+              'frequency', 'totalInstallments', 'installmentAmount',
+              'paidInstallments', 'paidInstallmentsAmount', 'remainingBalance',
+              'nextDueDateMillis', 'finalDueDateMillis', 'status',
+              'regionCode', 'assignedCollectorId',
+              'handoverPhotoBase64', 'agreementTemplateId', 'agreementText',
+              'customerSignatureBase64', 'firstPartySignatureBase64',
+              'witness1Name', 'witness1SignatureBase64',
+              'witness2Name', 'witness2SignatureBase64',
+              'agreementSignedAtMillis', 'updatedAt'
+            ])
+          )
+        : (
+            role == 'USER'
+              ? (
+                  (
+                    // Payment progression or cancellation (never financial terms)
+                    changed.hasOnly([
+                      'paidInstallments', 'paidInstallmentsAmount', 'remainingBalance',
+                      'nextDueDateMillis', 'status', 'updatedAt'
+                    ]) &&
+                    (
+                      (
+                        existing().status != 'PAID_OFF' &&
+                        incoming().remainingBalance <= existing().remainingBalance &&
+                        incoming().paidInstallments >= existing().paidInstallments
+                      ) ||
+                      incoming().remainingBalance <= incoming().principalFinanced
+                    )
+                  ) ||
+                  // Agreement / handover / schedule / region metadata edit
+                  changed.hasOnly([
+                    'assignedCollectorId', 'regionCode', 'nextDueDateMillis', 'finalDueDateMillis',
+                    'customerPhone', 'customerKtpNumber', 'customerGoogleEmail', 'customerGoogleUid',
+                    'handoverPhotoBase64',
+                    'agreementTemplateId', 'agreementText',
+                    'customerSignatureBase64', 'firstPartySignatureBase64',
+                    'witness1Name', 'witness1SignatureBase64',
+                    'witness2Name', 'witness2SignatureBase64',
+                    'agreementSignedAtMillis', 'updatedAt'
+                  ])
+                )
+              : (
+                  role == 'COLEKTOR' &&
+                  existing().status != 'PAID_OFF' &&
+                  changed.hasOnly([
+                    'paidInstallments', 'paidInstallmentsAmount', 'remainingBalance',
+                    'nextDueDateMillis', 'status', 'updatedAt'
+                  ]) &&
+                  incoming().remainingBalance <= existing().remainingBalance &&
+                  incoming().paidInstallments >= existing().paidInstallments
+                )
+          );
+    }
+
+    function isValidPayment(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             (!('ownerAccountId' in data) || (data.ownerAccountId is string && data.ownerAccountId.size() <= 128)) &&
+             data.receiptNumber is string && data.receiptNumber.size() >= 1 && data.receiptNumber.size() <= 40 &&
+             data.entryType in ['INSTALLMENT', 'DOWN_PAYMENT', 'OTHER_INCOME', 'EXPENSE'] &&
+             data.direction in ['IN', 'OUT'] &&
+             data.creditId is string && data.creditId.size() <= 128 &&
+             data.customerId is string && data.customerId.size() <= 128 &&
+             data.customerName is string && data.customerName.size() <= 80 &&
+             (!('customerGoogleEmail' in data) || (data.customerGoogleEmail is string && data.customerGoogleEmail.size() <= 120)) &&
+             (!('customerGoogleUid' in data) || (data.customerGoogleUid is string && data.customerGoogleUid.size() <= 128)) &&
+             data.productName is string && data.productName.size() <= 100 &&
+             data.installmentNumber is int && data.installmentNumber >= 0 &&
+             data.totalInstallments is int && data.totalInstallments >= 0 &&
+             data.amount is int && data.amount > 0 &&
+             data.remainingAfterPayment is int && data.remainingAfterPayment >= 0 &&
+             data.paymentMethod in ['TUNAI', 'TRANSFER', 'QRIS'] &&
+             data.notes is string && data.notes.size() <= 200 &&
+             data.paidAtMillis is int && data.paidAtMillis > 0 &&
+             (!('nextDueDateMillis' in data) || (data.nextDueDateMillis is int && data.nextDueDateMillis >= 0)) &&
+             (!('finalDueDateMillis' in data) || (data.finalDueDateMillis is int && data.finalDueDateMillis >= 0)) &&
+             (!('recordedByUid' in data) || (data.recordedByUid is string && data.recordedByUid.size() <= 128)) &&
+             (!('recordedByAccountId' in data) || (data.recordedByAccountId is string && data.recordedByAccountId.size() <= 128)) &&
+             (!('recordedByName' in data) || (data.recordedByName is string && data.recordedByName.size() <= 80)) &&
+             (!('appMode' in data) || data.appMode in ['KREDIT', 'HUTANG_PIUTANG']) &&
+             (!('regionCode' in data) || isValidRegionCode(data.regionCode));
+    }
+
+    function isValidDailyRemittance(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.ownerAccountId is string && data.ownerAccountId.size() <= 128 &&
+             data.appMode in ['KREDIT', 'HUTANG_PIUTANG'] &&
+             isValidRegionCode(data.regionCode) &&
+             data.senderAccountId is string && data.senderAccountId.size() >= 1 && data.senderAccountId.size() <= 128 &&
+             data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 80 &&
+             data.senderRole in ['USER', 'COLEKTOR'] &&
+             data.remittanceDateMillis is int && data.remittanceDateMillis > 0 &&
+             data.submittedAtMillis is int && data.submittedAtMillis > 0 &&
+             data.expectedCollectionAmount is int && data.expectedCollectionAmount >= 0 &&
+             data.amountSubmitted is int && data.amountSubmitted > 0 &&
+             data.differenceAmount is int &&
+             data.paymentMethod in ['TUNAI', 'TRANSFER', 'QRIS'] &&
+             data.notes is string && data.notes.size() <= 300 &&
+             (!('proofPhotoBase64' in data) || (data.proofPhotoBase64 is string && data.proofPhotoBase64.size() <= 300000)) &&
+             data.status in ['PENDING', 'VERIFIED', 'REJECTED'] &&
+             data.verifiedByName is string && data.verifiedByName.size() <= 80 &&
+             data.verifiedAtMillis is int && data.verifiedAtMillis >= 0 &&
+             data.rejectionNote is string && data.rejectionNote.size() <= 300 &&
+             (!('recordedByUid' in data) || (data.recordedByUid is string && data.recordedByUid.size() <= 128));
+    }
+
+    function hasVerifiedEmail() {
+      return isSignedIn() &&
+             request.auth.token.email_verified == true &&
+             request.auth.token.email is string &&
+             request.auth.token.email.size() >= 3;
+    }
+
+    function isStoreAcceptingOnline(workspaceId) {
+      return exists(/databases/$(database)/documents/onlineStoreDirectory/$(workspaceId)) &&
+             get(/databases/$(database)/documents/onlineStoreDirectory/$(workspaceId)).data.acceptingOnlineApplications == true;
+    }
+
+    function isValidOnlineStoreDirectory(data, workspaceId) {
+      return data.workspaceId is string && data.workspaceId == workspaceId &&
+             data.storeCode is string && data.storeCode.size() >= 3 && data.storeCode.size() <= 24 &&
+             data.storeCode.matches('^[A-Z0-9\\-]+$') &&
+             data.storeName is string && data.storeName.size() >= 1 && data.storeName.size() <= 80 &&
+             data.storePhone is string && data.storePhone.size() <= 30 &&
+             data.storeAddress is string && data.storeAddress.size() <= 200 &&
+             data.storeDescription is string && data.storeDescription.size() <= 400 &&
+             (!('storeLogoBase64' in data) || (data.storeLogoBase64 is string && data.storeLogoBase64.size() <= 220000)) &&
+             data.acceptingOnlineApplications is bool &&
+             data.allowCreditOnline is bool &&
+             data.allowLoanOnline is bool &&
+             data.defaultCustomerLimitRupiah is int && data.defaultCustomerLimitRupiah >= 0 && data.defaultCustomerLimitRupiah <= 10000000000 &&
+             data.maxTenorInstallments is int && data.maxTenorInstallments >= 1 && data.maxTenorInstallments <= 365 &&
+             data.loanAdminMarginPercent is number && data.loanAdminMarginPercent >= 0 && data.loanAdminMarginPercent <= 500 &&
+             (!('calcDailyPercentPerDay' in data) || (data.calcDailyPercentPerDay is number && data.calcDailyPercentPerDay >= 0 && data.calcDailyPercentPerDay <= 500)) &&
+             (!('calcWeeklyPercentPer7Days' in data) || (data.calcWeeklyPercentPer7Days is number && data.calcWeeklyPercentPer7Days >= 0 && data.calcWeeklyPercentPer7Days <= 500)) &&
+             (!('calcMonthlyPercentPer30Days' in data) || (data.calcMonthlyPercentPer30Days is number && data.calcMonthlyPercentPer30Days >= 0 && data.calcMonthlyPercentPer30Days <= 500)) &&
+             (!('calcMarginBasis' in data) || data.calcMarginBasis in ['FROM_CASH_PRICE', 'FROM_FINANCED_PRINCIPAL']) &&
+             (!('calcRoundToThousand' in data) || data.calcRoundToThousand is bool) &&
+             data.agreementNote is string && data.agreementNote.size() <= 1000;
+    }
+
+    function isValidCustomerPortalAccount(data) {
+      return data.uid is string && isValidId(data.uid) &&
+             data.email is string && data.email.size() >= 3 && data.email.size() <= 120 &&
+             data.workspaceId is string && isValidId(data.workspaceId) &&
+             data.storeCode is string && data.storeCode.size() <= 24 &&
+             data.storeName is string && data.storeName.size() <= 80 &&
+             data.linkedCustomerId is string && data.linkedCustomerId.size() <= 128 &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
+             data.ktpNumber is string && data.ktpNumber.size() <= 32 &&
+             data.phone is string && data.phone.size() >= 4 && data.phone.size() <= 30 &&
+             data.address is string && data.address.size() <= 200 &&
+             (!('regionCode' in data) || isValidRegionCode(data.regionCode)) &&
+             (!('notes' in data) || (data.notes is string && data.notes.size() <= 200)) &&
+             (!('facePhotoBase64' in data) || (data.facePhotoBase64 is string && data.facePhotoBase64.size() <= 250000)) &&
+             (!('ktpPhotoBase64' in data) || (data.ktpPhotoBase64 is string && data.ktpPhotoBase64.size() <= 300000)) &&
+             (!('signatureBase64' in data) || (data.signatureBase64 is string && data.signatureBase64.size() <= 120000)) &&
+             data.creditLimitRupiah is int && data.creditLimitRupiah >= 0 && data.creditLimitRupiah <= 10000000000 &&
+             data.portalStatus in ['ACTIVE', 'PENDING_REVIEW', 'SUSPENDED', 'REMOVED'];
+    }
+
+    function isValidOnlineApplication(data, workspaceId) {
+      return data.workspaceId is string && data.workspaceId == workspaceId &&
+             data.applicantUid is string && isValidId(data.applicantUid) &&
+             data.applicantEmail is string && data.applicantEmail.size() >= 3 && data.applicantEmail.size() <= 120 &&
+             data.linkedCustomerId is string && data.linkedCustomerId.size() <= 128 &&
+             data.applicantName is string && data.applicantName.size() >= 1 && data.applicantName.size() <= 80 &&
+             data.applicantKtpNumber is string && data.applicantKtpNumber.size() >= 8 && data.applicantKtpNumber.size() <= 32 &&
+             data.applicantPhone is string && data.applicantPhone.size() >= 4 && data.applicantPhone.size() <= 30 &&
+             data.applicantAddress is string && data.applicantAddress.size() >= 3 && data.applicantAddress.size() <= 200 &&
+             (!('applicantFacePhotoBase64' in data) || (data.applicantFacePhotoBase64 is string && data.applicantFacePhotoBase64.size() <= 250000)) &&
+             (!('applicantKtpPhotoBase64' in data) || (data.applicantKtpPhotoBase64 is string && data.applicantKtpPhotoBase64.size() <= 300000)) &&
+             (!('applicantSignatureBase64' in data) || (data.applicantSignatureBase64 is string && data.applicantSignatureBase64.size() <= 120000)) &&
+             data.contractType in ['KREDIT', 'HUTANG'] &&
+             data.productId is string && data.productId.size() >= 1 && data.productId.size() <= 128 &&
+             data.productName is string && data.productName.size() >= 1 && data.productName.size() <= 100 &&
+             data.requestedPrice is int && data.requestedPrice > 0 && data.requestedPrice <= 10000000000 &&
+             data.downPayment is int && data.downPayment >= 0 && data.downPayment <= data.requestedPrice &&
+             data.principalFinanced is int && data.principalFinanced >= 0 && data.principalFinanced <= data.requestedPrice &&
+             data.frequency in ['DAILY', 'WEEKLY', 'MONTHLY'] &&
+             data.totalInstallments is int && data.totalInstallments >= 1 && data.totalInstallments <= 365 &&
+             data.estimatedInstallmentAmount is int && data.estimatedInstallmentAmount > 0 &&
+             data.purposeNote is string && data.purposeNote.size() <= 300 &&
+             data.agreementAccepted is bool && data.agreementAccepted == true &&
+             data.status in ['PENDING', 'APPROVED', 'REJECTED', 'CANCELLED'] &&
+             data.reviewNote is string && data.reviewNote.size() <= 300 &&
+             data.reviewedByName is string && data.reviewedByName.size() <= 80 &&
+             data.reviewedAtMillis is int && data.reviewedAtMillis >= 0 &&
+             data.approvedCreditId is string && data.approvedCreditId.size() <= 128;
+    }
+
+    function isValidProfileChangeRequest(data, workspaceId) {
+      return data.workspaceId is string && data.workspaceId == workspaceId &&
+             data.customerUid is string && isValidId(data.customerUid) &&
+             data.customerEmail is string && data.customerEmail.size() >= 3 && data.customerEmail.size() <= 120 &&
+             data.oldName is string && data.oldName.size() <= 80 &&
+             data.oldKtpNumber is string && data.oldKtpNumber.size() <= 32 &&
+             data.oldPhone is string && data.oldPhone.size() <= 30 &&
+             data.oldAddress is string && data.oldAddress.size() <= 200 &&
+             isValidRegionCode(data.oldRegionCode) &&
+             data.oldNotes is string && data.oldNotes.size() <= 200 &&
+             data.oldFacePhotoChanged is bool &&
+             data.oldKtpPhotoChanged is bool &&
+             data.oldSignatureChanged is bool &&
+             data.newName is string && data.newName.size() >= 2 && data.newName.size() <= 80 &&
+             data.newKtpNumber is string && data.newKtpNumber.size() == 16 &&
+             data.newPhone is string && data.newPhone.size() >= 6 && data.newPhone.size() <= 30 &&
+             data.newAddress is string && data.newAddress.size() >= 4 && data.newAddress.size() <= 200 &&
+             data.newRegionCode is string && data.newRegionCode.size() >= 1 && isValidRegionCode(data.newRegionCode) &&
+             data.newNotes is string && data.newNotes.size() >= 2 && data.newNotes.size() <= 200 &&
+             data.newFacePhotoBase64 is string && data.newFacePhotoBase64.size() >= 1 && data.newFacePhotoBase64.size() <= 250000 &&
+             data.newKtpPhotoBase64 is string && data.newKtpPhotoBase64.size() >= 1 && data.newKtpPhotoBase64.size() <= 300000 &&
+             data.newSignatureBase64 is string && data.newSignatureBase64.size() >= 1 && data.newSignatureBase64.size() <= 120000 &&
+             data.changeSummary is string && data.changeSummary.size() >= 1 && data.changeSummary.size() <= 300 &&
+             data.status in ['PENDING', 'APPROVED', 'REJECTED', 'CANCELLED'] &&
+             data.reviewNote is string && data.reviewNote.size() <= 300 &&
+             data.reviewedByName is string && data.reviewedByName.size() <= 80 &&
+             data.reviewedAtMillis is int && data.reviewedAtMillis >= 0;
+    }
+
+    // Public store directory for Online Credit & Loan Customer Portal (non-PII store metadata only)
+    match /onlineStoreDirectory/{workspaceId} {
+      allow get: if isSignedIn() && isValidId(workspaceId);
+      allow list: if isSignedIn();
+
+      allow create: if isWorkspaceSuperUser(workspaceId) &&
+                       isValidId(workspaceId) &&
+                       isValidOnlineStoreDirectory(incoming(), workspaceId) &&
+                       incoming().keys().hasAll([
+                         'workspaceId', 'storeCode', 'storeName', 'storePhone', 'storeAddress',
+                         'storeDescription', 'acceptingOnlineApplications', 'allowCreditOnline',
+                         'allowLoanOnline', 'defaultCustomerLimitRupiah', 'maxTenorInstallments',
+                         'loanAdminMarginPercent', 'agreementNote', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'workspaceId', 'storeCode', 'storeName', 'storePhone', 'storeAddress',
+                         'storeDescription', 'storeLogoBase64', 'acceptingOnlineApplications',
+                         'allowCreditOnline', 'allowLoanOnline', 'defaultCustomerLimitRupiah',
+                         'maxTenorInstallments', 'loanAdminMarginPercent',
+                         'calcDailyPercentPerDay', 'calcWeeklyPercentPer7Days', 'calcMonthlyPercentPer30Days',
+                         'calcMarginBasis', 'calcRoundToThousand',
+                         'agreementNote', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time;
+
+      allow update: if isWorkspaceSuperUser(workspaceId) &&
+                       isValidId(workspaceId) &&
+                       isValidOnlineStoreDirectory(incoming(), workspaceId) &&
+                       incoming().workspaceId == existing().workspaceId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'storeCode', 'storeName', 'storePhone', 'storeAddress',
+                         'storeDescription', 'storeLogoBase64', 'acceptingOnlineApplications',
+                         'allowCreditOnline', 'allowLoanOnline', 'defaultCustomerLimitRupiah',
+                         'maxTenorInstallments', 'loanAdminMarginPercent',
+                         'calcDailyPercentPerDay', 'calcWeeklyPercentPer7Days', 'calcMonthlyPercentPer30Days',
+                         'calcMarginBasis', 'calcRoundToThousand',
+                         'agreementNote', 'updatedAt'
+                       ]);
+
+      allow delete: if isWorkspaceSuperUser(workspaceId) && isValidId(workspaceId);
+    }
+
+    // Online Customer Portal accounts (keyed by customer Google Auth UID; limits controlled by store)
+    match /customerPortalAccounts/{customerUid} {
+      allow get: if isValidId(customerUid) &&
+                    (
+                      isOwner(customerUid) ||
+                      isWorkspaceOperator(existing().workspaceId)
+                    );
+
+      allow list: if isSignedIn() &&
+                     (
+                       existing().uid == request.auth.uid ||
+                       isWorkspaceOperator(existing().workspaceId)
+                     );
+
+      allow create: if isOwner(customerUid) &&
+                       isValidId(customerUid) &&
+                       hasVerifiedEmail() &&
+                       isValidCustomerPortalAccount(incoming()) &&
+                       incoming().uid == request.auth.uid &&
+                       incoming().email == request.auth.token.email.lower() &&
+                       incoming().portalStatus == 'ACTIVE' &&
+                       incoming().linkedCustomerId == '' &&
+                       isStoreAcceptingOnline(incoming().workspaceId) &&
+                       incoming().creditLimitRupiah == get(/databases/$(database)/documents/onlineStoreDirectory/$(incoming().workspaceId)).data.defaultCustomerLimitRupiah &&
+                       incoming().keys().hasAll([
+                         'uid', 'email', 'workspaceId', 'storeCode', 'storeName',
+                         'linkedCustomerId', 'name', 'ktpNumber', 'phone', 'address',
+                         'creditLimitRupiah', 'portalStatus', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'uid', 'email', 'workspaceId', 'storeCode', 'storeName',
+                         'linkedCustomerId', 'name', 'ktpNumber', 'phone', 'address', 'regionCode',
+                         'notes', 'facePhotoBase64', 'ktpPhotoBase64', 'signatureBase64',
+                         'creditLimitRupiah', 'portalStatus', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time;
+
+      allow update: if isValidId(customerUid) &&
+                       isValidCustomerPortalAccount(incoming()) &&
+                       incoming().uid == existing().uid &&
+                       incoming().email == existing().email &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                       (
+                         (
+                           // Customer switches store (direct biodata editing is NOT allowed; biodata changes require store approval via profileChangeRequests; removed customers cannot self-reactivate)
+                           isOwner(customerUid) &&
+                           existing().portalStatus != 'REMOVED' &&
+                           incoming().portalStatus == 'ACTIVE' &&
+                           incoming().linkedCustomerId == '' &&
+                           isStoreAcceptingOnline(incoming().workspaceId) &&
+                           incoming().creditLimitRupiah == get(/databases/$(database)/documents/onlineStoreDirectory/$(incoming().workspaceId)).data.defaultCustomerLimitRupiah &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'workspaceId', 'storeCode', 'storeName', 'linkedCustomerId',
+                             'regionCode', 'creditLimitRupiah', 'portalStatus', 'updatedAt'
+                           ])
+                         ) ||
+                         (
+                           // Store operator updates customer limit/status, synced storeCode/storeName, OR applies an approved biodata change request
+                           isWorkspaceOperator(existing().workspaceId) &&
+                           incoming().workspaceId == existing().workspaceId &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'storeCode', 'storeName',
+                             'name', 'ktpNumber', 'phone', 'address', 'regionCode', 'notes',
+                             'facePhotoBase64', 'ktpPhotoBase64', 'signatureBase64',
+                             'linkedCustomerId', 'creditLimitRupiah', 'portalStatus', 'updatedAt'
+                           ])
+                         )
+                       );
+
+      allow delete: if isValidId(customerUid) &&
+                       (isOwner(customerUid) || isWorkspaceSuperUser(existing().workspaceId));
+    }
+
+    // Time-limited Super User Google account licenses managed exclusively by master owner (saputragadel@gmail.com)
+    match /superUserLicenses/{licenseId} {
+      allow get: if isValidId(licenseId) &&
+                    (
+                      isMasterOwner() ||
+                      (isSignedIn() && request.auth.token.email_verified == true && existing().email == request.auth.token.email.lower())
+                    );
+
+      allow list: if isMasterOwner() ||
+                     (isSignedIn() && request.auth.token.email_verified == true && existing().email == request.auth.token.email.lower());
+
+      allow create: if isMasterOwner() &&
+                       isValidId(licenseId) &&
+                       isValidSuperUserLicense(incoming()) &&
+                       incoming().keys().hasAll([
+                         'email', 'displayName', 'passwordHash', 'phone', 'notes',
+                         'durationDays', 'expiresAtMillis', 'active', 'managedByEmail',
+                         'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'email', 'displayName', 'passwordHash', 'phone', 'notes',
+                         'durationDays', 'expiresAtMillis', 'active', 'managedByEmail',
+                         'allowedAppMode', 'maxStaffAccounts', 'canExportBackup',
+                         'canUseCalculator', 'suspendReason', 'adminTag', 'allowedAiFeatures',
+                         'firebaseAppCheckDebugToken', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time;
+
+      allow update: if isMasterOwner() &&
+                       isValidId(licenseId) &&
+                       isValidSuperUserLicense(incoming()) &&
+                       incoming().email == existing().email &&
+                       incoming().managedByEmail == existing().managedByEmail &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'displayName', 'passwordHash', 'phone', 'notes',
+                         'durationDays', 'expiresAtMillis', 'active',
+                         'allowedAppMode', 'maxStaffAccounts', 'canExportBackup',
+                         'canUseCalculator', 'suspendReason', 'adminTag', 'allowedAiFeatures',
+                         'firebaseAppCheckDebugToken', 'updatedAt'
+                       ]);
+
+      allow delete: if isMasterOwner() && isValidId(licenseId);
+    }
+
+    // Super User registration requests submitted from the login screen and reviewed exclusively by saputragadel@gmail.com
+    match /superUserRequests/{requestId} {
+      allow get: if isValidId(requestId) &&
+                    (
+                      isMasterOwner() ||
+                      (isSignedIn() && existing().requesterUid == request.auth.uid)
+                    );
+
+      allow list: if isMasterOwner() ||
+                     (isSignedIn() && existing().requesterUid == request.auth.uid);
+
+      allow create: if isSignedIn() &&
+                       !isMasterOwner() &&
+                       isValidId(requestId) &&
+                       request.auth.token.email_verified == true &&
+                       isValidSuperUserRequest(incoming()) &&
+                       incoming().requesterUid == request.auth.uid &&
+                       incoming().email == request.auth.token.email.lower() &&
+                       incoming().status == 'PENDING' &&
+                       incoming().reviewedByEmail == '' &&
+                       incoming().reviewedAtMillis == 0 &&
+                       incoming().keys().hasAll([
+                         'requesterUid', 'email', 'displayName', 'passwordHash',
+                         'requestedDays', 'whatsappNumber', 'status',
+                         'reviewedByEmail', 'reviewedAtMillis', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'requesterUid', 'email', 'displayName', 'passwordHash',
+                         'requestedDays', 'whatsappNumber', 'status',
+                         'reviewedByEmail', 'reviewedAtMillis', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time;
+
+      allow update: if isMasterOwner() &&
+                       isValidId(requestId) &&
+                       isValidSuperUserRequest(incoming()) &&
+                       existing().status == 'PENDING' &&
+                       incoming().status in ['APPROVED', 'REJECTED'] &&
+                       incoming().reviewedByEmail == 'saputragadel@gmail.com' &&
+                       incoming().requesterUid == existing().requesterUid &&
+                       incoming().email == existing().email &&
+                       incoming().displayName == existing().displayName &&
+                       incoming().passwordHash == existing().passwordHash &&
+                       incoming().requestedDays == existing().requestedDays &&
+                       incoming().whatsappNumber == existing().whatsappNumber &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'status', 'reviewedByEmail', 'reviewedAtMillis', 'updatedAt'
+                       ]);
+
+      allow delete: if isValidId(requestId) &&
+                       (
+                         isMasterOwner() ||
+                         (isSignedIn() && existing().requesterUid == request.auth.uid && existing().status == 'PENDING')
+                       );
+    }
+
+    // Super User Chat: ONLY saputragadel@gmail.com can broadcast ('ALL') or chat with all Super Users.
+    // Non-master Super Users can only read broadcasts/direct messages addressed to them and reply privately to saputragadel@gmail.com.
+    match /superUserChats/{messageId} {
+      allow get: if isValidId(messageId) &&
+                    (
+                      isMasterOwner() ||
+                      (
+                        isSignedIn() &&
+                        request.auth.token.email_verified == true &&
+                        (
+                          'ALL' in existing().visibleToEmails ||
+                          request.auth.token.email.lower() in existing().visibleToEmails
+                        )
+                      )
+                    );
+
+      allow list: if isMasterOwner() ||
+                     (
+                       isSignedIn() &&
+                       request.auth.token.email_verified == true &&
+                       (
+                         'ALL' in existing().visibleToEmails ||
+                         request.auth.token.email.lower() in existing().visibleToEmails
+                       )
+                     );
+
+      allow create: if isValidId(messageId) &&
+                       isValidSuperUserChat(incoming()) &&
+                       incoming().senderUid == request.auth.uid &&
+                       incoming().keys().hasAll([
+                         'senderUid', 'senderEmail', 'senderName', 'targetEmail',
+                         'targetName', 'visibleToEmails', 'messageText', 'sentAtMillis',
+                         'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'senderUid', 'senderEmail', 'senderName', 'targetEmail',
+                         'targetName', 'visibleToEmails', 'messageText', 'sentAtMillis',
+                         'mediaType', 'mediaBase64', 'videoThumbBase64', 'mediaFileName',
+                         'mediaDurationMs', 'readByEmails', 'readAtMillis', 'isAutoReply',
+                         'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                       (
+                         (
+                           isMasterOwner() &&
+                           incoming().senderEmail == 'saputragadel@gmail.com' &&
+                           'saputragadel@gmail.com' in incoming().visibleToEmails &&
+                           incoming().targetEmail in incoming().visibleToEmails
+                         ) ||
+                         (
+                           isSignedIn() &&
+                           !isMasterOwner() &&
+                           request.auth.token.email_verified == true &&
+                           incoming().senderEmail == request.auth.token.email.lower() &&
+                           incoming().targetEmail == 'saputragadel@gmail.com' &&
+                           'saputragadel@gmail.com' in incoming().visibleToEmails &&
+                           request.auth.token.email.lower() in incoming().visibleToEmails &&
+                           !('ALL' in incoming().visibleToEmails) &&
+                           (!('isAutoReply' in incoming()) || incoming().isAutoReply == false)
+                         )
+                       );
+
+      // Recipients can mark messages as read (readByEmails + readAtMillis + updatedAt ONLY)
+      allow update: if isValidId(messageId) &&
+                       isSignedIn() &&
+                       request.auth.token.email_verified == true &&
+                       request.auth.token.email is string &&
+                       existing().senderEmail != request.auth.token.email.lower() &&
+                       (
+                         isMasterOwner() ||
+                         'ALL' in existing().visibleToEmails ||
+                         request.auth.token.email.lower() in existing().visibleToEmails
+                       ) &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'readByEmails', 'readAtMillis', 'updatedAt'
+                       ]) &&
+                       incoming().readByEmails is list &&
+                       incoming().readByEmails.size() >= 1 &&
+                       incoming().readByEmails.size() <= 100 &&
+                       request.auth.token.email.lower() in incoming().readByEmails &&
+                       incoming().readAtMillis is int && incoming().readAtMillis > 0 &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time;
+
+      allow delete: if isValidId(messageId) &&
+                       (
+                         isMasterOwner() ||
+                         (isSignedIn() && existing().senderUid == request.auth.uid)
+                       );
+    }
+
+    // Master-editable Super User rental payment config (bank account, holder name, e-wallets, QRIS)
+    match /superUserBillingConfig/{configId} {
+      allow get: if isSignedIn() && isValidId(configId);
+      allow list: if isSignedIn();
+
+      allow create: if isMasterOwner() &&
+                       isValidId(configId) &&
+                       isValidSuperUserBillingConfig(incoming()) &&
+                       incoming().keys().hasAll([
+                         'bankName', 'accountNumber', 'accountHolderName', 'otherPaymentMethods',
+                         'priceNote', 'whatsappContact', 'qrisPhotoBase64', 'managedByEmail',
+                         'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'bankName', 'accountNumber', 'accountHolderName', 'otherPaymentMethods',
+                         'priceNote', 'dailyPriceRupiah', 'whatsappContact', 'qrisPhotoBase64', 'managedByEmail',
+                         'allowNewRegistrations', 'defaultTrialDays', 'maintenanceMode',
+                         'maintenanceMessage', 'globalAnnouncement', 'expiryWarningDays',
+                         'autoReplyEnabled', 'autoReplyMessage',
+                         'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time;
+
+      allow update: if isMasterOwner() &&
+                       isValidId(configId) &&
+                       isValidSuperUserBillingConfig(incoming()) &&
+                       incoming().managedByEmail == existing().managedByEmail &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'bankName', 'accountNumber', 'accountHolderName', 'otherPaymentMethods',
+                         'priceNote', 'dailyPriceRupiah', 'whatsappContact', 'qrisPhotoBase64',
+                         'allowNewRegistrations', 'defaultTrialDays', 'maintenanceMode',
+                         'maintenanceMessage', 'globalAnnouncement', 'expiryWarningDays',
+                         'autoReplyEnabled', 'autoReplyMessage', 'updatedAt'
+                       ]);
+
+      allow delete: if isMasterOwner() && isValidId(configId);
+    }
+
+    // Super User rental extension requests with payment proof photo reviewed exclusively by saputragadel@gmail.com
+    match /superUserRenewalRequests/{renewalId} {
+      allow get: if isValidId(renewalId) &&
+                    (
+                      isMasterOwner() ||
+                      (isSignedIn() && existing().requesterUid == request.auth.uid)
+                    );
+
+      allow list: if isMasterOwner() ||
+                     (isSignedIn() && existing().requesterUid == request.auth.uid);
+
+      allow create: if isSignedIn() &&
+                       !isMasterOwner() &&
+                       isValidId(renewalId) &&
+                       request.auth.token.email_verified == true &&
+                       isValidSuperUserRenewal(incoming()) &&
+                       incoming().requesterUid == request.auth.uid &&
+                       incoming().email == request.auth.token.email.lower() &&
+                       incoming().status == 'PENDING' &&
+                       incoming().reviewedByEmail == '' &&
+                       incoming().reviewedAtMillis == 0 &&
+                       incoming().keys().hasAll([
+                         'requesterUid', 'email', 'displayName', 'requestedDays',
+                         'amountPaid', 'paymentMethod', 'senderAccountName', 'notes',
+                         'proofPhotoBase64', 'status', 'reviewedByEmail', 'reviewedAtMillis',
+                         'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'requesterUid', 'email', 'displayName', 'requestedDays',
+                         'amountPaid', 'paymentMethod', 'senderAccountName', 'notes',
+                         'proofPhotoBase64', 'status', 'reviewedByEmail', 'reviewedAtMillis',
+                         'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time;
+
+      allow update: if isMasterOwner() &&
+                       isValidId(renewalId) &&
+                       isValidSuperUserRenewal(incoming()) &&
+                       existing().status == 'PENDING' &&
+                       incoming().status in ['APPROVED', 'REJECTED'] &&
+                       incoming().reviewedByEmail == 'saputragadel@gmail.com' &&
+                       incoming().requesterUid == existing().requesterUid &&
+                       incoming().email == existing().email &&
+                       incoming().displayName == existing().displayName &&
+                       incoming().requestedDays == existing().requestedDays &&
+                       incoming().amountPaid == existing().amountPaid &&
+                       incoming().paymentMethod == existing().paymentMethod &&
+                       incoming().senderAccountName == existing().senderAccountName &&
+                       incoming().notes == existing().notes &&
+                       incoming().proofPhotoBase64 == existing().proofPhotoBase64 &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'status', 'reviewedByEmail', 'reviewedAtMillis', 'updatedAt'
+                       ]);
+
+      allow delete: if isValidId(renewalId) &&
+                       (
+                         isMasterOwner() ||
+                         (isSignedIn() && existing().requesterUid == request.auth.uid)
+                       );
+    }
+
+    // App update releases & history published, toggled, and deleted exclusively by saputragadel@gmail.com
+    match /appUpdateReleases/{releaseId} {
+      allow get: if isSignedIn() && isValidId(releaseId);
+      allow list: if isSignedIn();
+
+      allow create: if isMasterOwner() &&
+                       isValidId(releaseId) &&
+                       isValidAppUpdateRelease(incoming()) &&
+                       incoming().keys().hasAll([
+                         'versionName', 'versionCode', 'apkFileName', 'apkFileSizeBytes',
+                         'downloadUrl', 'releaseNotes', 'mandatory', 'active',
+                         'publishedByEmail', 'publishedAtMillis', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'versionName', 'versionCode', 'apkFileName', 'apkFileSizeBytes',
+                         'downloadUrl', 'releaseNotes', 'mandatory', 'active',
+                         'publishedByEmail', 'publishedAtMillis', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time;
+
+      allow update: if isMasterOwner() &&
+                       isValidId(releaseId) &&
+                       isValidAppUpdateRelease(incoming()) &&
+                       incoming().publishedByEmail == existing().publishedByEmail &&
+                       incoming().publishedAtMillis == existing().publishedAtMillis &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'versionName', 'versionCode', 'apkFileName', 'apkFileSizeBytes',
+                         'downloadUrl', 'releaseNotes', 'mandatory', 'active', 'updatedAt'
+                       ]);
+
+      allow delete: if isMasterOwner() && isValidId(releaseId);
+    }
+
+    // Online Application APK releases & history published, downloaded in-app, toggled, and deleted exclusively by saputragadel@gmail.com
+    match /onlinePortalApkReleases/{releaseId} {
+      allow get: if isSignedIn() && isValidId(releaseId);
+      allow list: if isSignedIn();
+
+      allow create: if isMasterOwner() &&
+                       isValidId(releaseId) &&
+                       isValidOnlinePortalApkRelease(incoming()) &&
+                       incoming().keys().hasAll([
+                         'versionName', 'versionCode', 'apkFileName', 'apkFileSizeBytes',
+                         'downloadUrl', 'releaseNotes', 'active',
+                         'publishedByEmail', 'publishedAtMillis', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'versionName', 'versionCode', 'apkFileName', 'apkFileSizeBytes',
+                         'downloadUrl', 'releaseNotes', 'active',
+                         'publishedByEmail', 'publishedAtMillis', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time;
+
+      allow update: if isMasterOwner() &&
+                       isValidId(releaseId) &&
+                       isValidOnlinePortalApkRelease(incoming()) &&
+                       incoming().publishedByEmail == existing().publishedByEmail &&
+                       incoming().publishedAtMillis == existing().publishedAtMillis &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'versionName', 'versionCode', 'apkFileName', 'apkFileSizeBytes',
+                         'downloadUrl', 'releaseNotes', 'active', 'updatedAt'
+                       ]);
+
+      allow delete: if isMasterOwner() && isValidId(releaseId);
+    }
+
+    // Invitations sent by Super Users to collaborators (SUPER_USER, USER, COLEKTOR)
+    match /workspaceInvites/{inviteId} {
+      allow get: if isSignedIn() &&
+                    isValidId(inviteId) &&
+                    (
+                      (request.auth.uid in existing().adminUids) ||
+                      (request.auth.token.email_verified == true && existing().targetEmail == request.auth.token.email.lower()) ||
+                      isWorkspaceSuperUser(existing().workspaceId)
+                    );
+
+      allow list: if isSignedIn() &&
+                     (
+                       (request.auth.uid in existing().adminUids) ||
+                       (request.auth.token.email_verified == true && existing().targetEmail == request.auth.token.email.lower())
+                     );
+
+      allow create: if isSignedIn() &&
+                       isValidId(inviteId) &&
+                       isValidWorkspaceInvite(incoming()) &&
+                       incoming().invitedByUid == request.auth.uid &&
+                       request.auth.uid in incoming().adminUids &&
+                       incoming().status == 'PENDING' &&
+                       incoming().acceptedUid == '' &&
+                       incoming().keys().hasAll([
+                         'workspaceId', 'workspaceName', 'invitedByUid', 'invitedByEmail',
+                         'adminUids', 'targetEmail', 'targetName', 'role', 'status',
+                         'acceptedUid', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'workspaceId', 'workspaceName', 'invitedByUid', 'invitedByEmail',
+                         'adminUids', 'targetEmail', 'targetName', 'role', 'status',
+                         'acceptedUid', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                       isWorkspaceSuperUser(incoming().workspaceId);
+
+      allow update: if isSignedIn() &&
+                       isValidId(inviteId) &&
+                       isValidWorkspaceInvite(incoming()) &&
+                       incoming().workspaceId == existing().workspaceId &&
+                       incoming().invitedByUid == existing().invitedByUid &&
+                       incoming().targetEmail == existing().targetEmail &&
+                       incoming().role == existing().role &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                       (
+                         (
+                           isWorkspaceSuperUser(existing().workspaceId) &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['status', 'adminUids', 'updatedAt'])
+                         ) ||
+                         (
+                           existing().status == 'PENDING' &&
+                           incoming().status == 'ACCEPTED' &&
+                           incoming().acceptedUid == request.auth.uid &&
+                           request.auth.token.email_verified == true &&
+                           existing().targetEmail == request.auth.token.email.lower() &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['status', 'acceptedUid', 'updatedAt'])
+                         )
+                       );
+
+      allow delete: if isSignedIn() &&
+                       isValidId(inviteId) &&
+                       (existing().invitedByUid == request.auth.uid || isWorkspaceSuperUser(existing().workspaceId));
+    }
+
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isWorkspaceMember(userId);
+      allow list: if isOwner(userId);
+
+      allow create: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       incoming().userId == userId &&
+                       incoming().keys().hasAll([
+                         'userId', 'displayName', 'email', 'storeName', 'storePhone',
+                         'storeAddress', 'autoBackupEnabled', 'reminderEnabled',
+                         'lastBackupAtMillis', 'lastBackupFileName', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'displayName', 'email', 'storeName', 'storePhone',
+                         'storeAddress', 'storeLogoBase64', 'receiptFooterNote',
+                         'agreementTemplate', 'firstPartySignatureBase64',
+                         'defaultWitness1Name', 'defaultWitness1SignatureBase64',
+                         'defaultWitness2Name', 'defaultWitness2SignatureBase64',
+                         'superUserPasswordHash', 'superUserPhone', 'superUserKtpNumber',
+                         'superUserAddress', 'superUserFacePhotoBase64', 'superUserKtpPhotoBase64',
+                         'activeWorkspaceId', 'activePortalStoreCode', 'customRegionsInitialized',
+                         'defaultRegionCodeForNewData', 'kolektorFollowsParentRegion',
+                         'allowSharedUnassignedProducts', 'strictRegionIsolation',
+                         'autoBackupEnabled', 'reminderEnabled',
+                         'lastBackupAtMillis', 'lastBackupFileName', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                       isValidUserProfile(incoming());
+
+      allow update: if isValidId(userId) &&
+                       isValidUserProfile(incoming()) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                       (
+                         (
+                           isOwner(userId) &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'displayName', 'email', 'storeName', 'storePhone', 'storeAddress',
+                             'storeLogoBase64', 'receiptFooterNote', 'agreementTemplate',
+                             'firstPartySignatureBase64',
+                             'defaultWitness1Name', 'defaultWitness1SignatureBase64',
+                             'defaultWitness2Name', 'defaultWitness2SignatureBase64',
+                             'superUserPasswordHash',
+                             'superUserPhone', 'superUserKtpNumber', 'superUserAddress',
+                             'superUserFacePhotoBase64', 'superUserKtpPhotoBase64',
+                             'activeWorkspaceId', 'activePortalStoreCode', 'customRegionsInitialized',
+                             'defaultRegionCodeForNewData', 'kolektorFollowsParentRegion',
+                             'allowSharedUnassignedProducts', 'strictRegionIsolation',
+                             'autoBackupEnabled', 'reminderEnabled',
+                             'lastBackupAtMillis', 'lastBackupFileName', 'updatedAt'
+                           ])
+                         ) ||
+                         (
+                           isWorkspaceSuperUser(userId) &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'storeName', 'storePhone', 'storeAddress', 'storeLogoBase64',
+                             'receiptFooterNote', 'agreementTemplate', 'firstPartySignatureBase64',
+                             'defaultWitness1Name', 'defaultWitness1SignatureBase64',
+                             'defaultWitness2Name', 'defaultWitness2SignatureBase64',
+                             'superUserPasswordHash', 'superUserPhone', 'superUserKtpNumber',
+                             'superUserAddress', 'superUserFacePhotoBase64', 'superUserKtpPhotoBase64',
+                             'activePortalStoreCode', 'customRegionsInitialized', 'defaultRegionCodeForNewData',
+                             'kolektorFollowsParentRegion', 'allowSharedUnassignedProducts',
+                             'strictRegionIsolation', 'updatedAt'
+                           ])
+                         )
+                       );
+
+      allow delete: if isOwner(userId) && isValidId(userId);
+
+      // Direct Staff Accounts (USER & COLEKTOR login credentials, KYC, tenant isolation & granular permissions)
+      match /staffAccounts/{accountId} {
+        allow get: if isWorkspaceMember(userId) && isValidId(accountId);
+        allow list: if isWorkspaceMember(userId);
+
+        allow create: if isWorkspaceOperator(userId) &&
+                         isValidId(accountId) &&
+                         incoming().userId == userId &&
+                         incoming().keys().hasAll([
+                           'userId', 'username', 'passwordHash', 'displayName',
+                           'role', 'parentAccountId', 'phone', 'ktpNumber',
+                           'address', 'active', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'username', 'googleEmail', 'passwordHash', 'displayName',
+                           'role', 'parentAccountId', 'phone', 'ktpNumber', 'address',
+                           'facePhotoBase64', 'ktpPhotoBase64', 'active',
+                           'canCreateCustomer', 'canEditCustomer', 'canCreateProduct',
+                           'canCreateCredit', 'canEditAgreement', 'canCancelPayment',
+                           'canViewReports', 'canExportBackup', 'canAddCollector',
+                           'allowedAppMode', 'regionCode', 'allowedRegionCodes', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                         isValidStaffAccount(incoming(), userId);
+
+        allow update: if isWorkspaceOperator(userId) &&
+                         isValidId(accountId) &&
+                         isValidStaffAccount(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'username', 'googleEmail', 'passwordHash', 'displayName', 'role', 'parentAccountId',
+                           'phone', 'ktpNumber', 'address', 'facePhotoBase64', 'ktpPhotoBase64',
+                           'active', 'canCreateCustomer', 'canEditCustomer', 'canCreateProduct',
+                           'canCreateCredit', 'canEditAgreement', 'canCancelPayment',
+                           'canViewReports', 'canExportBackup', 'canAddCollector', 'allowedAppMode',
+                           'regionCode', 'allowedRegionCodes', 'updatedAt'
+                         ]);
+
+        allow delete: if isValidId(accountId) &&
+                         (
+                           isWorkspaceSuperUser(userId) ||
+                           (isWorkspaceOperator(userId) && existing().role == 'COLEKTOR')
+                         );
+      }
+
+      // Collaborator membership roles inside workspace
+      match /members/{memberUid} {
+        allow get: if isValidId(memberUid) && (isOwner(memberUid) || isWorkspaceSuperUser(userId));
+        allow list: if isWorkspaceSuperUser(userId);
+
+        allow create: if isSignedIn() &&
+                         isValidId(memberUid) &&
+                         isValidWorkspaceMember(incoming(), userId, memberUid) &&
+                         incoming().keys().hasAll([
+                           'workspaceId', 'memberUid', 'email', 'displayName',
+                           'role', 'inviteId', 'active', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'workspaceId', 'memberUid', 'email', 'displayName',
+                           'role', 'inviteId', 'active', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                         (
+                           isWorkspaceSuperUser(userId) ||
+                           (
+                             isOwner(memberUid) &&
+                             incoming().active == true &&
+                             incoming().inviteId.size() >= 1 &&
+                             exists(/databases/$(database)/documents/workspaceInvites/$(incoming().inviteId)) &&
+                             get(/databases/$(database)/documents/workspaceInvites/$(incoming().inviteId)).data.workspaceId == userId &&
+                             get(/databases/$(database)/documents/workspaceInvites/$(incoming().inviteId)).data.status == 'PENDING' &&
+                             get(/databases/$(database)/documents/workspaceInvites/$(incoming().inviteId)).data.role == incoming().role &&
+                             request.auth.token.email_verified == true &&
+                             get(/databases/$(database)/documents/workspaceInvites/$(incoming().inviteId)).data.targetEmail == request.auth.token.email.lower() &&
+                             getAfter(/databases/$(database)/documents/workspaceInvites/$(incoming().inviteId)).data.status == 'ACCEPTED' &&
+                             getAfter(/databases/$(database)/documents/workspaceInvites/$(incoming().inviteId)).data.acceptedUid == request.auth.uid
+                           )
+                         );
+
+        allow update: if isValidId(memberUid) &&
+                         isWorkspaceSuperUser(userId) &&
+                         isValidWorkspaceMember(incoming(), userId, memberUid) &&
+                         incoming().workspaceId == existing().workspaceId &&
+                         incoming().memberUid == existing().memberUid &&
+                         incoming().inviteId == existing().inviteId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['role', 'active', 'displayName', 'updatedAt']);
+
+        allow delete: if isValidId(memberUid) && (isWorkspaceSuperUser(userId) || isOwner(memberUid));
+      }
+
+      // Personal list of workspaces a user has joined
+      match /joinedWorkspaces/{workspaceId} {
+        allow get: if isOwner(userId) && isValidId(workspaceId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(workspaceId) &&
+                         isValidJoinedWorkspace(incoming(), userId, workspaceId) &&
+                         incoming().keys().hasAll([
+                           'userId', 'workspaceId', 'workspaceName', 'role', 'inviteId', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'workspaceId', 'workspaceName', 'role', 'inviteId', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                         existsAfter(/databases/$(database)/documents/users/$(workspaceId)/members/$(userId));
+
+        allow update: if isOwner(userId) &&
+                         isValidId(workspaceId) &&
+                         isValidJoinedWorkspace(incoming(), userId, workspaceId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().workspaceId == existing().workspaceId &&
+                         incoming().inviteId == existing().inviteId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['workspaceName', 'role', 'updatedAt']);
+
+        allow delete: if isOwner(userId) && isValidId(workspaceId);
+      }
+
+      match /customers/{customerId} {
+        allow get: if isValidId(customerId) &&
+                      (
+                        isWorkspaceMember(userId) ||
+                        (hasVerifiedEmail() && existing().googleEmail == request.auth.token.email.lower()) ||
+                        (isSignedIn() && existing().googleUid == request.auth.uid)
+                      );
+        allow list: if isWorkspaceMember(userId) ||
+                       (hasVerifiedEmail() && existing().googleEmail == request.auth.token.email.lower()) ||
+                       (isSignedIn() && existing().googleUid == request.auth.uid);
+
+        allow create: if isValidId(customerId) &&
+                         incoming().userId == userId &&
+                         incoming().keys().hasAll(['userId', 'name', 'phone', 'address', 'notes', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'ownerAccountId', 'appMode', 'regionCode', 'name', 'ktpNumber', 'phone', 'address', 'notes',
+                           'facePhotoBase64', 'ktpPhotoBase64', 'signatureBase64',
+                           'googleEmail', 'googleUid', 'creditLimitRupiah', 'onlinePortalEnabled',
+                           'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                         isValidCustomer(incoming()) &&
+                         (
+                           isWorkspaceOperator(userId) ||
+                           (
+                             hasVerifiedEmail() &&
+                             isStoreAcceptingOnline(userId) &&
+                             incoming().ownerAccountId == 'SUPER_USER' &&
+                             incoming().googleUid == request.auth.uid &&
+                             incoming().googleEmail == request.auth.token.email.lower() &&
+                             incoming().onlinePortalEnabled == true &&
+                             incoming().creditLimitRupiah == get(/databases/$(database)/documents/onlineStoreDirectory/$(userId)).data.defaultCustomerLimitRupiah &&
+                             (
+                               (customerId == 'portal_kredit_' + request.auth.uid && incoming().appMode == 'KREDIT') ||
+                               (customerId == 'portal_hutang_' + request.auth.uid && incoming().appMode == 'HUTANG_PIUTANG')
+                             )
+                           )
+                         );
+
+        allow update: if isValidId(customerId) &&
+                         isWorkspaceOperator(userId) &&
+                         isValidCustomer(incoming()) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'ownerAccountId', 'regionCode', 'name', 'ktpNumber', 'phone', 'address', 'notes',
+                           'facePhotoBase64', 'ktpPhotoBase64', 'signatureBase64',
+                           'googleEmail', 'googleUid', 'creditLimitRupiah', 'onlinePortalEnabled',
+                           'updatedAt'
+                         ]);
+
+        allow delete: if isWorkspaceSuperUser(userId) && isValidId(customerId);
+      }
+
+      match /products/{productId} {
+        allow get: if isValidId(productId) &&
+                      (
+                        isWorkspaceMember(userId) ||
+                        (isSignedIn() && isStoreAcceptingOnline(userId))
+                      );
+        allow list: if isWorkspaceMember(userId) ||
+                       (isSignedIn() && isStoreAcceptingOnline(userId));
+
+        allow create: if isWorkspaceOperator(userId) &&
+                         isValidId(productId) &&
+                         incoming().userId == userId &&
+                         incoming().keys().hasAll(['userId', 'name', 'category', 'cashPrice', 'defaultCreditPrice', 'stock', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'ownerAccountId', 'appMode', 'regionCode', 'name', 'category', 'cashPrice',
+                           'creditMarginPercent', 'defaultCreditPrice', 'stock', 'photoBase64',
+                           'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                         isValidProduct(incoming());
+
+        allow update: if isWorkspaceOperator(userId) &&
+                         isValidId(productId) &&
+                         isValidProduct(incoming()) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'ownerAccountId', 'regionCode', 'name', 'category', 'cashPrice',
+                           'creditMarginPercent', 'defaultCreditPrice', 'stock', 'photoBase64',
+                           'updatedAt'
+                         ]);
+
+        allow delete: if isWorkspaceSuperUser(userId) && isValidId(productId);
+      }
+
+      match /credits/{creditId} {
+        allow get: if isValidId(creditId) &&
+                      (
+                        isWorkspaceMember(userId) ||
+                        (hasVerifiedEmail() && existing().customerGoogleEmail == request.auth.token.email.lower()) ||
+                        (isSignedIn() && existing().customerGoogleUid == request.auth.uid)
+                      );
+        allow list: if isWorkspaceMember(userId) ||
+                       (hasVerifiedEmail() && existing().customerGoogleEmail == request.auth.token.email.lower()) ||
+                       (isSignedIn() && existing().customerGoogleUid == request.auth.uid);
+
+        allow create: if isWorkspaceOperator(userId) &&
+                         isValidId(creditId) &&
+                         incoming().userId == userId &&
+                         incoming().keys().hasAll([
+                           'userId', 'customerId', 'customerName', 'customerPhone',
+                           'productId', 'productName', 'totalPrice', 'downPayment',
+                           'principalFinanced', 'frequency', 'totalInstallments',
+                           'installmentAmount', 'paidInstallments', 'paidInstallmentsAmount',
+                           'remainingBalance', 'startDateMillis', 'nextDueDateMillis',
+                           'status', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'ownerAccountId', 'assignedCollectorId', 'customerId', 'customerName', 'customerPhone',
+                           'customerKtpNumber', 'customerGoogleEmail', 'customerGoogleUid',
+                           'productId', 'productName', 'contractType', 'appMode', 'regionCode', 'totalPrice', 'downPayment',
+                           'principalFinanced', 'frequency', 'totalInstallments',
+                           'installmentAmount', 'paidInstallments', 'paidInstallmentsAmount',
+                           'remainingBalance', 'startDateMillis', 'nextDueDateMillis', 'finalDueDateMillis',
+                           'status', 'handoverPhotoBase64', 'agreementTemplateId', 'agreementText',
+                           'customerSignatureBase64', 'firstPartySignatureBase64',
+                           'witness1Name', 'witness1SignatureBase64',
+                           'witness2Name', 'witness2SignatureBase64',
+                           'agreementSignedAtMillis', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                         isValidCredit(incoming());
+
+        allow update: if isValidId(creditId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                         canUpdateCreditFields(userId) &&
+                         isValidCredit(incoming());
+
+        allow delete: if isWorkspaceSuperUser(userId) && isValidId(creditId);
+      }
+
+      match /payments/{paymentId} {
+        allow get: if isValidId(paymentId) &&
+                      (
+                        isWorkspaceMember(userId) ||
+                        (hasVerifiedEmail() && existing().customerGoogleEmail == request.auth.token.email.lower()) ||
+                        (isSignedIn() && existing().customerGoogleUid == request.auth.uid)
+                      );
+        allow list: if isWorkspaceMember(userId) ||
+                       (hasVerifiedEmail() && existing().customerGoogleEmail == request.auth.token.email.lower()) ||
+                       (isSignedIn() && existing().customerGoogleUid == request.auth.uid);
+
+        allow create: if isValidId(paymentId) &&
+                         incoming().userId == userId &&
+                         incoming().keys().hasAll([
+                           'userId', 'receiptNumber', 'entryType', 'direction',
+                           'creditId', 'customerId', 'customerName', 'productName',
+                           'installmentNumber', 'totalInstallments', 'amount',
+                           'remainingAfterPayment', 'paymentMethod', 'notes',
+                           'paidAtMillis', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'ownerAccountId', 'appMode', 'regionCode', 'receiptNumber', 'entryType', 'direction',
+                           'creditId', 'customerId', 'customerName', 'customerGoogleEmail', 'customerGoogleUid', 'productName',
+                           'installmentNumber', 'totalInstallments', 'amount',
+                           'remainingAfterPayment', 'paymentMethod', 'notes',
+                           'paidAtMillis', 'nextDueDateMillis', 'finalDueDateMillis',
+                           'recordedByUid', 'recordedByAccountId', 'recordedByName',
+                           'createdAt', 'updatedAt'
+                         ]) &&
+                         (!('recordedByUid' in incoming()) || incoming().recordedByUid == request.auth.uid) &&
+                         incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                         isValidPayment(incoming()) &&
+                         (
+                           isWorkspaceOperator(userId) ||
+                           (
+                             isWorkspaceMember(userId) &&
+                             incoming().entryType == 'INSTALLMENT' &&
+                             incoming().direction == 'IN'
+                           )
+                         );
+
+        allow update: if isWorkspaceSuperUser(userId) &&
+                         isValidId(paymentId) &&
+                         isValidPayment(incoming()) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['notes', 'paymentMethod', 'regionCode', 'updatedAt']);
+
+        // Super User can delete any payment; User can cancel/delete INSTALLMENT payments; Collector NEVER can
+        allow delete: if isValidId(paymentId) &&
+                         (
+                           isWorkspaceSuperUser(userId) ||
+                           (isWorkspaceOperator(userId) && existing().entryType == 'INSTALLMENT')
+                         );
+      }
+
+      // Online credit & loan applications submitted by customers to this store
+      match /onlineApplications/{applicationId} {
+        allow get: if isValidId(applicationId) &&
+                      (
+                        isWorkspaceMember(userId) ||
+                        (isSignedIn() && existing().applicantUid == request.auth.uid)
+                      );
+
+        allow list: if isWorkspaceMember(userId) ||
+                       (isSignedIn() && existing().applicantUid == request.auth.uid);
+
+        allow create: if hasVerifiedEmail() &&
+                         isValidId(applicationId) &&
+                         isStoreAcceptingOnline(userId) &&
+                         isValidOnlineApplication(incoming(), userId) &&
+                         incoming().applicantUid == request.auth.uid &&
+                         incoming().applicantEmail == request.auth.token.email.lower() &&
+                         incoming().status == 'PENDING' &&
+                         incoming().reviewNote == '' &&
+                         incoming().reviewedByName == '' &&
+                         incoming().reviewedAtMillis == 0 &&
+                         incoming().approvedCreditId == '' &&
+                         incoming().keys().hasAll([
+                           'workspaceId', 'applicantUid', 'applicantEmail', 'linkedCustomerId',
+                           'applicantName', 'applicantKtpNumber', 'applicantPhone', 'applicantAddress',
+                           'contractType', 'productId', 'productName', 'requestedPrice',
+                           'downPayment', 'principalFinanced', 'frequency', 'totalInstallments',
+                           'estimatedInstallmentAmount', 'purposeNote', 'agreementAccepted',
+                           'status', 'reviewNote', 'reviewedByName', 'reviewedAtMillis',
+                           'approvedCreditId', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'workspaceId', 'applicantUid', 'applicantEmail', 'linkedCustomerId',
+                           'applicantName', 'applicantKtpNumber', 'applicantPhone', 'applicantAddress',
+                           'applicantFacePhotoBase64', 'applicantKtpPhotoBase64', 'applicantSignatureBase64',
+                           'contractType', 'productId', 'productName', 'requestedPrice',
+                           'downPayment', 'principalFinanced', 'frequency', 'totalInstallments',
+                           'estimatedInstallmentAmount', 'purposeNote', 'agreementAccepted',
+                           'status', 'reviewNote', 'reviewedByName', 'reviewedAtMillis',
+                           'approvedCreditId', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time;
+
+        allow update: if isValidId(applicationId) &&
+                         isValidOnlineApplication(incoming(), userId) &&
+                         incoming().workspaceId == existing().workspaceId &&
+                         incoming().applicantUid == existing().applicantUid &&
+                         incoming().applicantEmail == existing().applicantEmail &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                         (
+                           (
+                             isWorkspaceOperator(userId) &&
+                             existing().status == 'PENDING' &&
+                             incoming().status in ['APPROVED', 'REJECTED'] &&
+                             incoming().diff(existing()).affectedKeys().hasOnly([
+                               'status', 'reviewNote', 'reviewedByName', 'reviewedAtMillis',
+                               'approvedCreditId', 'linkedCustomerId', 'updatedAt'
+                             ])
+                           ) ||
+                           (
+                             isSignedIn() &&
+                             existing().applicantUid == request.auth.uid &&
+                             existing().status == 'PENDING' &&
+                             incoming().status == 'CANCELLED' &&
+                             incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+                           )
+                         );
+
+        allow delete: if isValidId(applicationId) &&
+                         (
+                           isWorkspaceOperator(userId) ||
+                           (isSignedIn() && existing().applicantUid == request.auth.uid)
+                         );
+      }
+
+      // Immutable customer biodata & KYC change history requiring store operator approval
+      match /profileChangeRequests/{requestId} {
+        allow get: if isValidId(requestId) &&
+                      (
+                        isWorkspaceMember(userId) ||
+                        (isSignedIn() && existing().customerUid == request.auth.uid)
+                      );
+
+        allow list: if isWorkspaceMember(userId) ||
+                       (isSignedIn() && existing().customerUid == request.auth.uid);
+
+        allow create: if hasVerifiedEmail() &&
+                         isValidId(requestId) &&
+                         isStoreAcceptingOnline(userId) &&
+                         isValidProfileChangeRequest(incoming(), userId) &&
+                         incoming().customerUid == request.auth.uid &&
+                         incoming().customerEmail == request.auth.token.email.lower() &&
+                         incoming().status == 'PENDING' &&
+                         incoming().reviewNote == '' &&
+                         incoming().reviewedByName == '' &&
+                         incoming().reviewedAtMillis == 0 &&
+                         incoming().keys().hasAll([
+                           'workspaceId', 'customerUid', 'customerEmail',
+                           'oldName', 'oldKtpNumber', 'oldPhone', 'oldAddress', 'oldRegionCode', 'oldNotes',
+                           'oldFacePhotoChanged', 'oldKtpPhotoChanged', 'oldSignatureChanged',
+                           'newName', 'newKtpNumber', 'newPhone', 'newAddress', 'newRegionCode', 'newNotes',
+                           'newFacePhotoBase64', 'newKtpPhotoBase64', 'newSignatureBase64',
+                           'changeSummary', 'status', 'reviewNote', 'reviewedByName', 'reviewedAtMillis',
+                           'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'workspaceId', 'customerUid', 'customerEmail',
+                           'oldName', 'oldKtpNumber', 'oldPhone', 'oldAddress', 'oldRegionCode', 'oldNotes',
+                           'oldFacePhotoChanged', 'oldKtpPhotoChanged', 'oldSignatureChanged',
+                           'newName', 'newKtpNumber', 'newPhone', 'newAddress', 'newRegionCode', 'newNotes',
+                           'newFacePhotoBase64', 'newKtpPhotoBase64', 'newSignatureBase64',
+                           'changeSummary', 'status', 'reviewNote', 'reviewedByName', 'reviewedAtMillis',
+                           'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time;
+
+        // Strictly immutable payload: NO editing of submitted biodata values by anyone; ONLY status approval/rejection/cancel
+        allow update: if isValidId(requestId) &&
+                         isValidProfileChangeRequest(incoming(), userId) &&
+                         incoming().workspaceId == existing().workspaceId &&
+                         incoming().customerUid == existing().customerUid &&
+                         incoming().customerEmail == existing().customerEmail &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                         (
+                           (
+                             isWorkspaceOperator(userId) &&
+                             existing().status == 'PENDING' &&
+                             incoming().status in ['APPROVED', 'REJECTED'] &&
+                             incoming().diff(existing()).affectedKeys().hasOnly([
+                               'status', 'reviewNote', 'reviewedByName', 'reviewedAtMillis', 'updatedAt'
+                             ])
+                           ) ||
+                           (
+                             isSignedIn() &&
+                             existing().customerUid == request.auth.uid &&
+                             existing().status == 'PENDING' &&
+                             incoming().status == 'CANCELLED' &&
+                             incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+                           )
+                         );
+
+        allow delete: if isValidId(requestId) &&
+                         (
+                           isWorkspaceOperator(userId) ||
+                           (isSignedIn() && existing().customerUid == request.auth.uid)
+                         );
+      }
+
+      // Daily remittances submitted by USER & COLEKTOR to SUPER_USER
+      match /dailyRemittances/{remittanceId} {
+        allow get: if isWorkspaceMember(userId) && isValidId(remittanceId);
+        allow list: if isWorkspaceMember(userId);
+
+        allow create: if isWorkspaceMember(userId) &&
+                         isValidId(remittanceId) &&
+                         incoming().userId == userId &&
+                         incoming().status == 'PENDING' &&
+                         incoming().verifiedByName == '' &&
+                         incoming().verifiedAtMillis == 0 &&
+                         incoming().rejectionNote == '' &&
+                         (!('recordedByUid' in incoming()) || incoming().recordedByUid == request.auth.uid) &&
+                         incoming().keys().hasAll([
+                           'userId', 'ownerAccountId', 'appMode', 'regionCode',
+                           'senderAccountId', 'senderName', 'senderRole',
+                           'remittanceDateMillis', 'submittedAtMillis',
+                           'expectedCollectionAmount', 'amountSubmitted', 'differenceAmount',
+                           'paymentMethod', 'notes', 'status',
+                           'verifiedByName', 'verifiedAtMillis', 'rejectionNote',
+                           'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'ownerAccountId', 'appMode', 'regionCode',
+                           'senderAccountId', 'senderName', 'senderRole',
+                           'remittanceDateMillis', 'submittedAtMillis',
+                           'expectedCollectionAmount', 'amountSubmitted', 'differenceAmount',
+                           'paymentMethod', 'notes', 'proofPhotoBase64', 'status',
+                           'verifiedByName', 'verifiedAtMillis', 'rejectionNote',
+                           'recordedByUid', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                         isValidDailyRemittance(incoming());
+
+        allow update: if isWorkspaceSuperUser(userId) &&
+                         isValidId(remittanceId) &&
+                         isValidDailyRemittance(incoming()) &&
+                         incoming().userId == existing().userId &&
+                         incoming().senderAccountId == existing().senderAccountId &&
+                         incoming().senderRole == existing().senderRole &&
+                         incoming().amountSubmitted == existing().amountSubmitted &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'status', 'verifiedByName', 'verifiedAtMillis',
+                           'rejectionNote', 'notes', 'regionCode', 'updatedAt'
+                         ]);
+
+        allow delete: if isValidId(remittanceId) &&
+                         (
+                           isWorkspaceSuperUser(userId) ||
+                           (isWorkspaceMember(userId) && existing().status == 'PENDING')
+                         );
+      }
+
+      // Custom regions (Wilayah) managed exclusively by Super User; readable by signed-in customers of online stores
+      match /regions/{regionId} {
+        allow get: if isValidId(regionId) &&
+                      (
+                        isWorkspaceMember(userId) ||
+                        (isSignedIn() && isStoreAcceptingOnline(userId))
+                      );
+        allow list: if isWorkspaceMember(userId) ||
+                       (isSignedIn() && isStoreAcceptingOnline(userId));
+
+        allow create: if isWorkspaceSuperUser(userId) &&
+                         isValidId(regionId) &&
+                         incoming().userId == userId &&
+                         incoming().keys().hasAll([
+                           'userId', 'code', 'name', 'shortLabel', 'description',
+                           'colorIndex', 'sortOrder', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'code', 'name', 'shortLabel', 'description',
+                           'colorIndex', 'sortOrder', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                         isValidRegionItem(incoming(), userId);
+
+        allow update: if isWorkspaceSuperUser(userId) &&
+                         isValidId(regionId) &&
+                         isValidRegionItem(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().code == existing().code &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'name', 'shortLabel', 'description', 'colorIndex', 'sortOrder', 'updatedAt'
+                         ]);
+
+        allow delete: if isWorkspaceSuperUser(userId) && isValidId(regionId);
+      }
+
+      // Per-device Firebase Cloud Messaging (FCM) push tokens owned strictly by the signed-in user
+      match /fcmTokens/{deviceId} {
+        allow get: if (isOwner(userId) || isMasterSuperUser()) && isValidId(deviceId);
+        allow list: if isOwner(userId) || isMasterSuperUser();
+
+        allow create: if isOwner(userId) &&
+                         isValidId(deviceId) &&
+                         incoming().userId == userId &&
+                         incoming().deviceId == deviceId &&
+                         incoming().keys().hasAll([
+                           'userId', 'deviceId', 'email', 'token', 'platform',
+                           'appVersion', 'notificationsEnabled', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'deviceId', 'email', 'token', 'platform',
+                           'appVersion', 'notificationsEnabled', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().email is string && incoming().email.size() <= 120 &&
+                         incoming().token is string && incoming().token.size() >= 10 && incoming().token.size() <= 512 &&
+                         incoming().platform in ['ANDROID', 'WEB'] &&
+                         incoming().appVersion is string && incoming().appVersion.size() <= 32 &&
+                         incoming().notificationsEnabled is bool &&
+                         incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time;
+
+        allow update: if isOwner(userId) &&
+                         isValidId(deviceId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().deviceId == existing().deviceId &&
+                         incoming().platform == existing().platform &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().email is string && incoming().email.size() <= 120 &&
+                         incoming().token is string && incoming().token.size() >= 10 && incoming().token.size() <= 512 &&
+                         incoming().appVersion is string && incoming().appVersion.size() <= 32 &&
+                         incoming().notificationsEnabled is bool &&
+                         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'email', 'token', 'appVersion', 'notificationsEnabled', 'updatedAt'
+                         ]);
+
+        allow delete: if isOwner(userId) && isValidId(deviceId);
+      }
+    }
+  }
+}
