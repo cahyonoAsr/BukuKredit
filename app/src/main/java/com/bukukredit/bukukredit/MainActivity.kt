@@ -140,6 +140,9 @@ import com.bukukredit.bukukredit.data.preferences.CalculatorRatePreferences
 import com.bukukredit.bukukredit.data.preferences.CardStylePreset
 import com.bukukredit.bukukredit.data.preferences.NavBarStylePreset
 import com.bukukredit.bukukredit.data.preferences.ReceiptDisplayPreferences
+import com.bukukredit.bukukredit.data.preferences.ScreenCoverPreferencesStore
+import com.bukukredit.bukukredit.data.preferences.ScreenCoverRuntimeController
+import com.bukukredit.bukukredit.ui.components.FullScreenIdleCoverOverlay
 import com.bukukredit.bukukredit.ui.screens.LocalRegisteredIdentities
 import android.os.Build
 import androidx.compose.runtime.CompositionLocalProvider
@@ -466,9 +469,65 @@ class MainActivity : FragmentActivity() {
             val isMasterAccountLoggedIn = StaffAuthConstants.isMasterGoogleAccount(authUser?.email)
             var isSuperUserScreenAwake by remember { mutableStateOf(false) }
 
-            // Keep screen awake ONLY when manually enabled by the user in appearance settings
-            // (prevents unnecessary battery drain and device heating for Super Users).
-            val shouldKeepScreenOn = appearance.keepScreenOn
+            val screenCoverPrefs by remember {
+                ScreenCoverPreferencesStore.ensureLoaded(applicationContext)
+            }.collectAsStateWithLifecycle()
+            val previewCoverTheme by ScreenCoverRuntimeController.previewTheme.collectAsStateWithLifecycle()
+            var isAutoCoverShowing by remember { mutableStateOf(false) }
+
+            val imeBottomPx = WindowInsets.ime.getBottom(LocalDensity.current)
+            val isKeyboardOpen = imeBottomPx > 0
+            val currentKeyboardOpen by rememberUpdatedState(isKeyboardOpen)
+            val currentAutoCoverShowing by rememberUpdatedState(isAutoCoverShowing)
+
+            LaunchedEffect(isKeyboardOpen, screenCoverPrefs.pauseWhenKeyboardOpen) {
+                if (isKeyboardOpen && screenCoverPrefs.pauseWhenKeyboardOpen) {
+                    ScreenCoverRuntimeController.recordUserActivity()
+                    if (isAutoCoverShowing) {
+                        isAutoCoverShowing = false
+                    }
+                }
+            }
+
+            LaunchedEffect(screenCoverPrefs.enabled) {
+                if (!screenCoverPrefs.enabled) {
+                    isAutoCoverShowing = false
+                } else {
+                    ScreenCoverRuntimeController.recordUserActivity()
+                }
+            }
+
+            val rootLifecycleOwner = LocalLifecycleOwner.current
+            LaunchedEffect(
+                rootLifecycleOwner,
+                screenCoverPrefs.enabled,
+                screenCoverPrefs.timeoutSeconds,
+                screenCoverPrefs.pauseWhenKeyboardOpen,
+                previewCoverTheme
+            ) {
+                if (!screenCoverPrefs.enabled || previewCoverTheme != null) return@LaunchedEffect
+                rootLifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                    while (true) {
+                        delay(1000L)
+                        if (
+                            !currentAutoCoverShowing &&
+                            ScreenCoverRuntimeController.previewTheme.value == null &&
+                            !(screenCoverPrefs.pauseWhenKeyboardOpen && currentKeyboardOpen) &&
+                            ScreenCoverRuntimeController.idleDurationMillis() >= screenCoverPrefs.timeoutMillis
+                        ) {
+                            isAutoCoverShowing = true
+                        }
+                    }
+                }
+            }
+
+            val isCoverVisible = previewCoverTheme != null || isAutoCoverShowing
+            val activeCoverTheme = previewCoverTheme ?: screenCoverPrefs.theme
+
+            // Keep screen awake when manually enabled in appearance settings
+            // OR while the full-screen idle cover / AMOLED clock is actively displayed (if enabled).
+            val shouldKeepScreenOn = appearance.keepScreenOn ||
+                (isCoverVisible && screenCoverPrefs.keepScreenOnWhileActive)
             LaunchedEffect(shouldKeepScreenOn) {
                 if (shouldKeepScreenOn) {
                     window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -634,41 +693,64 @@ class MainActivity : FragmentActivity() {
                         }
                     }
                 }
-                LaunchedEffect(isLightSystemBars) {
+                val effectiveLightSystemBars = !isCoverVisible && isLightSystemBars
+                LaunchedEffect(effectiveLightSystemBars) {
                     val controller = WindowCompat.getInsetsController(window, window.decorView)
-                    if (controller.isAppearanceLightStatusBars != isLightSystemBars) {
-                        controller.isAppearanceLightStatusBars = isLightSystemBars
+                    if (controller.isAppearanceLightStatusBars != effectiveLightSystemBars) {
+                        controller.isAppearanceLightStatusBars = effectiveLightSystemBars
                     }
-                    if (controller.isAppearanceLightNavigationBars != isLightSystemBars) {
-                        controller.isAppearanceLightNavigationBars = isLightSystemBars
+                    if (controller.isAppearanceLightNavigationBars != effectiveLightSystemBars) {
+                        controller.isAppearanceLightNavigationBars = effectiveLightSystemBars
                     }
                 }
                 CompositionLocalProvider(
                     LocalScreenSecurityEnabled provides shouldSecureScreen,
                     com.bukukredit.bukukredit.data.preferences.LocalGestureScrollPreferences provides gestureScrollLibrary.activeConfig
                 ) {
-                    AppNavigation(
-                        customizationStore = customizationStore,
-                        appearance = effectiveAppearance,
-                        soundPrefs = soundPrefs,
-                        masterSecurityPrefs = masterSecurityPrefs,
-                        receiptPrefs = receiptPrefs,
-                        calculatorRates = calculatorRates,
-                        pendingNotificationDestination = pendingNotificationDestination,
-                        pendingNotificationChatSender = pendingNotificationChatSender,
-                        pendingAutoStartUpdateDownload = pendingAutoStartUpdateDownload,
-                        pendingMidtransRedirect = pendingMidtransRedirect,
-                        onSuperUserScreenAwakeChanged = { isSuperUserScreenAwake = it },
-                        onCreditScreenVisibilityChanged = { isCreditScreenActive = it },
-                        onConsumeNotificationDestination = {
-                            pendingNotificationDestination = null
-                            pendingNotificationChatSender = null
-                            pendingAutoStartUpdateDownload = false
-                        },
-                        onConsumeMidtransRedirect = {
-                            pendingMidtransRedirect = null
-                        }
-                    )
+                    Box(modifier = Modifier.fillMaxSize()) {
+                        AppNavigation(
+                            customizationStore = customizationStore,
+                            appearance = effectiveAppearance,
+                            soundPrefs = soundPrefs,
+                            masterSecurityPrefs = masterSecurityPrefs,
+                            receiptPrefs = receiptPrefs,
+                            calculatorRates = calculatorRates,
+                            pendingNotificationDestination = pendingNotificationDestination,
+                            pendingNotificationChatSender = pendingNotificationChatSender,
+                            pendingAutoStartUpdateDownload = pendingAutoStartUpdateDownload,
+                            pendingMidtransRedirect = pendingMidtransRedirect,
+                            onSuperUserScreenAwakeChanged = { isSuperUserScreenAwake = it },
+                            onCreditScreenVisibilityChanged = { isCreditScreenActive = it },
+                            onConsumeNotificationDestination = {
+                                pendingNotificationDestination = null
+                                pendingNotificationChatSender = null
+                                pendingAutoStartUpdateDownload = false
+                            },
+                            onConsumeMidtransRedirect = {
+                                pendingMidtransRedirect = null
+                            }
+                        )
+
+                        FullScreenIdleCoverOverlay(
+                            visible = isCoverVisible,
+                            activeTheme = activeCoverTheme,
+                            prefs = screenCoverPrefs,
+                            isPreviewMode = previewCoverTheme != null,
+                            onSwitchPreviewTheme = { chosen ->
+                                ScreenCoverRuntimeController.startPreview(chosen)
+                            },
+                            onApplyPreviewTheme = { chosen ->
+                                ScreenCoverPreferencesStore.update(applicationContext) {
+                                    it.copy(theme = chosen)
+                                }
+                            },
+                            onDismiss = {
+                                isAutoCoverShowing = false
+                                ScreenCoverRuntimeController.stopPreview()
+                                ScreenCoverRuntimeController.recordUserActivity()
+                            }
+                        )
+                    }
                 }
             }
         }
@@ -697,20 +779,31 @@ class MainActivity : FragmentActivity() {
     }
 
     override fun dispatchTouchEvent(ev: MotionEvent?): Boolean {
-        if (ev != null && !AdaptivePerformanceAiEngine.isLowRamModeActive && !isDevicePowerSaveMode()) {
+        if (ev != null) {
             val action = ev.actionMasked
             if (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_UP) {
-                lastTouchBoostUptimeMs = SystemClock.uptimeMillis()
-                DisplayRefreshCoordinator.pulseInteractionBoost()
+                ScreenCoverRuntimeController.recordUserActivity()
+                if (!AdaptivePerformanceAiEngine.isLowRamModeActive && !isDevicePowerSaveMode()) {
+                    lastTouchBoostUptimeMs = SystemClock.uptimeMillis()
+                    DisplayRefreshCoordinator.pulseInteractionBoost()
+                }
             } else if (action == MotionEvent.ACTION_MOVE) {
                 val now = SystemClock.uptimeMillis()
                 if (now - lastTouchBoostUptimeMs >= 300L) {
                     lastTouchBoostUptimeMs = now
-                    DisplayRefreshCoordinator.pulseInteractionBoost()
+                    ScreenCoverRuntimeController.recordUserActivity()
+                    if (!AdaptivePerformanceAiEngine.isLowRamModeActive && !isDevicePowerSaveMode()) {
+                        DisplayRefreshCoordinator.pulseInteractionBoost()
+                    }
                 }
             }
         }
         return super.dispatchTouchEvent(ev)
+    }
+
+    override fun onUserInteraction() {
+        super.onUserInteraction()
+        ScreenCoverRuntimeController.recordUserActivity()
     }
 
     override fun onStart() {
@@ -729,6 +822,7 @@ class MainActivity : FragmentActivity() {
 
     override fun onResume() {
         super.onResume()
+        ScreenCoverRuntimeController.recordUserActivity()
         val appCtx = applicationContext
         lifecycleScope.launch(Dispatchers.IO) {
             AdaptivePerformanceAiEngine.sampleDeviceTelemetry(appCtx)

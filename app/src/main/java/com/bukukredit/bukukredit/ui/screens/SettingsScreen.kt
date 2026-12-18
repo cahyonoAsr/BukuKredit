@@ -1207,6 +1207,9 @@ fun SettingsScreen(
             }
         }
 
+        // Penutup Layar Penuh (5 Tema Animasi Unik + 1 Jam Digital Hitam AMOLED)
+        ScreenCoverSettingsCard(onMessage = onMessage)
+
         // Pengaturan Bunga Kalkulator Harian, Mingguan & Bulanan (Khusus Super User • Proteksi Transaksi Sensitif PIN AI)
         if (data.currentRole == WorkspaceRole.SUPER_USER) {
             CalculatorRateSettingsCard(
