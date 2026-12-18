@@ -15,7 +15,4 @@
     <cache-path
         name="promo_cards"
         path="promo_cards/" />
-    <files-path
-        name="online_portal_apks"
-        path="online_portal_apks/" />
 </paths>

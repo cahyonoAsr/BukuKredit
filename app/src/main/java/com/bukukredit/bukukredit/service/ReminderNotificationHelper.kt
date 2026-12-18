@@ -44,6 +44,7 @@ object ReminderNotificationHelper {
     const val DEST_SUPER_USER_LICENSES = "super_user_licenses"
     const val DEST_WORKSPACE_INVITES = "workspace_invites"
     const val DEST_APP_UPDATE = "app_update"
+    const val DEST_MIDTRANS_PAYMENT = "midtrans_payment"
 
     private const val NOTIFICATION_ID = 2041
     private const val SUPER_USER_REQ_NOTIFICATION_BASE_ID = 2600
@@ -52,6 +53,7 @@ object ReminderNotificationHelper {
     private const val SUPER_USER_LICENSE_EXPIRED_BASE_ID = 3600
     private const val APP_UPDATE_NOTIFICATION_BASE_ID = 4100
     private const val FCM_PUSH_NOTIFICATION_BASE_ID = 4600
+    private const val MIDTRANS_PAYMENT_NOTIFICATION_BASE_ID = 5100
     private const val SUPER_USER_RENEWAL_STATUS_NOTIFICATION_ID = 2045
     private const val SUPER_USER_REG_STATUS_NOTIFICATION_ID = 2046
     private const val WORKSPACE_INVITE_NOTIFICATION_ID = 2047
@@ -61,6 +63,7 @@ object ReminderNotificationHelper {
     private const val SUPER_USER_IMMEDIATE_JOB_ID = 4093
     private const val SUPER_USER_CHAT_GROUP_KEY = "com.bukukredit.bukukredit.SUPER_USER_CHAT_GROUP"
     private const val SUPER_USER_ADMIN_GROUP_KEY = "com.bukukredit.bukukredit.SUPER_USER_ADMIN_GROUP"
+    private const val MIDTRANS_PAYMENT_GROUP_KEY = "com.bukukredit.bukukredit.MIDTRANS_PAYMENT_GROUP"
 
     fun hasNotificationPermission(context: Context): Boolean {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -119,6 +122,15 @@ object ReminderNotificationHelper {
             ringtone.audioAttributes = systemNotificationAudioAttributes()
             activeSystemRingtone = ringtone
             ringtone.play()
+        }
+    }
+
+    fun stopActiveSystemNotificationSound() {
+        runCatching {
+            activeSystemRingtone?.let { prev ->
+                if (prev.isPlaying) prev.stop()
+            }
+            activeSystemRingtone = null
         }
     }
 
@@ -196,6 +208,22 @@ object ReminderNotificationHelper {
                 lockscreenVisibility = Notification.VISIBILITY_SECRET
             }
             manager.createNotificationChannel(monitorChannel)
+
+            val midtransChannelId = context.getString(R.string.midtrans_payment_channel_id)
+            val midtransChannel = NotificationChannel(
+                midtransChannelId,
+                context.getString(R.string.midtrans_payment_channel_name),
+                NotificationManager.IMPORTANCE_HIGH
+            ).apply {
+                description = context.getString(R.string.midtrans_payment_channel_desc)
+                enableVibration(true)
+                vibrationPattern = longArrayOf(0L, 220L, 100L, 220L)
+                enableLights(true)
+                lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+                setSound(soundUri, audioAttrs)
+                setShowBadge(true)
+            }
+            manager.createNotificationChannel(midtransChannel)
         }
     }
 
@@ -747,6 +775,53 @@ object ReminderNotificationHelper {
         return true
     }
 
+    fun showMidtransPaymentResultNotification(
+        context: Context,
+        orderId: String,
+        title: String,
+        body: String,
+        subText: String = "Pembayaran Midtrans"
+    ): Boolean {
+        if (!hasNotificationPermission(context)) return false
+        ensureChannel(context)
+
+        val key = orderId.ifBlank { "$title:$body" }
+        val notificationId = MIDTRANS_PAYMENT_NOTIFICATION_BASE_ID +
+            ((key.hashCode() and 0x7fffffff) % 450)
+        val pendingIntent = buildLaunchPendingIntent(
+            context = context,
+            requestCode = notificationId,
+            destination = DEST_MIDTRANS_PAYMENT
+        )
+        val channelId = context.getString(R.string.midtrans_payment_channel_id)
+        val soundUri = systemNotificationSoundUri()
+        val notification = NotificationCompat.Builder(context, channelId)
+            .setSmallIcon(R.drawable.ic_launcher_foreground)
+            .setContentTitle(title)
+            .setContentText(body)
+            .setTicker("$title: $body")
+            .setSubText(subText)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setCategory(NotificationCompat.CATEGORY_STATUS)
+            .setSound(soundUri)
+            .setVibrate(longArrayOf(0L, 220L, 100L, 220L))
+            .setDefaults(NotificationCompat.DEFAULT_LIGHTS)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setGroup(MIDTRANS_PAYMENT_GROUP_KEY)
+            .setGroupAlertBehavior(NotificationCompat.GROUP_ALERT_ALL)
+            .setShowWhen(true)
+            .setWhen(System.currentTimeMillis())
+            .setOnlyAlertOnce(false)
+            .setAutoCancel(true)
+            .setContentIntent(pendingIntent)
+            .build()
+
+        val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+        manager?.notify(notificationId, notification)
+        return true
+    }
+
     fun scheduleDailyReminder(context: Context, enabled: Boolean) {
         val scheduler = context.getSystemService(Context.JOB_SCHEDULER_SERVICE) as? JobScheduler ?: return
         if (!enabled) {
@@ -758,6 +833,9 @@ object ReminderNotificationHelper {
         val builder = JobInfo.Builder(DAILY_JOB_ID, component)
             .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
             .setPersisted(true)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            builder.setRequiresBatteryNotLow(true)
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
             // Flex window lets Android batch radio wakeups cleanly with Doze maintenance windows
             builder.setPeriodic(24L * 60L * 60L * 1000L, 2L * 60L * 60L * 1000L)
@@ -770,9 +848,9 @@ object ReminderNotificationHelper {
     }
 
     /**
-     * Schedules battery-friendly persistent periodic background checks (with flex window so
-     * Android batches cellular/Wi-Fi radio wakeups) so all Super Users keep receiving incoming
-     * notifications even when the app is closed or after a device reboot.
+     * Schedules battery-friendly persistent periodic background checks (with flex window and
+     * battery-not-low guard so Android batches cellular/Wi-Fi radio wakeups) so Super Users
+     * keep receiving alerts without draining battery.
      */
     fun scheduleSuperUserBackgroundSync(context: Context, enabled: Boolean) {
         val scheduler = context.getSystemService(Context.JOB_SCHEDULER_SERVICE) as? JobScheduler ?: return
@@ -789,10 +867,13 @@ object ReminderNotificationHelper {
             .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
             .setBackoffCriteria(60_000L, JobInfo.BACKOFF_POLICY_EXPONENTIAL)
             .setPersisted(true)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            builder.setRequiresBatteryNotLow(true)
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-            builder.setPeriodic(30L * 60L * 1000L, 10L * 60L * 1000L)
+            builder.setPeriodic(60L * 60L * 1000L, 20L * 60L * 1000L)
         } else {
-            builder.setPeriodic(30L * 60L * 1000L)
+            builder.setPeriodic(60L * 60L * 1000L)
         }
         runCatching {
             scheduler.schedule(builder.build())
@@ -806,15 +887,17 @@ object ReminderNotificationHelper {
     fun scheduleImmediateSuperUserSync(context: Context, delayMs: Long = 30_000L) {
         if (!SuperUserNotificationStateStore.isBackgroundAlertsEnabled(context)) return
         val scheduler = context.getSystemService(Context.JOB_SCHEDULER_SERVICE) as? JobScheduler ?: return
+        if (scheduler.getPendingJob(SUPER_USER_IMMEDIATE_JOB_ID) != null) return
         val component = ComponentName(context, SuperUserNotificationJobService::class.java)
-        val jobInfo = JobInfo.Builder(SUPER_USER_IMMEDIATE_JOB_ID, component)
-            .setMinimumLatency(delayMs.coerceAtLeast(10_000L))
-            .setOverrideDeadline((delayMs + 90_000L).coerceAtLeast(100_000L))
+        val builder = JobInfo.Builder(SUPER_USER_IMMEDIATE_JOB_ID, component)
+            .setMinimumLatency(delayMs.coerceAtLeast(15_000L))
             .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
             .setBackoffCriteria(60_000L, JobInfo.BACKOFF_POLICY_EXPONENTIAL)
-            .build()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            builder.setRequiresBatteryNotLow(true)
+        }
         runCatching {
-            scheduler.schedule(jobInfo)
+            scheduler.schedule(builder.build())
         }
     }
 }

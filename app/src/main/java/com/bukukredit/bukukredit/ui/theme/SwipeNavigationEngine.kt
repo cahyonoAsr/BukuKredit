@@ -293,6 +293,7 @@ internal class SwipeNavigationEngineController(
         settleJob?.cancel()
         settleJob = null
         dragMidpointStep = 0
+        DisplayRefreshCoordinator.pulseInteractionBoost()
         onRequestNeighborMount(targetIndex)
 
         if (config.instantTapZeroDelay || config.preset == AnimationPreset.NONE) {
@@ -304,18 +305,21 @@ internal class SwipeNavigationEngineController(
         } else {
             val delta = CircularTabRouter.shortestCircularDelta(activeIndex, targetIndex, tabCount)
             val stride = pageStridePx
-            val startShift = if (delta >= 0) stride * 0.22f else -stride * 0.22f
+            val startShift = if (delta >= 0) stride * 0.10f else -stride * 0.10f
             activeIndex = targetIndex
             offsetPx = startShift
             isSettling = true
             TabTransitionGate.isTransitioning = true
-            acquireScrollGate()
             settleJob = scope.launch(start = CoroutineStart.UNDISPATCHED) {
                 try {
                     settleAnim.snapTo(startShift)
                     settleAnim.animateTo(
                         targetValue = 0f,
-                        animationSpec = config.snapSpring
+                        animationSpec = spring(
+                            dampingRatio = 1.0f,
+                            stiffness = 3800f,
+                            visibilityThreshold = 0.5f
+                        )
                     ) {
                         offsetPx = value
                     }
@@ -548,10 +552,7 @@ internal class SwipeNavigationEngineController(
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
                 if (available.y == 0f) return Offset.Zero
                 val horizontalActive = axisLock == SwipeAxisLock.HORIZONTAL_ENGINE ||
-                    isSettling ||
-                    offsetPx.absoluteValue > 2f ||
-                    (lastHorizontalSwipeEndMs > 0L &&
-                        (SystemClock.uptimeMillis() - lastHorizontalSwipeEndMs) < config.horizontalSettleShieldMs)
+                    offsetPx.absoluteValue > 12f
                 return if (horizontalActive) {
                     Offset(0f, available.y)
                 } else {
@@ -577,10 +578,7 @@ internal class SwipeNavigationEngineController(
             override suspend fun onPreFling(available: Velocity): Velocity {
                 if (available.y == 0f) return Velocity.Zero
                 val horizontalActive = axisLock == SwipeAxisLock.HORIZONTAL_ENGINE ||
-                    isSettling ||
-                    offsetPx.absoluteValue > 2f ||
-                    (lastHorizontalSwipeEndMs > 0L &&
-                        (SystemClock.uptimeMillis() - lastHorizontalSwipeEndMs) < config.horizontalSettleShieldMs)
+                    offsetPx.absoluteValue > 12f
                 return if (horizontalActive) {
                     Velocity(0f, available.y)
                 } else {
@@ -826,16 +824,18 @@ fun <T : Enum<T>> HorizontalSwipeNavigationEngine(
 
     val initialIdx = remember(allTabs) { allTabs.indexOf(currentTab).coerceAtLeast(0) }
 
-    // Track mounted tabs (each tab in allTabs is mounted at most once and never disposed).
+    // Memory-efficient bounded tab retention: start with ONLY currentTab mounted for fastest Frame 0
+    // Keep visited tabs warm (LRU) with skip-measure idle layout so hidden tabs consume
+    // 0% measure/layout/draw CPU while switching tabs via tap or swipe stays 0ms instant
+    // and preserves every LazyColumn scroll position.
     val mountedTabs = remember(allTabs) {
         mutableStateListOf<T>().apply {
             add(currentTab)
-            if (effectivePrewarm) {
-                val nextTab = allTabs[CircularTabRouter.toRealIndex(initialIdx + 1, tabCount)]
-                val prevTab = allTabs[CircularTabRouter.toRealIndex(initialIdx - 1, tabCount)]
-                if (nextTab !in this) add(nextTab)
-                if (prevTab !in this) add(prevTab)
-            }
+        }
+    }
+    val tabVisitOrder = remember(allTabs) {
+        mutableStateListOf<T>().apply {
+            add(currentTab)
         }
     }
 
@@ -844,32 +844,12 @@ fun <T : Enum<T>> HorizontalSwipeNavigationEngine(
         mountedTabs.add(currentTab)
     }
 
-    // Stagger-mount any remaining tabs 1 per frame right after the initial frame so tapping or swiping
-    // to any tab in the app has 0.0ms composition cost while keeping Frame 0 startup instant.
-    LaunchedEffect(allTabs, effectivePrewarm) {
-        withFrameNanos { }
-        val startIdx = allTabs.indexOf(latestCurrentTab).coerceAtLeast(0)
-        // First ensure immediate left & right neighbors are warm
-        val neighbors = listOf(
-            CircularTabRouter.toRealIndex(startIdx + 1, tabCount),
-            CircularTabRouter.toRealIndex(startIdx - 1, tabCount)
-        )
-        for (idx in neighbors) {
-            val neighborTab = allTabs[idx]
-            if (neighborTab !in mountedTabs) {
-                mountedTabs.add(neighborTab)
-                withFrameNanos { }
-            }
-        }
-        if (effectivePrewarm) {
-            // Then warm all remaining tabs 1 per frame
-            for (tab in allTabs) {
-                if (tab !in mountedTabs) {
-                    mountedTabs.add(tab)
-                    withFrameNanos { }
-                }
-            }
-        }
+    // Track LRU visit recency without forcing extra recompositions
+    var trackedActiveTab by remember(allTabs) { mutableStateOf(currentTab) }
+    if (currentTab != trackedActiveTab) {
+        trackedActiveTab = currentTab
+        tabVisitOrder.remove(currentTab)
+        tabVisitOrder.add(currentTab)
     }
 
     val controller = remember(allTabs, engineScope) {
@@ -916,9 +896,44 @@ fun <T : Enum<T>> HorizontalSwipeNavigationEngine(
         }
     }
 
-    val isTopNavigationLayerActive by remember(controller) {
+    // `isTransitionMotionActive` controls measuring neighbor pages during swipe/settle;
+    // `isHorizontalDragShieldActive` mounts the touch-blocker ONLY while the finger is
+    // actively dragging horizontally (NEVER during settle, so taps on cards/buttons fire immediately!).
+    val isTransitionMotionActive by remember(controller) {
         derivedStateOf {
             controller.isHorizontalLocked || controller.isSettling
+        }
+    }
+    val isHorizontalDragShieldActive by remember(controller) {
+        derivedStateOf {
+            controller.isHorizontalLocked
+        }
+    }
+
+    // Tabs stay 100% lazy on startup (zero main-thread prewarm stalls during SurfaceSyncGroup),
+    // and once visited are retained warm via LRU with skip-measure idle layout for 0ms tap switches.
+
+    // Smart LRU retention: retain up to 5 warm tabs on >=3GB RAM devices (0ms tap switching across
+    // all 5 tabs) and up to 3 warm tabs on <=2GB RAM devices (instant switching across primary tabs
+    // while keeping RAM usage strictly bounded).
+    LaunchedEffect(currentTab, isTransitionMotionActive) {
+        val maxRetained = if (com.bukukredit.bukukredit.service.AdaptivePerformanceAiEngine.isLowRamModeActive) {
+            3
+        } else {
+            tabCount.coerceAtMost(5)
+        }
+        if (!isTransitionMotionActive && mountedTabs.size > maxRetained) {
+            kotlinx.coroutines.delay(600L)
+            if (!controller.isHorizontalLocked && !controller.isSettling && mountedTabs.size > maxRetained) {
+                val keepSet = buildSet {
+                    add(currentTab)
+                    for (i in tabVisitOrder.lastIndex downTo 0) {
+                        if (size >= maxRetained) break
+                        add(tabVisitOrder[i])
+                    }
+                }
+                mountedTabs.removeAll { it !in keepSet }
+            }
         }
     }
 
@@ -946,7 +961,7 @@ fun <T : Enum<T>> HorizontalSwipeNavigationEngine(
             modifier = Modifier
                 .fillMaxSize()
                 .clipToBounds()
-                .zIndex(if (isTopNavigationLayerActive) 50f else 0f),
+                .zIndex(if (isHorizontalDragShieldActive) 50f else 0f),
             content = {
                 for (tab in mountedTabs) {
                     key(tab) {
@@ -970,12 +985,26 @@ fun <T : Enum<T>> HorizontalSwipeNavigationEngine(
             val strideInt = width + gapInt
             controller.updateContainerMetrics(widthPx = width, gapPx = gapPx)
 
-            // Measure mounted tabs (Compose LayoutNode caches unchanged measurements automatically)
+            // Skip-measure idle tabs when settled:
+            // - Settled (!isTransitionMotionActive): measure ONLY `activeIdx` (0ms layout cost for hidden warm tabs).
+            // - Dragging/settling (isTransitionMotionActive): measure `activeIdx` + immediate `prevIdx`/`nextIdx` ONCE
+            //   at drag start; 60/120Hz `offsetPx` updates are read EXCLUSIVELY in `layout {}` -> 0 re-measures!
+            val measureActiveIdx = controller.activeIndex.coerceIn(0, tabCount - 1)
+            val motionActive = isTransitionMotionActive
+            val measureNextIdx = if (motionActive && tabCount > 1) {
+                CircularTabRouter.toRealIndex(measureActiveIdx + 1, tabCount)
+            } else -1
+            val measurePrevIdx = if (motionActive && tabCount > 1) {
+                CircularTabRouter.toRealIndex(measureActiveIdx - 1, tabCount)
+            } else -1
+
             val placeablesByTabIndex = arrayOfNulls<Placeable>(tabCount)
             for (i in measurables.indices) {
                 val tab = mountedTabs.getOrNull(i) ?: continue
                 val realIdx = allTabs.indexOf(tab)
-                if (realIdx in 0 until tabCount) {
+                if (realIdx in 0 until tabCount &&
+                    (realIdx == measureActiveIdx || realIdx == measureNextIdx || realIdx == measurePrevIdx)
+                ) {
                     placeablesByTabIndex[realIdx] = measurables[i].measure(constraints)
                 }
             }
@@ -1010,10 +1039,9 @@ fun <T : Enum<T>> HorizontalSwipeNavigationEngine(
             }
         }
 
-        if (isTopNavigationLayerActive) {
-            // Topmost navigation shield layer: once left/right swipe navigation is active,
-            // sit strictly above all lower-layer content so child buttons/inputs underneath
-            // cannot be accidentally triggered until the swipe settles.
+        if (isHorizontalDragShieldActive) {
+            // Topmost accidental-click shield: active ONLY while the finger is actively dragging
+            // horizontally between tabs, immediately cleared on release so taps work with 0ms lag.
             Box(
                 modifier = Modifier
                     .fillMaxSize()

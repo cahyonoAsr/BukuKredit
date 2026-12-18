@@ -3,6 +3,7 @@ package com.bukukredit.bukukredit.service
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
@@ -427,11 +428,32 @@ object AppUpdateDownloader {
         }.getOrDefault(false)
     }
 
+    @Suppress("DEPRECATION")
+    private fun verifyApkArchiveMatchesApp(context: Context, apkFile: File): Boolean {
+        return runCatching {
+            val pm = context.packageManager
+            val archiveInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.getPackageArchiveInfo(
+                    apkFile.absolutePath,
+                    PackageManager.PackageInfoFlags.of(PackageManager.GET_ACTIVITIES.toLong())
+                )
+            } else {
+                pm.getPackageArchiveInfo(apkFile.absolutePath, PackageManager.GET_ACTIVITIES)
+            }
+            archiveInfo != null && archiveInfo.packageName == context.packageName
+        }.getOrDefault(false)
+    }
+
     fun launchApkInstaller(context: Context, apkFilePath: String): ApkInstallLaunchResult {
         val appContext = context.applicationContext
         val apkFile = File(apkFilePath)
         if (!apkFile.exists() || apkFile.length() < 1024L || !isConfinedApkPath(appContext, apkFile)) {
             return ApkInstallLaunchResult.FileMissing
+        }
+        if (!verifyApkArchiveMatchesApp(appContext, apkFile)) {
+            return ApkInstallLaunchResult.Failed(
+                "File APK tidak valid atau bukan pembaruan resmi untuk aplikasi BukuKredit."
+            )
         }
         if (needsUnknownSourcesPermission(appContext)) {
             return ApkInstallLaunchResult.NeedsUnknownSourcesPermission
@@ -460,8 +482,7 @@ object AppUpdateDownloader {
         return runCatching {
             val canonical = file.canonicalPath
             val allowedUpdatesDir = File(context.cacheDir, UPDATE_CACHE_DIR).canonicalPath + File.separator
-            val allowedPortalDir = File(context.filesDir, "online_portal_apks").canonicalPath + File.separator
-            canonical.startsWith(allowedUpdatesDir) || canonical.startsWith(allowedPortalDir)
+            canonical.startsWith(allowedUpdatesDir)
         }.getOrDefault(false)
     }
 
@@ -482,12 +503,61 @@ object AppUpdateDownloader {
     }
 
     private fun cancelActiveDownloadInternal() {
-        runCatching { activeJob?.cancel() }
+        val jobToCancel = activeJob
         activeJob = null
-        runCatching { activeConnection?.disconnect() }
+        val connToClose = activeConnection
         activeConnection = null
-        runCatching { activeTempFile?.delete() }
+        val tempToDelete = activeTempFile
         activeTempFile = null
+        runCatching { jobToCancel?.cancel() }
+        if (connToClose != null || tempToDelete != null) {
+            scope.launch {
+                runCatching { connToClose?.disconnect() }
+                runCatching { tempToDelete?.delete() }
+            }
+        }
+    }
+
+    private fun validatePublicHttpsUrl(rawUrl: String): URL {
+        val parsed = runCatching { URL(rawUrl) }.getOrElse {
+            throw IllegalStateException("Format tautan unduhan APK tidak valid.")
+        }
+        if (!parsed.protocol.equals("https", ignoreCase = true)) {
+            throw IllegalStateException("Tautan unduhan wajib menggunakan HTTPS yang aman.")
+        }
+        val host = parsed.host?.trim()?.lowercase(Locale.ROOT).orEmpty()
+        if (host.isBlank() ||
+            host == "localhost" ||
+            host.endsWith(".localhost") ||
+            host.endsWith(".local") ||
+            host.endsWith(".internal")
+        ) {
+            throw IllegalStateException("Tautan mengarah ke alamat lokal yang diblokir demi keamanan.")
+        }
+        val addresses = runCatching { java.net.InetAddress.getAllByName(host) }.getOrNull().orEmpty()
+        for (addr in addresses) {
+            if (addr.isAnyLocalAddress ||
+                addr.isLoopbackAddress ||
+                addr.isLinkLocalAddress ||
+                addr.isSiteLocalAddress ||
+                addr.isMulticastAddress
+            ) {
+                throw IllegalStateException("Tautan mengarah ke jaringan privat yang diblokir demi keamanan.")
+            }
+        }
+        return parsed
+    }
+
+    private fun isSameRootDomain(hostA: String, hostB: String): Boolean {
+        val a = hostA.lowercase(Locale.ROOT)
+        val b = hostB.lowercase(Locale.ROOT)
+        if (a == b) return true
+        val partsA = a.split('.')
+        val partsB = b.split('.')
+        if (partsA.size >= 2 && partsB.size >= 2) {
+            return partsA.takeLast(2) == partsB.takeLast(2)
+        }
+        return false
     }
 
     private suspend fun openWithRedirects(
@@ -498,11 +568,15 @@ object AppUpdateDownloader {
         fileName: String
     ): HttpURLConnection {
         var currentUrl = initialUrl
+        var previousHost: String? = null
         repeat(MAX_REDIRECTS) { hop ->
             coroutineContext.ensureActive()
-            if (!currentUrl.startsWith("https://", ignoreCase = true)) {
-                throw IllegalStateException("Redirect mengarah ke tautan non-HTTPS yang tidak aman.")
+            val validatedUrl = validatePublicHttpsUrl(currentUrl)
+            val currentHost = validatedUrl.host.orEmpty()
+            if (previousHost != null && !isSameRootDomain(previousHost!!, currentHost)) {
+                cookies.clear()
             }
+            previousHost = currentHost
             if (hop > 0) {
                 _state.value = AppUpdateDownloadState.Connecting(
                     releaseId = releaseId,
@@ -511,7 +585,7 @@ object AppUpdateDownloader {
                     statusText = "Mengikuti tautan unduhan ($hop)..."
                 )
             }
-            val conn = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
+            val conn = (validatedUrl.openConnection() as HttpURLConnection).apply {
                 instanceFollowRedirects = false
                 requestMethod = "GET"
                 connectTimeout = CONNECT_TIMEOUT_MS
@@ -547,7 +621,7 @@ object AppUpdateDownloader {
                 if (location.isBlank()) {
                     throw IllegalStateException("Server mengembalikan redirect kosong (HTTP $code).")
                 }
-                currentUrl = URL(URL(currentUrl), location).toString()
+                currentUrl = URL(validatedUrl, location).toString()
             } else if (code in 200..299) {
                 return conn
             } else {

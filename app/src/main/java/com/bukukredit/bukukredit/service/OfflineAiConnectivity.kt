@@ -46,6 +46,17 @@ object OfflineAiConnectivity {
     private val _quotaExhaustedFlow = MutableStateFlow(false)
     val quotaExhaustedFlow: StateFlow<Boolean> = _quotaExhaustedFlow.asStateFlow()
 
+    private val networkAvailable = AtomicBoolean(true)
+    private val _networkAvailableFlow = MutableStateFlow(true)
+    val networkAvailableFlow: StateFlow<Boolean> = _networkAvailableFlow.asStateFlow()
+
+    fun updateNetworkAvailability(online: Boolean) {
+        networkAvailable.set(online)
+        if (_networkAvailableFlow.value != online) {
+            _networkAvailableFlow.value = online
+        }
+    }
+
     private fun currentPacificDayKey(): String {
         val sdf = java.text.SimpleDateFormat("yyyy-MM-dd", Locale.US)
         sdf.timeZone = java.util.TimeZone.getTimeZone("America/Los_Angeles")
@@ -101,6 +112,8 @@ object OfflineAiConnectivity {
     fun isManualOffline(): Boolean = manualOffline.get()
 
     fun isQuotaExhausted(): Boolean = quotaExhausted.get()
+
+    fun isManualOfflineOrQuota(): Boolean = manualOffline.get() || quotaExhausted.get()
 
     /**
      * Mendeteksi apakah error dari Firestore merupakan `RESOURCE_EXHAUSTED` / batas kuota baca harian habis.
@@ -170,15 +183,31 @@ object OfflineAiConnectivity {
      * Mengecek apakah perangkat memiliki jalur internet aktif saat ini.
      */
     fun isNetworkAvailable(contextOverride: Context? = null): Boolean {
-        val ctx = contextOverride?.applicationContext ?: appContext ?: return true
-        val cm = ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return true
-        val activeNetwork = cm.activeNetwork ?: return false
-        val caps = cm.getNetworkCapabilities(activeNetwork) ?: return false
-        if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) return false
-        return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) ||
-            caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
-            caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) ||
-            caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
+        return runCatching {
+            val ctx = contextOverride?.applicationContext ?: appContext ?: return networkAvailable.get()
+            val cm = ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+                ?: return networkAvailable.get()
+            val activeNetwork = cm.activeNetwork ?: run {
+                updateNetworkAvailability(false)
+                return false
+            }
+            val caps = cm.getNetworkCapabilities(activeNetwork) ?: run {
+                updateNetworkAvailability(false)
+                return false
+            }
+            if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) ||
+                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_CAPTIVE_PORTAL)
+            ) {
+                updateNetworkAvailability(false)
+                return false
+            }
+            val online = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) ||
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) ||
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
+            updateNetworkAvailability(online)
+            online
+        }.getOrDefault(networkAvailable.get())
     }
 
     /**

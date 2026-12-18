@@ -77,9 +77,6 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.bukukredit.bukukredit.data.model.Customer
-import com.bukukredit.bukukredit.service.AppIntelligenceGuardian
-import com.bukukredit.bukukredit.service.MlKitDocumentScanner
-import com.bukukredit.bukukredit.service.MlKitScanResult
 import com.bukukredit.bukukredit.ui.theme.LedgerTokens
 import com.bukukredit.bukukredit.util.CustomerMediaUtils
 import com.bukukredit.bukukredit.util.rememberDecodedImageBitmap
@@ -184,8 +181,6 @@ fun CustomerKycFormSection(
     onSignatureChanged: (String) -> Unit,
     isScanningKtpOcr: Boolean = false,
     ktpScanStatusText: String? = null,
-    onKtpScanningChanged: ((Boolean) -> Unit)? = null,
-    onKtpScanned: ((MlKitScanResult) -> Unit)? = null,
     onRescanKtpNow: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
@@ -197,15 +192,7 @@ fun CustomerKycFormSection(
 
     fun processUri(uri: Uri, target: ActivePhotoTarget) {
         scope.launch {
-            val shouldRunMlKitKtp = target == ActivePhotoTarget.KTP &&
-                onKtpScanned != null &&
-                AppIntelligenceGuardian.snapshot.value.settings.mlKitOnDeviceOcrEnabled
-
-            if (shouldRunMlKitKtp) {
-                onKtpScanningChanged?.invoke(true)
-            }
-
-            val encodeDeferred = async(Dispatchers.IO) {
+            val encoded = withContext(Dispatchers.IO) {
                 when (target) {
                     ActivePhotoTarget.FACE -> CustomerMediaUtils.encodeUriToCompressedBase64(
                         context = context,
@@ -223,17 +210,6 @@ fun CustomerKycFormSection(
                     )
                 }
             }
-
-            // Scan the full-resolution original KTP URI directly with on-device ML Kit for highest 16-digit NIK accuracy
-            val ocrDeferred = if (shouldRunMlKitKtp) {
-                async(Dispatchers.Default) {
-                    MlKitDocumentScanner.scanFromUri(context, uri).getOrNull()
-                }
-            } else {
-                null
-            }
-
-            val encoded = encodeDeferred.await()
             if (encoded != null) {
                 statusMessage = null
                 when (target) {
@@ -242,16 +218,6 @@ fun CustomerKycFormSection(
                 }
             } else {
                 statusMessage = "Gagal memproses foto. Coba pilih foto lain."
-            }
-
-            if (ocrDeferred != null) {
-                val scanned = ocrDeferred.await()
-                onKtpScanningChanged?.invoke(false)
-                if (scanned != null) {
-                    onKtpScanned?.invoke(scanned)
-                } else {
-                    onKtpScanned?.invoke(MlKitScanResult(fullText = ""))
-                }
             }
         }
     }
@@ -342,10 +308,6 @@ fun CustomerKycFormSection(
             icon = Icons.Rounded.Badge,
             base64 = ktpPhotoBase64,
             testTagPrefix = "ktp_photo",
-            badgeText = if (onKtpScanned != null) "ML Kit Auto-NIK" else null,
-            isScanning = isScanningKtpOcr,
-            scanStatusText = ktpScanStatusText,
-            onRescanClick = if (ktpPhotoBase64.isNotBlank()) onRescanKtpNow else null,
             onTakePhoto = { launchCamera(ActivePhotoTarget.KTP) },
             onPickGallery = { launchGallery(ActivePhotoTarget.KTP) },
             onClear = { onKtpChanged("") }

@@ -38,76 +38,37 @@ class BukuKreditFirebaseMessagingService : FirebaseMessagingService() {
 
         val data = remoteMessage.data
         val notif = remoteMessage.notification
-        val payloadType = data["type"]?.trim()?.lowercase().orEmpty()
 
-        val title = data["title"]?.trim().takeUnless { it.isNullOrBlank() }
+        val rawTitle = data["title"]?.trim().takeUnless { it.isNullOrBlank() }
             ?: notif?.title?.trim().orEmpty()
-        val body = data["body"]?.trim().takeUnless { it.isNullOrBlank() }
+        val rawBody = data["body"]?.trim().takeUnless { it.isNullOrBlank() }
             ?: data["message"]?.trim().takeUnless { it.isNullOrBlank() }
             ?: notif?.body?.trim().orEmpty()
 
-        val isChatPush = payloadType == "chat" ||
-            payloadType == "super_user_chat" ||
-            data.containsKey("senderEmail") ||
-            data.containsKey("chatMessageId")
+        val safeTitle = rawTitle.replace(Regex("[\\r\\n]+"), " ").take(120)
+        val safeBody = rawBody.replace(Regex("[\\r\\n]+"), " ").take(300)
 
-        if (isChatPush) {
-            val messageId = data["chatMessageId"]?.trim().takeUnless { it.isNullOrBlank() }
-                ?: data["messageId"]?.trim().takeUnless { it.isNullOrBlank() }
-                ?: remoteMessage.messageId?.trim().takeUnless { it.isNullOrBlank() }
-                ?: "fcm_${System.currentTimeMillis()}"
-            val senderEmail = data["senderEmail"]?.trim()?.lowercase().orEmpty()
-            val senderName = data["senderName"]?.trim().orEmpty()
-                .ifBlank { title.ifBlank { "Pesan Baru" } }
-            val targetEmail = data["targetEmail"]?.trim()?.lowercase()
+        if (safeTitle.isNotBlank() || safeBody.isNotBlank()) {
+            val destination = data["destination"]?.trim()?.take(60)
                 .takeUnless { it.isNullOrBlank() }
-                ?: data["recipientEmail"]?.trim()?.lowercase().orEmpty()
-            val messageText = body.ifBlank { "Anda menerima pesan baru." }
-
-            val chatMsg = SuperUserChatMessage(
-                id = messageId,
-                senderEmail = senderEmail,
-                senderName = senderName,
-                targetEmail = targetEmail,
-                messageText = messageText,
-                sentAtMillis = remoteMessage.sentTime.takeIf { it > 0L } ?: System.currentTimeMillis()
-            )
-            val posted = ReminderNotificationHelper.showSuperUserChatNotification(appCtx, chatMsg)
-            if (posted) {
-                val signedInUid = com.google.firebase.Firebase.auth.currentUser?.uid.orEmpty()
-                if (signedInUid.isNotBlank()) {
-                    SuperUserNotificationStateStore.consumeUnseenEntries(
-                        context = appCtx,
-                        uid = signedInUid,
-                        bucket = "chats",
-                        currentEntries = listOf(messageId),
-                        alertOnFirstSeed = false
-                    )
-                }
-                val channelId = appCtx.getString(com.bukukredit.bukukredit.R.string.super_user_alert_channel_id)
-                if (!ReminderNotificationHelper.willSystemChannelPlaySound(appCtx, channelId)) {
-                    ReminderNotificationHelper.playSystemNotificationSound(appCtx)
-                }
-            }
-        } else if (title.isNotBlank() || body.isNotBlank()) {
-            val destination = data["destination"]?.trim().takeUnless { it.isNullOrBlank() }
-                ?: ReminderNotificationHelper.DEST_SUPER_USER_CHAT
-            val senderEmail = data["senderEmail"]?.trim()?.lowercase()
+                ?: ReminderNotificationHelper.DEST_SUPER_USER_RENEWALS
             ReminderNotificationHelper.showFcmPushNotification(
                 context = appCtx,
-                title = title.ifBlank { "BukuKredit" },
-                body = body.ifBlank { "Ada pembaruan pesan baru." },
+                title = safeTitle.ifBlank { "BukuKredit" },
+                body = safeBody.ifBlank { "Ada pembaruan penting pada akun Anda." },
                 destination = destination,
-                chatSenderEmail = senderEmail,
+                chatSenderEmail = null,
                 messageId = remoteMessage.messageId ?: "fcm_${System.currentTimeMillis()}"
             )
         }
 
-        // Jika server mengirim sinyal sync latar belakang, segera segarkan snapshot Firestore
-        if (data["sync"] == "true" || isChatPush) {
+        // Jalankan penyegaran latar belakang hanya jika diminta eksplisit dan perangkat online
+        if (data["sync"] == "true" && !OfflineAiConnectivity.isOfflineNow(appCtx)) {
             serviceScope.launch {
                 runCatching {
-                    SuperUserBackgroundNotificationEngine.checkOnceInBackground(appCtx)
+                    kotlinx.coroutines.withTimeoutOrNull(12_000L) {
+                        SuperUserBackgroundNotificationEngine.checkOnceInBackground(appCtx)
+                    }
                 }
             }
         }

@@ -91,7 +91,6 @@ import androidx.compose.ui.unit.dp
 import com.bukukredit.bukukredit.data.model.AppOperatingMode
 import com.bukukredit.bukukredit.data.model.AppUpdateRelease
 import com.bukukredit.bukukredit.data.model.FormatUtils
-import com.bukukredit.bukukredit.data.model.OnlinePortalApkRelease
 import com.bukukredit.bukukredit.data.model.StaffAllowedAppMode
 import com.bukukredit.bukukredit.data.model.SuperUserLicense
 import com.bukukredit.bukukredit.data.model.SuperUserRegistrationRequest
@@ -113,7 +112,6 @@ import com.bukukredit.bukukredit.util.MasterSecurityPreferences
 enum class SuperAdminTab(val label: String, val icon: ImageVector) {
     OVERVIEW("Ringkas", Icons.Rounded.Dashboard),
     USERS("User", Icons.Rounded.Group),
-    AI_STUDIO("AI Studio", Icons.Rounded.AutoAwesome),
     BILLING("Sewa", Icons.Rounded.ReceiptLong),
     BROADCAST("Siaran", Icons.Rounded.Campaign),
     CONTROLS("Kontrol", Icons.Rounded.Security)
@@ -174,28 +172,15 @@ fun SuperAdminModeScreen(
     onToggleAppUpdateActive: (AppUpdateRelease, Boolean) -> Unit,
     onToggleAppUpdateMandatory: (AppUpdateRelease, Boolean) -> Unit,
     onDeleteAppUpdate: (AppUpdateRelease) -> Unit,
-    onPublishOnlinePortalApk: (String, Int, String, Long, String, String, Boolean, (OnlinePortalApkRelease) -> Unit) -> Unit,
-    onToggleOnlinePortalApkActive: (OnlinePortalApkRelease, Boolean) -> Unit,
-    onResolvedOnlinePortalApkSize: (String, Long) -> Unit,
-    onDeleteOnlinePortalApk: (OnlinePortalApkRelease) -> Unit,
     onMessage: (String) -> Unit,
     onChangeMasterPassword: (String, String, (Boolean, String) -> Unit) -> Unit,
     onConfigureMasterPin: (Boolean, String?, (Boolean, String) -> Unit) -> Unit,
     onUpdateSecurityToggles: (Boolean, Int, Boolean) -> Unit,
     onClearAuditLog: () -> Unit,
-    onUpdateSuperUserAiFeatures: (SuperUserLicense, List<String>, () -> Unit) -> Unit = { _, _, _ -> },
-    onBulkUpdateSuperUserAiFeatures: (List<String>, Boolean, () -> Unit) -> Unit = { _, _, _ -> },
-    onUpdateSuperUserFirebaseAppCheckToken: (SuperUserLicense, String, () -> Unit) -> Unit = { _, _, _ -> },
-    onBulkUpdateSuperUserFirebaseAppCheckToken: (String, Boolean, () -> Unit) -> Unit = { _, _, _ -> },
-    onOpenAiBusinessHub: (AiBusinessHubTab) -> Unit = {},
-    onOpenAiUxStudio: (AiUxStudioTab) -> Unit = {},
-    onOpenHeatCalendar: () -> Unit = {},
-    onOpenPasteWaTransaction: () -> Unit = {},
-    onOpenPhotoToForm: () -> Unit = {},
     onToggleHideBalances: (Boolean) -> Unit = {},
     onApplyAppearance: (com.bukukredit.bukukredit.data.preferences.AppAppearancePreferences) -> Unit = {},
     onRunLocalSelfHeal: () -> com.bukukredit.bukukredit.service.SelfHealCheckResult = {
-        com.bukukredit.bukukredit.service.AppIntelligenceGuardian.runSelfHealingDiagnostics(null, false, {}, {})
+        com.bukukredit.bukukredit.service.SelfHealCheckResult()
     },
     onConfigureTransactionPin: (
         enable: Boolean,
@@ -423,38 +408,9 @@ fun SuperAdminModeScreen(
                             onBulkDeactivateExpired = onBulkDeactivateExpired,
                             onSendExpiryReminders = onSendExpiryReminders,
                             onOpenDirectChat = { email -> onOpenChat(email) },
-                            onOpenAiAccessForLicense = { lic ->
-                                preselectedAiLicenseId = lic.id
-                                selectAdminTab(SuperAdminTab.AI_STUDIO)
-                            },
+                            onOpenAiAccessForLicense = {},
                             openAddDialogInitially = openAddUserOnSwitch,
                             onConsumedOpenAdd = { openAddUserOnSwitch = false }
-                        )
-
-                        SuperAdminTab.AI_STUDIO -> SuperAdminAiAccessStudioTab(
-                            data = data,
-                            appearancePrefs = appearance,
-                            masterSecurityPrefs = masterSecurityPrefs,
-                            isMutating = isMutating,
-                            preselectedLicenseId = preselectedAiLicenseId,
-                            onConsumedPreselectedLicense = { preselectedAiLicenseId = null },
-                            onUpdateSuperUserAiFeatures = onUpdateSuperUserAiFeatures,
-                            onBulkUpdateSuperUserAiFeatures = onBulkUpdateSuperUserAiFeatures,
-                            onUpdateSuperUserFirebaseAppCheckToken = onUpdateSuperUserFirebaseAppCheckToken,
-                            onBulkUpdateSuperUserFirebaseAppCheckToken = onBulkUpdateSuperUserFirebaseAppCheckToken,
-                            onOpenAiBusinessHub = onOpenAiBusinessHub,
-                            onOpenAiUxStudio = onOpenAiUxStudio,
-                            onOpenHeatCalendar = onOpenHeatCalendar,
-                            onOpenPasteWaTransaction = onOpenPasteWaTransaction,
-                            onOpenPhotoToForm = onOpenPhotoToForm,
-                            onToggleHideBalances = onToggleHideBalances,
-                            onApplyAppearance = onApplyAppearance,
-                            onRunLocalSelfHeal = onRunLocalSelfHeal,
-                            onConfigureTransactionPin = onConfigureTransactionPin,
-                            onToggleFullScreenAntiScreenshot = onToggleFullScreenAntiScreenshot,
-                            onOpenChat = onOpenChat,
-                            onExitToWorkspace = onExitSuperAdmin,
-                            onMessage = onMessage
                         )
 
                         SuperAdminTab.BILLING -> SuperAdminBillingAndRequestsTab(
@@ -490,7 +446,6 @@ fun SuperAdminModeScreen(
                             billingConfig = data.superUserBillingConfig,
                             masterSecurityPrefs = masterSecurityPrefs,
                             appUpdateReleases = data.appUpdateReleases,
-                            onlinePortalApkReleases = data.onlinePortalApkReleases,
                             isMutating = isMutating,
                             onSaveGlobalControls = onSaveGlobalControls,
                             onSaveAutoReply = onSaveAutoReply,
@@ -498,10 +453,6 @@ fun SuperAdminModeScreen(
                             onToggleAppUpdateActive = onToggleAppUpdateActive,
                             onToggleAppUpdateMandatory = onToggleAppUpdateMandatory,
                             onDeleteAppUpdate = onDeleteAppUpdate,
-                            onPublishOnlinePortalApk = onPublishOnlinePortalApk,
-                            onToggleOnlinePortalApkActive = onToggleOnlinePortalApkActive,
-                            onResolvedOnlinePortalApkSize = onResolvedOnlinePortalApkSize,
-                            onDeleteOnlinePortalApk = onDeleteOnlinePortalApk,
                             onMessage = onMessage,
                             onChangeMasterPassword = onChangeMasterPassword,
                             onConfigureMasterPin = onConfigureMasterPin,
@@ -761,20 +712,6 @@ private fun SuperAdminOverviewTab(
                             Spacer(Modifier.width(4.dp))
                             Text("Kontrol Global")
                         }
-                    }
-                    Button(
-                        onClick = { onGoToTab(SuperAdminTab.AI_STUDIO) },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(48.dp)
-                            .testTag("sa_overview_ai_studio")
-                    ) {
-                        Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text(
-                            text = "AI Studio • Izin Akses & ${com.bukukredit.bukukredit.data.model.AiManagedFeature.entries.size} Fitur AI",
-                            fontWeight = FontWeight.Bold
-                        )
                     }
                     FilledTonalButton(
                         onClick = { onGoToTab(SuperAdminTab.CONTROLS) },

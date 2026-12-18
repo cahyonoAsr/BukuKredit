@@ -14,12 +14,17 @@ import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.os.Build
 import androidx.core.content.ContextCompat
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -81,6 +86,8 @@ class BluetoothThermalPrinterService(context: Context) {
 
     private val appContext: Context = context.applicationContext
     private val printMutex = Mutex()
+    private val discoveryScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private var discoveryTimeoutJob: Job? = null
     private var receiverRegistered = false
 
     private val _discoveryState = MutableStateFlow(BluetoothDiscoveryState())
@@ -93,6 +100,7 @@ class BluetoothThermalPrinterService(context: Context) {
         val SPP_UUID: UUID = UUID.fromString("00001101-0000-1000-8000-00805F9B34FB")
         private const val CHUNK_SIZE_BYTES = 512
         private const val CHUNK_DELAY_MS = 18L
+        private const val DISCOVERY_AUTO_STOP_MS = 20_000L
 
         private val THERMAL_PRINTER_KEYWORDS = listOf(
             "printer", "thermal", "pos", "rpp", "mpt", "mtp", "xp-", "xprinter",
@@ -162,6 +170,8 @@ class BluetoothThermalPrinterService(context: Context) {
                 }
 
                 BluetoothAdapter.ACTION_DISCOVERY_FINISHED -> {
+                    discoveryTimeoutJob?.cancel()
+                    discoveryTimeoutJob = null
                     _discoveryState.update { current ->
                         val count = current.discoveredDevices.size
                         current.copy(
@@ -408,6 +418,11 @@ class BluetoothThermalPrinterService(context: Context) {
         }
         val started = runCatching { adapter.startDiscovery() }.getOrDefault(false)
         return if (started) {
+            discoveryTimeoutJob?.cancel()
+            discoveryTimeoutJob = discoveryScope.launch {
+                delay(DISCOVERY_AUTO_STOP_MS)
+                stopDiscovery()
+            }
             _discoveryState.update {
                 it.copy(
                     isDiscovering = true,
@@ -424,6 +439,8 @@ class BluetoothThermalPrinterService(context: Context) {
 
     @SuppressLint("MissingPermission")
     fun stopDiscovery() {
+        discoveryTimeoutJob?.cancel()
+        discoveryTimeoutJob = null
         val adapter = getBluetoothAdapter()
         if (adapter != null && hasScanPermission()) {
             runCatching {
@@ -470,6 +487,7 @@ class BluetoothThermalPrinterService(context: Context) {
 
     fun release() {
         stopDiscovery()
+        discoveryScope.cancel()
         if (receiverRegistered) {
             runCatching { appContext.unregisterReceiver(discoveryReceiver) }
             receiverRegistered = false

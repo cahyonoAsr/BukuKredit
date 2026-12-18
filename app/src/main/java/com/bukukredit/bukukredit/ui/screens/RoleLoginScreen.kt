@@ -62,7 +62,6 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.compose.material.icons.rounded.AccountBalanceWallet
 import androidx.compose.material.icons.rounded.Block
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.HourglassTop
@@ -110,7 +109,6 @@ fun RoleLoginScreen(
         onResult: (Boolean, String) -> Unit
     ) -> Unit = { _, _, _, _, _, onRes -> onRes(false, "Pendaftaran tidak tersedia") },
     onOpenRenewalSheet: () -> Unit = {},
-    onOpenCustomerOnlinePortal: (() -> Unit)? = null,
     onSwitchGoogleAccount: () -> Unit
 ) {
     val appearance = LocalAppAppearance.current
@@ -687,21 +685,6 @@ fun RoleLoginScreen(
                             Icon(Icons.Rounded.Payments, contentDescription = null)
                             Spacer(modifier = Modifier.width(8.dp))
                             Text("Perpanjang Sewa Super User & Upload Bukti")
-                        }
-                    }
-
-                    if (onOpenCustomerOnlinePortal != null) {
-                        FilledTonalButton(
-                            onClick = onOpenCustomerOnlinePortal,
-                            shape = MaterialTheme.shapes.medium,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(48.dp)
-                                .testTag("back_to_customer_online_portal_button")
-                        ) {
-                            Icon(Icons.Rounded.AccountBalanceWallet, contentDescription = null)
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text("Kembali ke Portal Kredit & Hutang Online")
                         }
                     }
 

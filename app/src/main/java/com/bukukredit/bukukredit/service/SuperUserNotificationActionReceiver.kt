@@ -43,207 +43,167 @@ class SuperUserNotificationActionReceiver : BroadcastReceiver() {
         val pendingResult = goAsync()
         CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
             try {
-                val user = Firebase.auth.currentUser
-                if (user == null) {
-                    postStatusUpdate(
-                        context = appCtx,
-                        notificationId = notificationId,
-                        title = "Aksi Gagal",
-                        body = "Silakan masuk ke akun Google terlebih dahulu di BukuKredit."
-                    )
-                    return@launch
-                }
-                val db = FirebaseFirestore.getInstance(appCtx.getString(R.string.firestore_database_id))
-                val repo = WorkspaceAccessRepository(db)
-                val selfEmail = user.email?.trim()?.lowercase().orEmpty()
-                val isMaster = StaffAuthConstants.isMasterGoogleAccount(selfEmail)
-                val senderName = if (isMaster) {
-                    "Admin Utama"
-                } else {
-                    user.displayName?.trim().takeUnless { it.isNullOrBlank() }
-                        ?: selfEmail.substringBefore("@")
-                }
-
-                when (action) {
-                    ACTION_QUICK_REPLY_CHAT -> {
-                        if (remoteReply.isBlank()) {
-                            cancelNotification(appCtx, notificationId)
-                            return@launch
-                        }
-                        val resolvedTargetEmail = if (isMaster) targetEmail else StaffAuthConstants.SUPER_USER_ID
-                        val resolvedTargetName = if (isMaster) targetName else "Admin Utama"
-                        val sendResult = repo.sendSuperUserChat(
-                            targetEmail = resolvedTargetEmail,
-                            targetName = resolvedTargetName,
-                            senderDisplayName = senderName,
-                            messageText = remoteReply
+                kotlinx.coroutines.withTimeoutOrNull(8_500L) {
+                    val user = Firebase.auth.currentUser
+                    if (user == null) {
+                        postStatusUpdate(
+                            context = appCtx,
+                            notificationId = notificationId,
+                            title = "Aksi Gagal",
+                            body = "Silakan masuk ke akun Google terlebih dahulu di BukuKredit."
                         )
-                        if (entityId.isNotBlank()) {
-                            runCatching { repo.markSuperUserChatsRead(listOf(entityId)) }
-                        }
-                        if (sendResult.isSuccess) {
-                            postStatusUpdate(
-                                context = appCtx,
-                                notificationId = notificationId,
-                                title = "Balasan Terkirim",
-                                body = "Ke ${resolvedTargetName.ifBlank { resolvedTargetEmail }}: $remoteReply"
-                            )
-                        } else {
-                            postStatusUpdate(
-                                context = appCtx,
-                                notificationId = notificationId,
-                                title = "Gagal Mengirim Balasan",
-                                body = sendResult.exceptionOrNull()?.localizedMessage ?: "Periksa koneksi internet."
-                            )
-                        }
+                        return@withTimeoutOrNull
                     }
+                    val db = com.bukukredit.bukukredit.data.firebase.FirestoreProvider.getDatabase(appCtx)
+                    val repo = WorkspaceAccessRepository(db)
+                    val selfEmail = user.email?.trim()?.lowercase().orEmpty()
+                    val isMaster = StaffAuthConstants.isMasterGoogleAccount(selfEmail)
 
-                    ACTION_MARK_CHAT_READ -> {
-                        if (entityId.isNotBlank()) {
-                            runCatching { repo.markSuperUserChatsRead(listOf(entityId)) }
-                        }
-                        cancelNotification(appCtx, notificationId)
-                    }
-
-                    ACTION_APPROVE_RENEWAL -> {
-                        if (entityId.isBlank()) {
+                    when (action) {
+                        ACTION_QUICK_REPLY_CHAT, ACTION_MARK_CHAT_READ -> {
                             cancelNotification(appCtx, notificationId)
-                            return@launch
                         }
-                        val result = repo.approveSuperUserRenewalById(entityId)
-                        if (result.isSuccess) {
-                            val newExpiry = result.getOrNull() ?: 0L
-                            postStatusUpdate(
-                                context = appCtx,
-                                notificationId = notificationId,
-                                title = "Perpanjangan Sewa Disetujui",
-                                body = "Aktif sampai ${FormatUtils.formatDate(newExpiry)}."
-                            )
-                        } else {
-                            postStatusUpdate(
-                                context = appCtx,
-                                notificationId = notificationId,
-                                title = "Gagal Menyetujui Sewa",
-                                body = result.exceptionOrNull()?.localizedMessage ?: "Buka aplikasi untuk memeriksa."
-                            )
-                        }
-                    }
 
-                    ACTION_REJECT_RENEWAL -> {
-                        if (entityId.isBlank()) {
-                            cancelNotification(appCtx, notificationId)
-                            return@launch
+                        ACTION_APPROVE_RENEWAL -> {
+                            if (!isMaster || entityId.isBlank()) {
+                                cancelNotification(appCtx, notificationId)
+                                return@withTimeoutOrNull
+                            }
+                            val result = repo.approveSuperUserRenewalById(entityId)
+                            if (result.isSuccess) {
+                                val newExpiry = result.getOrNull() ?: 0L
+                                postStatusUpdate(
+                                    context = appCtx,
+                                    notificationId = notificationId,
+                                    title = "Perpanjangan Sewa Disetujui",
+                                    body = "Aktif sampai ${FormatUtils.formatDate(newExpiry)}."
+                                )
+                            } else {
+                                postStatusUpdate(
+                                    context = appCtx,
+                                    notificationId = notificationId,
+                                    title = "Gagal Menyetujui Sewa",
+                                    body = result.exceptionOrNull()?.localizedMessage ?: "Buka aplikasi untuk memeriksa."
+                                )
+                            }
                         }
-                        val result = repo.rejectSuperUserRenewalRequest(entityId)
-                        if (result.isSuccess) {
-                            postStatusUpdate(
-                                context = appCtx,
-                                notificationId = notificationId,
-                                title = "Perpanjangan Sewa Ditolak",
-                                body = "Pengajuan telah ditandai ditolak."
-                            )
-                        } else {
-                            postStatusUpdate(
-                                context = appCtx,
-                                notificationId = notificationId,
-                                title = "Gagal Menolak Sewa",
-                                body = result.exceptionOrNull()?.localizedMessage ?: "Buka aplikasi untuk memeriksa."
-                            )
-                        }
-                    }
 
-                    ACTION_APPROVE_REQUEST -> {
-                        if (entityId.isBlank()) {
-                            cancelNotification(appCtx, notificationId)
-                            return@launch
+                        ACTION_REJECT_RENEWAL -> {
+                            if (!isMaster || entityId.isBlank()) {
+                                cancelNotification(appCtx, notificationId)
+                                return@withTimeoutOrNull
+                            }
+                            val result = repo.rejectSuperUserRenewalRequest(entityId)
+                            if (result.isSuccess) {
+                                postStatusUpdate(
+                                    context = appCtx,
+                                    notificationId = notificationId,
+                                    title = "Perpanjangan Sewa Ditolak",
+                                    body = "Pengajuan telah ditandai ditolak."
+                                )
+                            } else {
+                                postStatusUpdate(
+                                    context = appCtx,
+                                    notificationId = notificationId,
+                                    title = "Gagal Menolak Sewa",
+                                    body = result.exceptionOrNull()?.localizedMessage ?: "Buka aplikasi untuk memeriksa."
+                                )
+                            }
                         }
-                        val result = repo.approveSuperUserRequestById(entityId)
-                        if (result.isSuccess) {
-                            val newExpiry = result.getOrNull() ?: 0L
-                            postStatusUpdate(
-                                context = appCtx,
-                                notificationId = notificationId,
-                                title = "Pendaftaran Super User Diterima",
-                                body = "Akun diaktifkan sampai ${FormatUtils.formatDate(newExpiry)}."
-                            )
-                        } else {
-                            postStatusUpdate(
-                                context = appCtx,
-                                notificationId = notificationId,
-                                title = "Gagal Menerima Pendaftaran",
-                                body = result.exceptionOrNull()?.localizedMessage ?: "Buka aplikasi untuk memeriksa."
-                            )
-                        }
-                    }
 
-                    ACTION_REJECT_REQUEST -> {
-                        if (entityId.isBlank()) {
-                            cancelNotification(appCtx, notificationId)
-                            return@launch
+                        ACTION_APPROVE_REQUEST -> {
+                            if (!isMaster || entityId.isBlank()) {
+                                cancelNotification(appCtx, notificationId)
+                                return@withTimeoutOrNull
+                            }
+                            val result = repo.approveSuperUserRequestById(entityId)
+                            if (result.isSuccess) {
+                                val newExpiry = result.getOrNull() ?: 0L
+                                postStatusUpdate(
+                                    context = appCtx,
+                                    notificationId = notificationId,
+                                    title = "Pendaftaran Super User Diterima",
+                                    body = "Akun diaktifkan sampai ${FormatUtils.formatDate(newExpiry)}."
+                                )
+                            } else {
+                                postStatusUpdate(
+                                    context = appCtx,
+                                    notificationId = notificationId,
+                                    title = "Gagal Menerima Pendaftaran",
+                                    body = result.exceptionOrNull()?.localizedMessage ?: "Buka aplikasi untuk memeriksa."
+                                )
+                            }
                         }
-                        val result = repo.rejectSuperUserRequest(entityId)
-                        if (result.isSuccess) {
-                            postStatusUpdate(
-                                context = appCtx,
-                                notificationId = notificationId,
-                                title = "Pendaftaran Super User Ditolak",
-                                body = "Pengajuan pendaftaran telah ditolak."
-                            )
-                        } else {
-                            postStatusUpdate(
-                                context = appCtx,
-                                notificationId = notificationId,
-                                title = "Gagal Menolak Pendaftaran",
-                                body = result.exceptionOrNull()?.localizedMessage ?: "Buka aplikasi untuk memeriksa."
-                            )
-                        }
-                    }
 
-                    ACTION_EXTEND_LICENSE_30 -> {
-                        if (entityId.isBlank()) {
-                            cancelNotification(appCtx, notificationId)
-                            return@launch
+                        ACTION_REJECT_REQUEST -> {
+                            if (!isMaster || entityId.isBlank()) {
+                                cancelNotification(appCtx, notificationId)
+                                return@withTimeoutOrNull
+                            }
+                            val result = repo.rejectSuperUserRequest(entityId)
+                            if (result.isSuccess) {
+                                postStatusUpdate(
+                                    context = appCtx,
+                                    notificationId = notificationId,
+                                    title = "Pendaftaran Super User Ditolak",
+                                    body = "Pengajuan pendaftaran telah ditolak."
+                                )
+                            } else {
+                                postStatusUpdate(
+                                    context = appCtx,
+                                    notificationId = notificationId,
+                                    title = "Gagal Menolak Pendaftaran",
+                                    body = result.exceptionOrNull()?.localizedMessage ?: "Buka aplikasi untuk memeriksa."
+                                )
+                            }
                         }
-                        val days = extraDays.coerceIn(1, 3650)
-                        val result = repo.extendSuperUserLicenseById(entityId, days)
-                        if (result.isSuccess) {
-                            val newExpiry = result.getOrNull() ?: 0L
-                            postStatusUpdate(
-                                context = appCtx,
-                                notificationId = notificationId,
-                                title = "Masa Aktif Diperpanjang (+$days Hr)",
-                                body = "Berlaku sampai ${FormatUtils.formatDate(newExpiry)}."
-                            )
-                        } else {
-                            postStatusUpdate(
-                                context = appCtx,
-                                notificationId = notificationId,
-                                title = "Gagal Memperpanjang Masa Aktif",
-                                body = result.exceptionOrNull()?.localizedMessage ?: "Buka aplikasi untuk memeriksa."
-                            )
-                        }
-                    }
 
-                    ACTION_ACCEPT_INVITE -> {
-                        if (entityId.isBlank()) {
-                            cancelNotification(appCtx, notificationId)
-                            return@launch
+                        ACTION_EXTEND_LICENSE_30 -> {
+                            if (!isMaster || entityId.isBlank()) {
+                                cancelNotification(appCtx, notificationId)
+                                return@withTimeoutOrNull
+                            }
+                            val days = extraDays.coerceIn(1, 3650)
+                            val result = repo.extendSuperUserLicenseById(entityId, days)
+                            if (result.isSuccess) {
+                                val newExpiry = result.getOrNull() ?: 0L
+                                postStatusUpdate(
+                                    context = appCtx,
+                                    notificationId = notificationId,
+                                    title = "Masa Aktif Diperpanjang (+$days Hr)",
+                                    body = "Berlaku sampai ${FormatUtils.formatDate(newExpiry)}."
+                                )
+                            } else {
+                                postStatusUpdate(
+                                    context = appCtx,
+                                    notificationId = notificationId,
+                                    title = "Gagal Memperpanjang Masa Aktif",
+                                    body = result.exceptionOrNull()?.localizedMessage ?: "Buka aplikasi untuk memeriksa."
+                                )
+                            }
                         }
-                        val result = repo.acceptWorkspaceInviteById(entityId)
-                        if (result.isSuccess) {
-                            postStatusUpdate(
-                                context = appCtx,
-                                notificationId = notificationId,
-                                title = "Undangan Workspace Diterima",
-                                body = "Anda sekarang bergabung ke workspace tujuan."
-                            )
-                        } else {
-                            postStatusUpdate(
-                                context = appCtx,
-                                notificationId = notificationId,
-                                title = "Gagal Menerima Undangan",
-                                body = result.exceptionOrNull()?.localizedMessage ?: "Buka aplikasi untuk memeriksa."
-                            )
+
+                        ACTION_ACCEPT_INVITE -> {
+                            if (entityId.isBlank()) {
+                                cancelNotification(appCtx, notificationId)
+                                return@withTimeoutOrNull
+                            }
+                            val result = repo.acceptWorkspaceInviteById(entityId)
+                            if (result.isSuccess) {
+                                postStatusUpdate(
+                                    context = appCtx,
+                                    notificationId = notificationId,
+                                    title = "Undangan Workspace Diterima",
+                                    body = "Anda sekarang bergabung ke workspace tujuan."
+                                )
+                            } else {
+                                postStatusUpdate(
+                                    context = appCtx,
+                                    notificationId = notificationId,
+                                    title = "Gagal Menerima Undangan",
+                                    body = result.exceptionOrNull()?.localizedMessage ?: "Buka aplikasi untuk memeriksa."
+                                )
+                            }
                         }
                     }
                 }

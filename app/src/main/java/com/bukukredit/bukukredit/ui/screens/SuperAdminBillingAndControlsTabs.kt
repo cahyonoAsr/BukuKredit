@@ -83,7 +83,6 @@ import androidx.compose.ui.unit.dp
 import com.bukukredit.bukukredit.data.model.AppOperatingMode
 import com.bukukredit.bukukredit.data.model.AppUpdateRelease
 import com.bukukredit.bukukredit.data.model.FormatUtils
-import com.bukukredit.bukukredit.data.model.OnlinePortalApkRelease
 import com.bukukredit.bukukredit.data.model.StaffAuthConstants
 import com.bukukredit.bukukredit.data.model.SuperUserBillingConfig
 import com.bukukredit.bukukredit.data.model.SuperUserChatMessage
@@ -571,15 +570,6 @@ fun SuperAdminBroadcastTab(
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 26.dp, bottom = 18.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        // Exclusive Master Owner Auto-Reply Settings Card
-        item(key = "broadcast_master_auto_reply") {
-            MasterAutoReplySettingsCard(
-                billingConfig = billingConfig,
-                isMutating = isMutating,
-                onSave = onSaveAutoReply
-            )
-        }
-
         // Broadcast Composer Card
         item(key = "broadcast_composer") {
             Card(
@@ -765,7 +755,6 @@ fun SuperAdminControlsTab(
     billingConfig: SuperUserBillingConfig?,
     masterSecurityPrefs: MasterSecurityPreferences,
     appUpdateReleases: List<AppUpdateRelease>,
-    onlinePortalApkReleases: List<OnlinePortalApkRelease>,
     isMutating: Boolean,
     onSaveGlobalControls: (
         allowNewRegistrations: Boolean,
@@ -790,19 +779,6 @@ fun SuperAdminControlsTab(
     onToggleAppUpdateActive: (AppUpdateRelease, Boolean) -> Unit,
     onToggleAppUpdateMandatory: (AppUpdateRelease, Boolean) -> Unit,
     onDeleteAppUpdate: (AppUpdateRelease) -> Unit,
-    onPublishOnlinePortalApk: (
-        versionName: String,
-        versionCode: Int,
-        apkFileName: String,
-        apkFileSizeBytes: Long,
-        downloadUrl: String,
-        releaseNotes: String,
-        active: Boolean,
-        onDone: (OnlinePortalApkRelease) -> Unit
-    ) -> Unit,
-    onToggleOnlinePortalApkActive: (OnlinePortalApkRelease, Boolean) -> Unit,
-    onResolvedOnlinePortalApkSize: (String, Long) -> Unit,
-    onDeleteOnlinePortalApk: (OnlinePortalApkRelease) -> Unit,
     onMessage: (String) -> Unit,
     onChangeMasterPassword: (String, String, (Boolean, String) -> Unit) -> Unit,
     onConfigureMasterPin: (Boolean, String?, (Boolean, String) -> Unit) -> Unit,
@@ -841,15 +817,6 @@ fun SuperAdminControlsTab(
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 26.dp, bottom = 18.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        // Exclusive Master Owner Auto-Reply Settings Card
-        item(key = "controls_master_auto_reply") {
-            MasterAutoReplySettingsCard(
-                billingConfig = billingConfig,
-                isMutating = isMutating,
-                onSave = onSaveAutoReply
-            )
-        }
-
         // Exclusive Master Owner APK Update Distribution & History Card
         item(key = "controls_app_update_distribution") {
             SuperAdminAppUpdateCard(
@@ -859,19 +826,6 @@ fun SuperAdminControlsTab(
                 onToggleActive = onToggleAppUpdateActive,
                 onToggleMandatory = onToggleAppUpdateMandatory,
                 onDeleteRelease = onDeleteAppUpdate,
-                onMessage = onMessage
-            )
-        }
-
-        // Exclusive Master Owner Online Portal APK (In-App Google Drive Download, Persistent Storage, Share & History)
-        item(key = "controls_online_portal_apk_distribution") {
-            SuperAdminOnlinePortalApkCard(
-                releases = onlinePortalApkReleases,
-                isMutating = isMutating,
-                onPublishRelease = onPublishOnlinePortalApk,
-                onToggleActive = onToggleOnlinePortalApkActive,
-                onResolvedFileSize = onResolvedOnlinePortalApkSize,
-                onDeleteRelease = onDeleteOnlinePortalApk,
                 onMessage = onMessage
             )
         }
@@ -1245,11 +1199,6 @@ fun SuperAdminControlsTab(
                     }
                 }
             }
-        }
-
-        // Device Firebase Token (FCM) Viewer & Copy Card
-        item(key = "controls_firebase_token") {
-            FirebaseTokenInfoCard(onMessage = onMessage)
         }
 
         // Master Security Center Card (Moved exclusively into Mode Super Admin!)

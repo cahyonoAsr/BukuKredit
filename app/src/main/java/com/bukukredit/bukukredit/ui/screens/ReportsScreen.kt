@@ -11,6 +11,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -22,11 +24,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
@@ -75,6 +76,7 @@ import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -115,7 +117,6 @@ import com.bukukredit.bukukredit.ui.theme.LedgerTokens
 import com.bukukredit.bukukredit.ui.theme.LocalAppAppearance
 import com.bukukredit.bukukredit.ui.theme.LocalBottomNavOverlayClearance
 import com.bukukredit.bukukredit.ui.theme.PackButtonIcon
-import androidx.compose.runtime.snapshotFlow
 import com.bukukredit.bukukredit.ui.theme.cardBorderForAppearance
 import com.bukukredit.bukukredit.ui.theme.cardElevationForAppearance
 import com.bukukredit.bukukredit.ui.theme.rememberSmoothVerticalFlingBehavior
@@ -146,7 +147,6 @@ fun ReportsScreen(
     onCancelInstallment: (CreditContract, CashflowEntry) -> Unit = { _, _ -> },
     onOpenReceipt: (CashflowEntry) -> Unit,
     onOpenDailyRemittance: () -> Unit = {},
-    onOpenAiBusinessHub: (AiBusinessHubTab) -> Unit = {},
     onMessage: (String) -> Unit
 ) {
     val isHutangMode = data.appMode == AppOperatingMode.HUTANG_PIUTANG
@@ -181,7 +181,6 @@ fun ReportsScreen(
     }
 
     var showAddCashflowDialog by remember { mutableStateOf(false) }
-    var showPhotoToFormDialog by remember { mutableStateOf(false) }
     var cancelTargetEntry by remember { mutableStateOf<CashflowEntry?>(null) }
 
     val canCancelPayment = data.currentRole != WorkspaceRole.COLEKTOR && data.permissions.canCancelPayment
@@ -383,8 +382,8 @@ fun ReportsScreen(
             }
         }
     ) { innerPadding ->
-        val listState = rememberLazyListState()
-        BindScrollPerformanceGate(listState)
+        val scrollState = rememberScrollState()
+        BindScrollPerformanceGate(scrollState)
         var pageSize by remember { mutableIntStateOf(DEFAULT_DATA_PAGE_SIZE) }
         var visibleLimit by remember(
             reportMode,
@@ -400,21 +399,6 @@ fun ReportsScreen(
         val visibleReportRows = remember(reportRowModels, visibleLimit, pageSize) {
             if (pageSize == Int.MAX_VALUE || reportRowModels.size <= visibleLimit) reportRowModels
             else reportRowModels.take(visibleLimit)
-        }
-
-        // Seamless continuous vertical scroll prefetch for transaction rows
-        val prefetchItems = com.bukukredit.bukukredit.data.preferences.LocalGestureScrollPreferences.current.autoPrefetchThresholdItems
-            .coerceIn(1, 30)
-        LaunchedEffect(listState, pageSize, reportRowModels.size, prefetchItems) {
-            if (pageSize == Int.MAX_VALUE) return@LaunchedEffect
-            snapshotFlow {
-                val lastIdx = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
-                lastIdx to visibleLimit
-            }.collect { (lastIdx, currentLimit) ->
-                if (reportRowModels.size > currentLimit && lastIdx >= (currentLimit - prefetchItems).coerceAtLeast(0)) {
-                    visibleLimit = (currentLimit + pageSize).coerceAtMost(reportRowModels.size)
-                }
-            }
         }
 
         Android17UpwardDrawerLayout(
@@ -438,30 +422,31 @@ fun ReportsScreen(
                 72.dp
             }
 
-            val reportsAiAccess = LocalAiFeatureAccess.current
+            // Mode ringan tanpa analitik AI berat
             Box(modifier = Modifier.fillMaxSize()) {
-                LazyColumn(
-                    state = listState,
-                    flingBehavior = rememberSmoothVerticalFlingBehavior(),
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(
-                        start = 16.dp,
-                        end = 16.dp,
-                        top = listTopPadding,
-                        bottom = bottomClearance + 84.dp
-                    ),
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .verticalScroll(
+                            state = scrollState,
+                            flingBehavior = rememberSmoothVerticalFlingBehavior()
+                        )
+                        .padding(
+                            start = 16.dp,
+                            end = 16.dp,
+                            top = listTopPadding,
+                            bottom = bottomClearance + 84.dp
+                        ),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
 
-                item(key = "daily_remittance_entry", contentType = "remittance") {
-                    DailyRemittanceEntryCard(
-                        data = data,
-                        onOpenSheet = onOpenDailyRemittance
-                    )
-                }
+                DailyRemittanceEntryCard(
+                    data = data,
+                    onOpenSheet = onOpenDailyRemittance
+                )
 
                 // Period Selector or Custom Date Range Picker (instant, lightweight switch)
-                item(key = "period_selector", contentType = "period") {
+                run {
                     if (reportMode == 2) {
                         Card(
                             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
@@ -576,7 +561,7 @@ fun ReportsScreen(
                 }
 
                 // Net Cashflow Summary Card
-                item(key = "report_summary", contentType = "summary") {
+                run {
                     Card(
                         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
                         border = cardBorderForAppearance(reportAppearance),
@@ -653,100 +638,8 @@ fun ReportsScreen(
                     }
                 }
 
-                // AI Financial Analyst, Fraud Guard & Photo-to-Form Quick Actions
-                val allowCashflowFraud = reportsAiAccess.isEnabled(com.bukukredit.bukukredit.data.model.AiManagedFeature.AI_CASHFLOW_FRAUD)
-                val allowPhotoToForm = reportsAiAccess.isEnabled(com.bukukredit.bukukredit.data.model.AiManagedFeature.AI_PHOTO_NOTE_TO_FORM) &&
-                    data.currentRole.canRecordGeneralCashflow
-                if (allowCashflowFraud || allowPhotoToForm) {
-                item(key = "report_ai_insights_card", contentType = "ai_insights") {
-                    Card(
-                        colors = CardDefaults.cardColors(
-                            containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.52f)
-                        ),
-                        border = cardBorderForAppearance(reportAppearance),
-                        elevation = cardElevationForAppearance(reportAppearance),
-                        shape = MaterialTheme.shapes.medium,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("reports_ai_insights_card")
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(14.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.AutoAwesome,
-                                    contentDescription = "Analis Keuangan AI",
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Text(
-                                    text = "Analis Keuangan & Audit AI",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.Bold
-                                )
-                            }
-                            Text(
-                                text = "Dapatkan ringkasan eksekutif, prediksi arus kas 7 & 30 hari, audit setoran, atau scan foto nota kertas otomatis.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            if (allowCashflowFraud) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    FilledTonalButton(
-                                        onClick = { onOpenAiBusinessHub(AiBusinessHubTab.CASHFLOW) },
-                                        shape = RoundedCornerShape(12.dp),
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .height(48.dp)
-                                            .testTag("reports_ai_cashflow_button")
-                                    ) {
-                                        Icon(Icons.Rounded.Insights, contentDescription = null, modifier = Modifier.size(16.dp))
-                                        Spacer(modifier = Modifier.width(6.dp))
-                                        Text("Prediksi Kas", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    }
-                                    OutlinedButton(
-                                        onClick = { onOpenAiBusinessHub(AiBusinessHubTab.FRAUD_VISION) },
-                                        shape = RoundedCornerShape(12.dp),
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .height(48.dp)
-                                            .testTag("reports_ai_fraud_button")
-                                    ) {
-                                        Icon(Icons.Rounded.Shield, contentDescription = null, modifier = Modifier.size(16.dp))
-                                        Spacer(modifier = Modifier.width(6.dp))
-                                        Text("Audit Fraud", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    }
-                                }
-                            }
-                            if (allowPhotoToForm) {
-                                Button(
-                                    onClick = { showPhotoToFormDialog = true },
-                                    shape = RoundedCornerShape(12.dp),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(48.dp)
-                                        .testTag("reports_ai_photo_to_form_button")
-                                ) {
-                                    Icon(Icons.Rounded.DocumentScanner, contentDescription = null, modifier = Modifier.size(18.dp))
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                    Text("Foto Nota / Catatan Kertas -> Laporan (AI)", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                }
-                            }
-                        }
-                    }
-                }
-                }
-
                 // Breakdown & Export Actions
-                item(key = "report_breakdown", contentType = "breakdown") {
+                run {
                     Card(
                         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
                         border = cardBorderForAppearance(reportAppearance),
@@ -826,7 +719,7 @@ fun ReportsScreen(
                     }
                 }
 
-                item(key = "report_list_header", contentType = "section_header") {
+                run {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -852,24 +745,19 @@ fun ReportsScreen(
                 }
 
                 if (periodEntries.isEmpty()) {
-                    item(key = "report_empty", contentType = "empty") {
-                        Box(
-                            modifier = Modifier.fillMaxWidth().padding(vertical = 24.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = "Belum ada transaksi pada periode ini.",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
+                    Box(
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 24.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "Belum ada transaksi pada periode ini.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
                 } else {
-                    items(
-                        items = visibleReportRows,
-                        key = { it.entry.id },
-                        contentType = { "report_row" }
-                    ) { row ->
+                    visibleReportRows.forEach { row ->
+                        key(row.entry.id) {
                         Column(
                             verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
@@ -934,19 +822,18 @@ fun ReportsScreen(
                                 }
                             }
                         }
+                        }
                     }
                     if (pageSize != Int.MAX_VALUE && reportRowModels.size > visibleLimit) {
-                        item(key = "report_load_more", contentType = "load_more") {
-                            OutlinedButton(
-                                onClick = { visibleLimit += pageSize },
-                                shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(48.dp)
-                                    .testTag("reports_load_more_button")
-                            ) {
-                                Text("Tampilkan lebih banyak (${reportRowModels.size - visibleLimit} transaksi lagi)")
-                            }
+                        OutlinedButton(
+                            onClick = { visibleLimit += pageSize },
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("reports_load_more_button")
+                        ) {
+                            Text("Tampilkan lebih banyak (${reportRowModels.size - visibleLimit} transaksi lagi)")
                         }
                     }
                 }
@@ -988,20 +875,10 @@ fun ReportsScreen(
     if (showAddCashflowDialog) {
         AddGeneralCashflowDialog(
             isHutangMode = isHutangMode,
+            canUseMidtrans = data.canUseMidtrans,
             onDismiss = { showAddCashflowDialog = false },
             onSave = { type, title, amount, method, notes ->
                 showAddCashflowDialog = false
-                onRecordGeneralCashflow(type, title, amount, method, notes)
-            }
-        )
-    }
-
-    if (showPhotoToFormDialog) {
-        AiPhotoToFormDialog(
-            isHutangMode = isHutangMode,
-            onDismiss = { showPhotoToFormDialog = false },
-            onSaveCashflow = { type, title, amount, method, notes ->
-                showPhotoToFormDialog = false
                 onRecordGeneralCashflow(type, title, amount, method, notes)
             }
         )
@@ -1116,6 +993,7 @@ private fun BreakdownRow(label: String, amount: Long, isPositive: Boolean) {
 @Composable
 private fun AddGeneralCashflowDialog(
     isHutangMode: Boolean = false,
+    canUseMidtrans: Boolean = false,
     onDismiss: () -> Unit,
     onSave: (EntryType, String, Long, PaymentMethod, String) -> Unit
 ) {
@@ -1166,8 +1044,18 @@ private fun AddGeneralCashflowDialog(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    PaymentMethod.entries.forEach { m ->
+                @OptIn(ExperimentalLayoutApi::class)
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    val cashflowMethods = if (canUseMidtrans) {
+                        PaymentMethod.entries
+                    } else {
+                        listOf(PaymentMethod.TUNAI, PaymentMethod.TRANSFER, PaymentMethod.QRIS)
+                    }
+                    cashflowMethods.forEach { m ->
                         FilterChip(
                             selected = method == m,
                             onClick = { method = m },

@@ -78,6 +78,21 @@ service cloud.firestore {
              (hasActiveMemberDoc(workspaceId) && memberRole(workspaceId) in ['SUPER_USER', 'USER', 'COLEKTOR']);
     }
 
+    // Midtrans integration restricted strictly to Master Super User (saputragadel@gmail.com)
+    // and active USER / COLEKTOR accounts belonging to the Master Super User's workspace
+    function isMasterMidtransEligible(workspaceId) {
+      return (isOwner(workspaceId) && isMasterOwner()) ||
+             (
+               exists(/databases/$(database)/documents/users/$(workspaceId)) &&
+               get(/databases/$(database)/documents/users/$(workspaceId)).data.email is string &&
+               get(/databases/$(database)/documents/users/$(workspaceId)).data.email.lower() == 'saputragadel@gmail.com' &&
+               (
+                 isMasterOwner() ||
+                 (hasActiveMemberDoc(workspaceId) && memberRole(workspaceId) in ['USER', 'COLEKTOR'])
+               )
+             );
+    }
+
     function isValidUserProfile(data) {
       return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
              data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80 &&
@@ -326,6 +341,10 @@ service cloud.firestore {
              (!('facePhotoBase64' in data) || (data.facePhotoBase64 is string && data.facePhotoBase64.size() <= 250000)) &&
              (!('ktpPhotoBase64' in data) || (data.ktpPhotoBase64 is string && data.ktpPhotoBase64.size() <= 300000)) &&
              (!('signatureBase64' in data) || (data.signatureBase64 is string && data.signatureBase64.size() <= 120000)) &&
+             (!('paymentCode' in data) || (data.paymentCode is string && data.paymentCode.size() <= 40)) &&
+             (!('fixedVaNumber' in data) || (data.fixedVaNumber is string && data.fixedVaNumber.size() <= 64)) &&
+             (!('fixedVaChannel' in data) || (data.fixedVaChannel is string && data.fixedVaChannel.size() <= 24)) &&
+             (!('fixedQrPayload' in data) || (data.fixedQrPayload is string && data.fixedQrPayload.size() <= 1024)) &&
              (!('googleEmail' in data) || (data.googleEmail is string && data.googleEmail.size() <= 120)) &&
              (!('googleUid' in data) || (data.googleUid is string && data.googleUid.size() <= 128)) &&
              (!('creditLimitRupiah' in data) || (data.creditLimitRupiah is int && data.creditLimitRupiah >= 0 && data.creditLimitRupiah <= 10000000000)) &&
@@ -470,7 +489,9 @@ service cloud.firestore {
              data.totalInstallments is int && data.totalInstallments >= 0 &&
              data.amount is int && data.amount > 0 &&
              data.remainingAfterPayment is int && data.remainingAfterPayment >= 0 &&
-             data.paymentMethod in ['TUNAI', 'TRANSFER', 'QRIS'] &&
+             data.paymentMethod in ['TUNAI', 'TRANSFER', 'VA', 'QRIS'] &&
+             (!('customerPaymentCode' in data) || (data.customerPaymentCode is string && data.customerPaymentCode.size() <= 40)) &&
+             (!('midtransOrderId' in data) || (data.midtransOrderId is string && data.midtransOrderId.size() <= 60)) &&
              data.notes is string && data.notes.size() <= 200 &&
              data.paidAtMillis is int && data.paidAtMillis > 0 &&
              (!('nextDueDateMillis' in data) || (data.nextDueDateMillis is int && data.nextDueDateMillis >= 0)) &&
@@ -495,7 +516,7 @@ service cloud.firestore {
              data.expectedCollectionAmount is int && data.expectedCollectionAmount >= 0 &&
              data.amountSubmitted is int && data.amountSubmitted > 0 &&
              data.differenceAmount is int &&
-             data.paymentMethod in ['TUNAI', 'TRANSFER', 'QRIS'] &&
+             data.paymentMethod in ['TUNAI', 'TRANSFER', 'VA', 'QRIS'] &&
              data.notes is string && data.notes.size() <= 300 &&
              (!('proofPhotoBase64' in data) || (data.proofPhotoBase64 is string && data.proofPhotoBase64.size() <= 300000)) &&
              data.status in ['PENDING', 'VERIFIED', 'REJECTED'] &&
@@ -503,6 +524,39 @@ service cloud.firestore {
              data.verifiedAtMillis is int && data.verifiedAtMillis >= 0 &&
              data.rejectionNote is string && data.rejectionNote.size() <= 300 &&
              (!('recordedByUid' in data) || (data.recordedByUid is string && data.recordedByUid.size() <= 128));
+    }
+
+    function isValidMidtransTransaction(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.ownerAccountId is string && data.ownerAccountId.size() <= 128 &&
+             data.appMode in ['KREDIT', 'HUTANG_PIUTANG'] &&
+             isValidRegionCode(data.regionCode) &&
+             data.customerId is string && data.customerId.size() >= 1 && data.customerId.size() <= 128 &&
+             data.customerName is string && data.customerName.size() >= 1 && data.customerName.size() <= 80 &&
+             data.customerPaymentCode is string && data.customerPaymentCode.size() >= 1 && data.customerPaymentCode.size() <= 40 &&
+             data.creditId is string && data.creditId.size() >= 1 && data.creditId.size() <= 128 &&
+             data.productName is string && data.productName.size() >= 1 && data.productName.size() <= 100 &&
+             data.orderId is string && data.orderId.size() >= 1 && data.orderId.size() <= 60 &&
+             data.midtransTransactionId is string && data.midtransTransactionId.size() <= 80 &&
+             data.paymentMethod in ['TRANSFER', 'VA', 'QRIS'] &&
+             data.channel in ['bca', 'bni', 'bri', 'mandiri', 'permata', 'qris'] &&
+             data.grossAmount is int && data.grossAmount >= 1 &&
+             data.status in ['PENDING', 'SETTLEMENT', 'CAPTURE', 'EXPIRE', 'CANCEL', 'DENY', 'FAILURE'] &&
+             data.vaNumber is string && data.vaNumber.size() <= 64 &&
+             data.billerCode is string && data.billerCode.size() <= 32 &&
+             data.billKey is string && data.billKey.size() <= 64 &&
+             data.qrString is string && data.qrString.size() <= 2048 &&
+             data.qrUrl is string && data.qrUrl.size() <= 512 &&
+             data.expiryMillis is int && data.expiryMillis >= 0 &&
+             data.settledAtMillis is int && data.settledAtMillis >= 0 &&
+             data.settledPaymentId is string && data.settledPaymentId.size() <= 128 &&
+             data.settledRecorded is bool &&
+             data.notes is string && data.notes.size() <= 200 &&
+             data.createdAtMillis is int && data.createdAtMillis >= 1 &&
+             data.updatedAtMillis is int && data.updatedAtMillis >= 1 &&
+             data.createdByUid is string && data.createdByUid.size() <= 128 &&
+             data.createdByAccountId is string && data.createdByAccountId.size() <= 128 &&
+             data.createdByName is string && data.createdByName.size() <= 80;
     }
 
     function hasVerifiedEmail() {
@@ -1394,7 +1448,8 @@ service cloud.firestore {
                          incoming().keys().hasAll(['userId', 'name', 'phone', 'address', 'notes', 'createdAt', 'updatedAt']) &&
                          incoming().keys().hasOnly([
                            'userId', 'ownerAccountId', 'appMode', 'regionCode', 'name', 'ktpNumber', 'phone', 'address', 'notes',
-                           'facePhotoBase64', 'ktpPhotoBase64', 'signatureBase64',
+                           'facePhotoBase64', 'ktpPhotoBase64', 'signatureBase64', 'paymentCode',
+                           'fixedVaNumber', 'fixedVaChannel', 'fixedQrPayload',
                            'googleEmail', 'googleUid', 'creditLimitRupiah', 'onlinePortalEnabled',
                            'createdAt', 'updatedAt'
                          ]) &&
@@ -1426,7 +1481,8 @@ service cloud.firestore {
                          incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
                          incoming().diff(existing()).affectedKeys().hasOnly([
                            'ownerAccountId', 'regionCode', 'name', 'ktpNumber', 'phone', 'address', 'notes',
-                           'facePhotoBase64', 'ktpPhotoBase64', 'signatureBase64',
+                           'facePhotoBase64', 'ktpPhotoBase64', 'signatureBase64', 'paymentCode',
+                           'fixedVaNumber', 'fixedVaChannel', 'fixedQrPayload',
                            'googleEmail', 'googleUid', 'creditLimitRupiah', 'onlinePortalEnabled',
                            'updatedAt'
                          ]);
@@ -1544,7 +1600,7 @@ service cloud.firestore {
                            'userId', 'ownerAccountId', 'appMode', 'regionCode', 'receiptNumber', 'entryType', 'direction',
                            'creditId', 'customerId', 'customerName', 'customerGoogleEmail', 'customerGoogleUid', 'productName',
                            'installmentNumber', 'totalInstallments', 'amount',
-                           'remainingAfterPayment', 'paymentMethod', 'notes',
+                           'remainingAfterPayment', 'paymentMethod', 'customerPaymentCode', 'midtransOrderId', 'notes',
                            'paidAtMillis', 'nextDueDateMillis', 'finalDueDateMillis',
                            'recordedByUid', 'recordedByAccountId', 'recordedByName',
                            'createdAt', 'updatedAt'
@@ -1866,6 +1922,62 @@ service cloud.firestore {
                          ]);
 
         allow delete: if isOwner(userId) && isValidId(deviceId);
+      }
+
+      // Midtrans Core API payment transactions isolated per customer payment code
+      // Restricted strictly to saputragadel@gmail.com and associated User / Kolektor accounts
+      match /midtransTransactions/{txId} {
+        allow get: if isMasterMidtransEligible(userId) && isValidId(txId);
+        allow list: if isMasterMidtransEligible(userId);
+
+        allow create: if isMasterMidtransEligible(userId) &&
+                         isValidId(txId) &&
+                         incoming().userId == userId &&
+                         incoming().orderId == txId &&
+                         incoming().keys().hasAll([
+                           'userId', 'ownerAccountId', 'appMode', 'regionCode',
+                           'customerId', 'customerName', 'customerPaymentCode',
+                           'creditId', 'productName', 'orderId', 'midtransTransactionId',
+                           'paymentMethod', 'channel', 'grossAmount', 'status',
+                           'vaNumber', 'billerCode', 'billKey', 'qrString', 'qrUrl',
+                           'expiryMillis', 'settledAtMillis', 'settledPaymentId', 'settledRecorded',
+                           'notes', 'createdAtMillis', 'updatedAtMillis',
+                           'createdByUid', 'createdByAccountId', 'createdByName',
+                           'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'ownerAccountId', 'appMode', 'regionCode',
+                           'customerId', 'customerName', 'customerPaymentCode',
+                           'creditId', 'productName', 'orderId', 'midtransTransactionId',
+                           'paymentMethod', 'channel', 'grossAmount', 'status',
+                           'vaNumber', 'billerCode', 'billKey', 'qrString', 'qrUrl',
+                           'expiryMillis', 'settledAtMillis', 'settledPaymentId', 'settledRecorded',
+                           'notes', 'createdAtMillis', 'updatedAtMillis',
+                           'createdByUid', 'createdByAccountId', 'createdByName',
+                           'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                         isValidMidtransTransaction(incoming());
+
+        allow update: if isMasterMidtransEligible(userId) &&
+                         isValidId(txId) &&
+                         isValidMidtransTransaction(incoming()) &&
+                         incoming().userId == existing().userId &&
+                         incoming().customerId == existing().customerId &&
+                         incoming().customerPaymentCode == existing().customerPaymentCode &&
+                         incoming().creditId == existing().creditId &&
+                         incoming().orderId == existing().orderId &&
+                         incoming().grossAmount == existing().grossAmount &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'status', 'midtransTransactionId', 'vaNumber', 'billerCode', 'billKey',
+                           'qrString', 'qrUrl', 'expiryMillis', 'settledAtMillis',
+                           'settledPaymentId', 'settledRecorded', 'updatedAtMillis', 'updatedAt'
+                         ]);
+
+        allow delete: if isMasterOwner() && isOwner(userId) && isValidId(txId);
       }
     }
   }

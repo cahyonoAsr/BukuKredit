@@ -32,7 +32,6 @@ data class RegisteredIdentityEntry(
     val phone: String = "",
     val secondaryPhone: String = "",
     val email: String = "",
-    val googleUid: String = "",
     val customerAppMode: AppOperatingMode? = null
 ) {
     val normalizedName: String = CustomerIdentityValidator.normalizeName(displayName)
@@ -111,7 +110,7 @@ object CustomerIdentityValidator {
     /**
      * Builds the unifiedworkspace directory of registered identities for:
      * - Tahap 2: Super User Utama, Super User, User, Kolektor
-     * - Tahap 1: Pelanggan & Debitur (including CustomerPortalAccount records)
+     * - Tahap 1: Pelanggan & Debitur
      */
     fun buildRegisteredIdentityDirectory(
         workspaceProfile: UserProfile?,
@@ -126,8 +125,7 @@ object CustomerIdentityValidator {
         staffAccounts: List<StaffAccount>,
         members: List<WorkspaceMember>,
         invites: List<WorkspaceInvite>,
-        allCustomers: List<Customer>,
-        portalAccounts: List<CustomerPortalAccount> = emptyList()
+        allCustomers: List<Customer>
     ): List<RegisteredIdentityEntry> {
         val entries = ArrayList<RegisteredIdentityEntry>()
 
@@ -300,18 +298,15 @@ object CustomerIdentityValidator {
 
         // 9. Tahap 1: Registered Customers & Debiturs (across KREDIT and HUTANG_PIUTANG)
         val modesByNik = HashMap<String, MutableSet<AppOperatingMode>>()
-        val modesByEmail = HashMap<String, MutableSet<AppOperatingMode>>()
         val modesByName = HashMap<String, MutableSet<AppOperatingMode>>()
         val modesByPhone = HashMap<String, MutableSet<AppOperatingMode>>()
 
         allCustomers.forEach { c ->
             val mode = c.appModeEnum()
             val nNik = normalizeNik(c.ktpNumber)
-            val nEmail = normalizeEmail(c.googleEmail)
             val nName = normalizeName(c.name)
             val nPhone = normalizePhone(c.phone)
             if (nNik.isNotEmpty()) modesByNik.getOrPut(nNik) { mutableSetOf() }.add(mode)
-            if (nEmail.isNotEmpty()) modesByEmail.getOrPut(nEmail) { mutableSetOf() }.add(mode)
             if (nName.isNotEmpty()) modesByName.getOrPut(nName) { mutableSetOf() }.add(mode)
             if (nPhone.isNotEmpty()) modesByPhone.getOrPut(nPhone) { mutableSetOf() }.add(mode)
         }
@@ -319,12 +314,10 @@ object CustomerIdentityValidator {
         allCustomers.forEach { c ->
             val mode = c.appModeEnum()
             val nNik = normalizeNik(c.ktpNumber)
-            val nEmail = normalizeEmail(c.googleEmail)
             val nName = normalizeName(c.name)
             val nPhone = normalizePhone(c.phone)
             val modesForCustomer = mutableSetOf(mode).apply {
                 if (nNik.isNotEmpty()) addAll(modesByNik[nNik].orEmpty())
-                if (nEmail.isNotEmpty()) addAll(modesByEmail[nEmail].orEmpty())
                 if (nName.isNotEmpty() && nPhone.isNotEmpty() && modesByName[nName] == modesByPhone[nPhone]) {
                     addAll(modesByName[nName].orEmpty())
                 }
@@ -345,36 +338,17 @@ object CustomerIdentityValidator {
                     displayName = c.name,
                     ktpNumber = c.ktpNumber,
                     phone = c.phone,
-                    email = c.googleEmail,
-                    googleUid = c.googleUid,
                     customerAppMode = mode
                 )
             )
         }
 
-        // 10. Active Customer Portal Accounts
-        portalAccounts
-            .filter { it.portalStatusEnum() != CustomerPortalStatus.REMOVED }
-            .forEach { acc ->
-                entries.add(
-                    RegisteredIdentityEntry(
-                        recordId = "portal_acc_${acc.uid}",
-                        role = RegisteredIdentityRole.PELANGGAN_DAN_DEBITUR,
-                        displayName = acc.name,
-                        ktpNumber = acc.ktpNumber,
-                        phone = acc.phone,
-                        email = acc.email,
-                        googleUid = acc.uid
-                    )
-                )
-            }
-
         return entries
     }
 
     /**
-     * Checks whether [candidate] represents the same customer record (or its auto-synced
-     * opposite-mode/portal counterpart) currently being edited via [editingCustomer].
+     * Checks whether [candidate] represents the same customer record (or its
+     * opposite-mode counterpart) currently being edited via [editingCustomer].
      *
      * When adding a new customer ([editingCustomer] == null), this always returns false.
      * For staff/admin roles (Tahap 2), this always returns false.
@@ -387,41 +361,14 @@ object CustomerIdentityValidator {
         if (candidate.role.isStaffOrAdminRole) return false
         if (editingCustomer.id.isNotBlank() && candidate.recordId == editingCustomer.id) return true
 
-        val editingUid = editingCustomer.googleUid.trim().ifBlank {
-            when {
-                editingCustomer.id.startsWith("portal_kredit_") ->
-                    editingCustomer.id.removePrefix("portal_kredit_").trim()
-                editingCustomer.id.startsWith("portal_hutang_") ->
-                    editingCustomer.id.removePrefix("portal_hutang_").trim()
-                else -> ""
-            }
-        }
-        if (editingUid.isNotBlank()) {
-            if (candidate.googleUid == editingUid) return true
-            if (candidate.recordId == "portal_kredit_$editingUid" ||
-                candidate.recordId == "portal_hutang_$editingUid" ||
-                candidate.recordId == "portal_acc_$editingUid"
-            ) {
-                return true
-            }
-        }
-
-        val editEmail = normalizeEmail(editingCustomer.googleEmail)
         val editNik = normalizeNik(editingCustomer.ktpNumber)
         val editName = normalizeName(editingCustomer.name)
         val editPhone = normalizePhone(editingCustomer.phone)
-
-        // Portal account belonging to the customer being edited
-        if (candidate.recordId.startsWith("portal_acc_")) {
-            if (editEmail.isNotEmpty() && candidate.normalizedEmail == editEmail) return true
-            if (editNik.isNotEmpty() && candidate.normalizedNik == editNik) return true
-        }
 
         // Counterpart record in the opposite mode (KREDIT <-> HUTANG_PIUTANG)
         val isOppositeMode = candidate.customerAppMode != null &&
             candidate.customerAppMode != editingCustomer.appModeEnum()
         if (isOppositeMode) {
-            if (editEmail.isNotEmpty() && candidate.normalizedEmail == editEmail) return true
             if (editNik.isNotEmpty() && candidate.normalizedNik == editNik) return true
             if (editName.isNotEmpty() &&
                 editPhone.isNotEmpty() &&

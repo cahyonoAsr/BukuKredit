@@ -2963,6 +2963,219 @@ test("29. Active portal storeCode propagation across Super User, User, Kolektor,
   );
 });
 
+test("30. Midtrans Core API & isolated customer paymentCode: Master (saputragadel@gmail.com) + linked User/Kolektor allowed, non-master denied", async () => {
+  const now = new Date(Date.now() - 5000);
+  await seedWorkspaceAndMembers(now);
+
+  const MASTER_UID = "master_saputra_uid";
+  const MASTER_EMAIL = "saputragadel@gmail.com";
+  const MASTER_USER_UID = "master_user_uid";
+  const MASTER_COL_UID = "master_col_uid";
+
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await db.collection("users").doc(MASTER_UID).set(sampleProfile(MASTER_UID, MASTER_EMAIL, now));
+    await db.collection("users").doc(MASTER_UID).collection("members").doc(MASTER_USER_UID).set({
+      workspaceId: MASTER_UID,
+      memberUid: MASTER_USER_UID,
+      email: "kasir.utama@example.com",
+      displayName: "Kasir Utama",
+      role: "USER",
+      inviteId: "inv_mu",
+      active: true,
+      createdAt: now,
+      updatedAt: now,
+    });
+    await db.collection("users").doc(MASTER_UID).collection("members").doc(MASTER_COL_UID).set({
+      workspaceId: MASTER_UID,
+      memberUid: MASTER_COL_UID,
+      email: "kolektor.utama@example.com",
+      displayName: "Kolektor Utama",
+      role: "COLEKTOR",
+      inviteId: "inv_mc",
+      active: true,
+      createdAt: now,
+      updatedAt: now,
+    });
+  });
+
+  const masterDb = testEnv.authenticatedContext(MASTER_UID, { email: MASTER_EMAIL, email_verified: true }).firestore();
+  const masterUserDb = testEnv.authenticatedContext(MASTER_USER_UID, { email: "kasir.utama@example.com", email_verified: true }).firestore();
+  const masterColDb = testEnv.authenticatedContext(MASTER_COL_UID, { email: "kolektor.utama@example.com", email_verified: true }).firestore();
+  const nonMasterOwnerDb = testEnv.authenticatedContext(OWNER_UID, { email: OWNER_EMAIL, email_verified: true }).firestore();
+  const nonMasterColDb = testEnv.authenticatedContext(COLLECTOR_UID, { email: COLLECTOR_EMAIL, email_verified: true }).firestore();
+  const outsiderDb = testEnv.authenticatedContext(OUTSIDER_UID, { email: OUTSIDER_EMAIL, email_verified: true }).firestore();
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+
+  // 1. Customer with isolated per-customer paymentCode & permanent fixed VA/QR
+  await assertSucceeds(
+    masterDb.collection("users").doc(MASTER_UID).collection("customers").doc("cust_mt_1").set({
+      userId: MASTER_UID,
+      ownerAccountId: "SUPER_USER",
+      appMode: "KREDIT",
+      regionCode: "",
+      name: "Siti Aminah",
+      ktpNumber: "3201015505900002",
+      phone: "081234567890",
+      address: "Jl. Kenanga 12",
+      notes: "",
+      facePhotoBase64: "",
+      ktpPhotoBase64: "",
+      signatureBase64: "",
+      paymentCode: "BK-K-84920173",
+      fixedVaNumber: "880812345678",
+      fixedVaChannel: "bca",
+      fixedQrPayload: "BUKUKREDIT|PAY|BK-K-84920173|VA:880812345678|NAMA:Siti Aminah",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    masterUserDb.collection("users").doc(MASTER_UID).collection("customers").doc("cust_mt_1").update({
+      paymentCode: "BK-K-84920174",
+      fixedVaNumber: "014880812345678",
+      fixedVaChannel: "bca",
+      fixedQrPayload: "BUKUKREDIT|PAY|BK-K-84920174|VA:014880812345678|NAMA:Siti Aminah",
+      updatedAt: new Date(Date.now() - 2000),
+    })
+  );
+  await assertFails(
+    masterUserDb.collection("users").doc(MASTER_UID).collection("customers").doc("cust_mt_1").update({
+      fixedQrPayload: "Q".repeat(1025),
+      updatedAt: new Date(Date.now() - 1500),
+    })
+  );
+
+  // 2. Payment with VA method + customerPaymentCode + midtransOrderId
+  const payPayload = {
+    ...samplePayment(MASTER_UID, now, "INSTALLMENT", "IN", MASTER_USER_UID),
+    paymentMethod: "VA",
+    customerPaymentCode: "BK-K-84920174",
+    midtransOrderId: "BK-84920174-1734321000",
+  };
+  await assertSucceeds(
+    masterUserDb.collection("users").doc(MASTER_UID).collection("payments").doc("mt_BK-84920174-1734321000").set(payPayload)
+  );
+
+  // 3. DailyRemittance with VA payment method
+  await assertSucceeds(
+    masterColDb.collection("users").doc(MASTER_UID).collection("dailyRemittances").doc("remit_va_1").set({
+      userId: MASTER_UID,
+      ownerAccountId: "SUPER_USER",
+      appMode: "KREDIT",
+      regionCode: "",
+      senderAccountId: MASTER_COL_UID,
+      senderName: "Kolektor Utama",
+      senderRole: "COLEKTOR",
+      remittanceDateMillis: Date.now() - 10000,
+      submittedAtMillis: Date.now() - 5000,
+      expectedCollectionAmount: 300000,
+      amountSubmitted: 300000,
+      differenceAmount: 0,
+      paymentMethod: "VA",
+      notes: "Setor VA",
+      status: "PENDING",
+      verifiedByName: "",
+      verifiedAtMillis: 0,
+      rejectionNote: "",
+      recordedByUid: MASTER_COL_UID,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // 4. MidtransTransaction create & lifecycle updates
+  const orderId = "BK-K84920174-1734329999";
+  const makeTxPayload = (wsId, actorUid) => ({
+    userId: wsId,
+    ownerAccountId: "SUPER_USER",
+    appMode: "KREDIT",
+    regionCode: "",
+    customerId: "cust_mt_1",
+    customerName: "Siti Aminah",
+    customerPaymentCode: "BK-K-84920174",
+    creditId: "cred_1",
+    productName: "Kulkas 2 Pintu",
+    orderId,
+    midtransTransactionId: "mt_tx_abc123",
+    paymentMethod: "VA",
+    channel: "bca",
+    grossAmount: 300000,
+    status: "PENDING",
+    vaNumber: "1234567890123456",
+    billerCode: "",
+    billKey: "",
+    qrString: "",
+    qrUrl: "",
+    expiryMillis: Date.now() + 86400000,
+    settledAtMillis: 0,
+    settledPaymentId: "",
+    settledRecorded: false,
+    notes: "Cicilan ke-1",
+    createdAtMillis: Date.now() - 4000,
+    updatedAtMillis: Date.now() - 4000,
+    createdByUid: actorUid,
+    createdByAccountId: actorUid,
+    createdByName: "Petugas",
+    createdAt: now,
+    updatedAt: now,
+  });
+
+  // Unauthenticated, outsider, AND non-master Super User / Kolektor workspaces are rejected
+  await assertFails(
+    unauthDb.collection("users").doc(MASTER_UID).collection("midtransTransactions").doc(orderId).set(makeTxPayload(MASTER_UID, MASTER_COL_UID))
+  );
+  await assertFails(
+    outsiderDb.collection("users").doc(MASTER_UID).collection("midtransTransactions").doc(orderId).set(makeTxPayload(MASTER_UID, OUTSIDER_UID))
+  );
+  await assertFails(
+    nonMasterOwnerDb.collection("users").doc(OWNER_UID).collection("midtransTransactions").doc(orderId).set(makeTxPayload(OWNER_UID, OWNER_UID))
+  );
+  await assertFails(
+    nonMasterColDb.collection("users").doc(OWNER_UID).collection("midtransTransactions").doc(orderId).set(makeTxPayload(OWNER_UID, COLLECTOR_UID))
+  );
+
+  // Master Kolektor & Master User can create/read/update Midtrans transactions in Master workspace
+  await assertSucceeds(
+    masterColDb.collection("users").doc(MASTER_UID).collection("midtransTransactions").doc(orderId).set(makeTxPayload(MASTER_UID, MASTER_COL_UID))
+  );
+  await assertSucceeds(masterUserDb.collection("users").doc(MASTER_UID).collection("midtransTransactions").get());
+  await assertFails(outsiderDb.collection("users").doc(MASTER_UID).collection("midtransTransactions").get());
+
+  // Status update + settlement recording allowed
+  await assertSucceeds(
+    masterColDb.collection("users").doc(MASTER_UID).collection("midtransTransactions").doc(orderId).update({
+      status: "SETTLEMENT",
+      settledRecorded: true,
+      settledPaymentId: "mt_" + orderId,
+      settledAtMillis: Date.now() - 1000,
+      updatedAtMillis: Date.now() - 1000,
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Tampering immutable customerPaymentCode / grossAmount must fail
+  await assertFails(
+    masterUserDb.collection("users").doc(MASTER_UID).collection("midtransTransactions").doc(orderId).update({
+      customerPaymentCode: "BK-K-00000000",
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+  await assertFails(
+    masterUserDb.collection("users").doc(MASTER_UID).collection("midtransTransactions").doc(orderId).update({
+      grossAmount: 1000,
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  // Only Master Super User (saputragadel@gmail.com) can delete Midtrans transaction logs
+  await assertFails(masterColDb.collection("users").doc(MASTER_UID).collection("midtransTransactions").doc(orderId).delete());
+  await assertFails(masterUserDb.collection("users").doc(MASTER_UID).collection("midtransTransactions").doc(orderId).delete());
+  await assertSucceeds(masterDb.collection("users").doc(MASTER_UID).collection("midtransTransactions").doc(orderId).delete());
+});
+
+
+
 
 
 

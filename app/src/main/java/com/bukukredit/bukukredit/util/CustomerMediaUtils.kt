@@ -15,9 +15,11 @@ import android.provider.OpenableColumns
 import android.util.Base64
 import android.util.LruCache
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.produceState
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
@@ -32,12 +34,13 @@ import kotlin.math.roundToInt
 object CustomerMediaUtils {
 
     private val maxRamCacheSizeKb: Int =
-        ((Runtime.getRuntime().maxMemory() / 1024L) / 4L).toInt().coerceIn(8 * 1024, 48 * 1024)
+        ((Runtime.getRuntime().maxMemory() / 1024L) / 10L).toInt().coerceIn(4 * 1024, 14 * 1024)
 
     private val imageBitmapCache: LruCache<String, ImageBitmap> =
         object : LruCache<String, ImageBitmap>(maxRamCacheSizeKb) {
             override fun sizeOf(key: String, value: ImageBitmap): Int {
-                return ((value.width.toLong() * value.height.toLong() * 4L) / 1024L).toInt().coerceAtLeast(1)
+                val bytesPerPixel = if (aiForceRgb565) 2L else 4L
+                return ((value.width.toLong() * value.height.toLong() * bytesPerPixel) / 1024L).toInt().coerceAtLeast(1)
             }
         }
 
@@ -51,10 +54,26 @@ object CustomerMediaUtils {
     var turboDiskImageCacheEnabled: Boolean = true
 
     @Volatile
-    var aiMaxDecodeDimensionPx: Int = 800
+    var aiMaxDecodeDimensionPx: Int = 560
 
     @Volatile
     var aiForceRgb565: Boolean = false
+
+    fun configureForDeviceRam(
+        @Suppress("UNUSED_PARAMETER") context: Context,
+        isLowRamDevice: Boolean,
+        totalRamMb: Int
+    ) {
+        if (isLowRamDevice || totalRamMb <= 2750) {
+            aiForceRgb565 = true
+            aiMaxDecodeDimensionPx = 360
+            runCatching { imageBitmapCache.resize(6 * 1024) }
+        } else {
+            aiForceRgb565 = false
+            aiMaxDecodeDimensionPx = 640
+            runCatching { imageBitmapCache.resize(maxRamCacheSizeKb.coerceAtMost(14 * 1024)) }
+        }
+    }
 
     fun bindPersistentCacheDirs(context: Context) {
         val app = context.applicationContext
@@ -200,6 +219,7 @@ object CustomerMediaUtils {
      */
     fun preloadCachedImageFilesToRam(context: Context, maxFiles: Int = 24): Int {
         bindPersistentCacheDirs(context)
+        val effectiveMax = if (aiForceRgb565) maxFiles.coerceAtMost(6) else maxFiles.coerceAtMost(16)
         val candidates = ArrayList<File>()
         internalPackImageDir?.listFiles()?.filter { it.isFile && it.length() in 1L..1_500_000L }?.let {
             candidates.addAll(it)
@@ -208,16 +228,32 @@ object CustomerMediaUtils {
             candidates.addAll(it)
         }
         if (candidates.isEmpty()) return 0
+        val maxDim = aiMaxDecodeDimensionPx.coerceIn(240, 800)
+        val useRgb565 = aiForceRgb565
         var warmed = 0
         val seenNames = HashSet<String>()
         candidates
             .sortedByDescending { it.lastModified() }
             .forEach { file ->
-                if (warmed >= maxFiles) return@forEach
+                if (warmed >= effectiveMax) return@forEach
                 if (!seenNames.add(file.name)) return@forEach
-                // Warm OS page cache & verify readable bitmap; keyed by file name fallback too
                 val bmp = runCatching {
-                    BitmapFactory.decodeFile(file.absolutePath)?.asImageBitmap()
+                    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    BitmapFactory.decodeFile(file.absolutePath, bounds)
+                    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@runCatching null
+                    var sample = 1
+                    val longest = max(bounds.outWidth, bounds.outHeight)
+                    while (longest / sample > maxDim) {
+                        sample *= 2
+                    }
+                    val opts = BitmapFactory.Options().apply {
+                        inSampleSize = sample
+                        inMutable = false
+                        if (useRgb565) {
+                            inPreferredConfig = Bitmap.Config.RGB_565
+                        }
+                    }
+                    BitmapFactory.decodeFile(file.absolutePath, opts)?.asImageBitmap()
                 }.getOrNull()
                 if (bmp != null) {
                     imageBitmapCache.put("file:${file.name}", bmp)
@@ -401,7 +437,7 @@ object CustomerMediaUtils {
     }
 
     fun decodeBase64ToImageBitmap(base64: String, preferLowMemoryRgb565: Boolean = false): ImageBitmap? {
-        if (base64.isBlank()) return null
+        if (base64.isBlank() || base64.length > 3_500_000) return null
         val key = cacheKeyFor(base64)
         imageBitmapCache.get(key)?.let { return it }
 
@@ -439,12 +475,17 @@ object CustomerMediaUtils {
         ).firstOrNull { it != null && it.isFile && it.length() > 0L }
 
         if (cachedFile != null) {
-            val fromDisk = runCatching {
+            val fromDisk = try {
                 val b = BitmapFactory.Options().apply { inJustDecodeBounds = true }
                 BitmapFactory.decodeFile(cachedFile.absolutePath, b)
                 val opts = buildDecodeOptionsForBounds(b.outWidth, b.outHeight)
                 BitmapFactory.decodeFile(cachedFile.absolutePath, opts)?.asImageBitmap()
-            }.getOrNull()
+            } catch (oom: OutOfMemoryError) {
+                runCatching { imageBitmapCache.evictAll() }
+                null
+            } catch (_: Throwable) {
+                null
+            }
             if (fromDisk != null) {
                 imageBitmapCache.put(key, fromDisk)
                 return fromDisk
@@ -472,7 +513,10 @@ object CustomerMediaUtils {
                 imageBitmapCache.put(key, decoded)
             }
             decoded
-        } catch (_: Exception) {
+        } catch (oom: OutOfMemoryError) {
+            runCatching { imageBitmapCache.evictAll() }
+            null
+        } catch (_: Throwable) {
             null
         }
     }
@@ -527,7 +571,8 @@ object CustomerMediaUtils {
                 var total = 0
                 while (true) {
                     val read = input.read(buf)
-                    if (read <= 0) break
+                    if (read == -1) break
+                    if (read == 0) continue
                     total += read
                     if (total > maxRawBytes) {
                         return Result.failure(
@@ -631,17 +676,17 @@ object CustomerMediaUtils {
  */
 @Composable
 fun rememberDecodedImageBitmap(base64: String): ImageBitmap? {
+    if (base64.isBlank()) return null
     val cached = remember(base64) {
-        if (base64.isBlank()) null else CustomerMediaUtils.getCachedImageBitmap(base64)
+        CustomerMediaUtils.getCachedImageBitmap(base64)
     }
-    val bitmap by produceState(initialValue = cached, key1 = base64) {
-        if (base64.isBlank()) {
-            value = null
-        } else if (value == null) {
-            value = withContext(Dispatchers.Default) {
+    var decoded by remember(base64) { mutableStateOf(cached) }
+    LaunchedEffect(base64) {
+        if (decoded == null) {
+            decoded = withContext(Dispatchers.Default) {
                 CustomerMediaUtils.decodeBase64ToImageBitmap(base64)
             }
         }
     }
-    return bitmap
+    return decoded
 }

@@ -1,11 +1,7 @@
 package com.bukukredit.bukukredit.ui.screens
 
 import android.Manifest
-import android.content.ClipData
-import android.content.ClipboardManager
-import android.content.Context
 import android.os.Build
-import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
@@ -36,7 +32,6 @@ import androidx.compose.material.icons.rounded.AdminPanelSettings
 import androidx.compose.material.icons.rounded.Animation
 import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.CloudOff
-import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Draw
 import androidx.compose.material.icons.rounded.Edit
@@ -52,10 +47,10 @@ import androidx.compose.material.icons.rounded.AccountBalanceWallet
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.People
-import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Storefront
 import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.Sync
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material3.Surface
 import com.bukukredit.bukukredit.ui.theme.MonetAlertDialog as AlertDialog
@@ -111,29 +106,23 @@ import com.bukukredit.bukukredit.data.model.SuperUserRenewalRequest
 import com.bukukredit.bukukredit.data.model.WorkspaceInvite
 import com.bukukredit.bukukredit.data.model.WorkspaceRole
 import com.bukukredit.bukukredit.data.preferences.AppAppearancePreferences
+import com.bukukredit.bukukredit.data.preferences.AppThemeMode
 import com.bukukredit.bukukredit.data.preferences.ReceiptDisplayPreferences
 import com.bukukredit.bukukredit.data.preferences.CalculatorRatePreferences
-import com.bukukredit.bukukredit.data.preferences.GesturePresetCategory
-import com.bukukredit.bukukredit.data.preferences.GestureScrollLibraryState
-import com.bukukredit.bukukredit.data.preferences.GestureScrollPreferences
-import com.bukukredit.bukukredit.data.preferences.GestureScrollPreset
-import com.bukukredit.bukukredit.data.preferences.ThemePackage
-import com.bukukredit.bukukredit.data.preferences.ThemePackageLibraryState
 import com.bukukredit.bukukredit.BuildConfig
 import com.bukukredit.bukukredit.R
-import androidx.compose.material.icons.rounded.AutoAwesome
-import androidx.compose.material.icons.rounded.BlurOn
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.ui.res.stringResource
-import com.bukukredit.bukukredit.service.AppSoundPreferences
-import com.bukukredit.bukukredit.service.BackupBundle
+import com.bukukredit.bukukredit.service.AdaptivePerformanceAiEngine
+import com.bukukredit.bukukredit.service.AppIntelligenceGuardian
+import com.bukukredit.bukukredit.service.BiometricAuthHelper
+import com.bukukredit.bukukredit.service.BiometricAvailability
 import com.bukukredit.bukukredit.service.BluetoothPrinterInfo
 import com.bukukredit.bukukredit.service.BluetoothPrinterManager
 import com.bukukredit.bukukredit.service.PrinterConnectionState
 import com.bukukredit.bukukredit.service.PrinterPaperWidth
 import com.bukukredit.bukukredit.service.PrinterSettings
 import com.bukukredit.bukukredit.service.ReminderNotificationHelper
-import com.bukukredit.bukukredit.service.SdCardBackupManager
 import com.bukukredit.bukukredit.service.SuperUserBackgroundNotificationEngine
 import com.bukukredit.bukukredit.service.SuperUserNotificationStateStore
 import com.bukukredit.bukukredit.ui.LedgerWorkspaceData
@@ -157,49 +146,19 @@ import kotlinx.coroutines.launch
 fun SettingsScreen(
     data: LedgerWorkspaceData,
     printerManager: BluetoothPrinterManager,
-    sdCardManager: SdCardBackupManager,
     appearancePrefs: AppAppearancePreferences,
-    soundPrefs: AppSoundPreferences = AppSoundPreferences(),
-    themePackageLibrary: ThemePackageLibraryState = ThemePackageLibraryState(),
-    gestureScrollLibrary: GestureScrollLibraryState = GestureScrollLibraryState(),
     receiptPrefs: ReceiptDisplayPreferences,
     calculatorRates: CalculatorRatePreferences = CalculatorRatePreferences(),
     masterSecurityPrefs: MasterSecurityPreferences = MasterSecurityPreferences(),
     onSaveCalculatorRates: (CalculatorRatePreferences, () -> Unit) -> Unit = { _, done -> done() },
-    onRunLocalSelfHeal: () -> com.bukukredit.bukukredit.service.SelfHealCheckResult = {
-        com.bukukredit.bukukredit.service.AppIntelligenceGuardian.runSelfHealingDiagnostics(null, false, {}, {})
-    },
-    onConfigureTransactionPin: (
-        enable: Boolean,
-        newPin: String?,
-        requireForSensitive: Boolean,
-        onResult: (Boolean, String) -> Unit
-    ) -> Unit = { _, _, _, cb -> cb(false, "") },
     onToggleFullScreenAntiScreenshot: (Boolean) -> Unit = {},
-    onInstallThemePackage: (ThemePackage) -> Unit = {},
-    onUninstallThemePackage: (ThemePackage) -> Unit = {},
-    onDeleteAllNonBuiltInThemePackages: () -> Unit = {},
-    onImportAndInstallThemePackage: (ThemePackage) -> Unit = {},
-    onRestoreBuiltInThemePackages: () -> Unit = {},
-    onApplyGesturePreset: (GestureScrollPreset) -> Unit = {},
-    onUpdateGestureConfig: (GestureScrollPreferences) -> Unit = {},
-    onSaveNamedGesturePreset: (String, String, GesturePresetCategory, GestureScrollPreferences) -> Unit = { _, _, _, _ -> },
-    onImportAndApplyGesturePreset: (GestureScrollPreset) -> Unit = {},
-    onDeleteGesturePreset: (GestureScrollPreset) -> Unit = {},
-    onDeleteAllNonBuiltInGesturePresets: () -> Unit = {},
-    onRestoreCuratedGesturePresets: () -> Unit = {},
     onSaveAppearance: (AppAppearancePreferences) -> Unit,
     onResetAppearance: () -> Unit,
-    onSaveSoundPrefs: (AppSoundPreferences) -> Unit = {},
-    onResetSoundPrefs: () -> Unit = {},
     onSaveReceiptPrefs: (ReceiptDisplayPreferences) -> Unit,
     onLogoutStaffSession: () -> Unit,
     onSwitchAppMode: (AppOperatingMode) -> Unit = {},
     onOpenSuperAdminMode: () -> Unit = {},
     onOpenRegionDivisionMode: (RegionDivisionTab) -> Unit = {},
-    pendingOnlineApplicationsCount: Int = 0,
-    onOpenOnlinePortalManager: () -> Unit = {},
-    onOpenCustomerPortalMode: () -> Unit = {},
     onToggleManualOfflineMode: (Boolean) -> Unit = {},
     onSyncNow: () -> Unit = {},
     onEditOwnAccount: (
@@ -258,10 +217,7 @@ fun SettingsScreen(
         defaultWitness2Name: String?,
         defaultWitness2SignatureBase64: String?
     ) -> Unit,
-    onUpdateAgreementTemplate: (String) -> Unit,
     onToggleReminder: (Boolean) -> Unit,
-    onBuildBackupBundle: (photoFolderHint: String) -> BackupBundle?,
-    onRestoreJson: (String) -> Unit,
     onSwitchWorkspace: (String) -> Unit,
     onInviteMember: (email: String, name: String, role: WorkspaceRole, onDone: () -> Unit) -> Unit,
     onAcceptInvite: (WorkspaceInvite) -> Unit,
@@ -270,7 +226,8 @@ fun SettingsScreen(
     onToggleMemberActive: (String, Boolean) -> Unit,
     onRemoveMember: (String) -> Unit,
     onLeaveWorkspace: (String) -> Unit,
-    onOpenUxStudio: (AiUxStudioTab) -> Unit = {},
+    onTestMidtransRedirectNotification: (Boolean) -> Unit = {},
+    onTestMidtransConnection: ((Boolean, String) -> Unit) -> Unit = { cb -> cb(false, "Uji koneksi tidak tersedia") },
     onMessage: (String) -> Unit
 ) {
     val context = LocalContext.current
@@ -317,7 +274,6 @@ fun SettingsScreen(
     var isTestPrinting by remember { mutableStateOf(false) }
 
     var confirmSignOutGoogle by remember { mutableStateOf(false) }
-    var showEditTemplateDialog by remember { mutableStateOf(false) }
     var showEditOwnAccountDialog by remember { mutableStateOf(false) }
     var showReceiptCustomizeDialog by remember { mutableStateOf(false) }
     var activeAccountSigTarget by remember { mutableStateOf<AccountSignatureTarget?>(null) }
@@ -428,14 +384,10 @@ fun SettingsScreen(
             )
         }
 
-        // APK Pengajuan Online Card (Download in-app, Kirim APK langsung, Pasang & Riwayat) for non-master Super Users
-        if (!data.isMasterGoogleOwner &&
-            data.currentRole == WorkspaceRole.SUPER_USER &&
-            data.onlinePortalApkReleases.any { it.active }
-        ) {
-            SuperUserOnlinePortalApkCard(
-                releases = data.onlinePortalApkReleases,
-                showHistoryToggle = true,
+        if (data.canUseMidtrans) {
+            MidtransRedirectSettingsCard(
+                onTestNotification = onTestMidtransRedirectNotification,
+                onTestConnection = onTestMidtransConnection,
                 onMessage = onMessage
             )
         }
@@ -801,300 +753,135 @@ fun SettingsScreen(
                                     tint = MaterialTheme.colorScheme.secondary,
                                     modifier = Modifier.size(20.dp)
                                 )
-                            }
-                        }
-                    }
-
-                    // Mode Pengajuan Kredit & Hutang Online (Portal Pelanggan + Kelola Pengajuan Toko)
-                    Surface(
-                        color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.65f),
-                        shape = MaterialTheme.shapes.medium,
-                        border = BorderStroke(1.3.dp, MaterialTheme.colorScheme.tertiary.copy(alpha = 0.6f)),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("settings_online_portal_mode_card")
-                    ) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(12.dp)
-                            ) {
-                                Surface(
-                                    color = MaterialTheme.colorScheme.tertiary,
-                                    shape = RoundedCornerShape(12.dp),
-                                    modifier = Modifier.size(44.dp)
-                                ) {
-                                    Box(contentAlignment = Alignment.Center) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Public,
-                                            contentDescription = "Mode Pengajuan Kredit & Hutang Online",
-                                            tint = MaterialTheme.colorScheme.onTertiary,
-                                            modifier = Modifier.size(24.dp)
-                                        )
-                                    }
-                                }
-                                Column(
-                                    modifier = Modifier.weight(1f),
-                                    verticalArrangement = Arrangement.spacedBy(3.dp)
-                                ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                    ) {
-                                        Text(
-                                            text = "Mode Pengajuan Online",
-                                            style = MaterialTheme.typography.titleSmall,
-                                            fontWeight = FontWeight.Bold,
-                                            color = MaterialTheme.colorScheme.onTertiaryContainer,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        if (pendingOnlineApplicationsCount > 0) {
-                                            Surface(
-                                                color = LedgerTokens.OutflowRed,
-                                                shape = RoundedCornerShape(999.dp)
-                                            ) {
-                                                Text(
-                                                    text = "$pendingOnlineApplicationsCount Baru",
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    fontWeight = FontWeight.Bold,
-                                                    color = Color.White,
-                                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
-                                                )
-                                            }
-                                        }
-                                    }
-                                    Text(
-                                        text = "Kelola kode toko, limit kredit & hutang pelanggan, setujui pengajuan masuk, atau buka langsung tampilan Portal Pelanggan Online.",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onTertiaryContainer.copy(alpha = 0.88f)
-                                    )
-                                }
-                            }
-                            if (data.activePortalStoreCode.isNotBlank()) {
-                                val liveCode = data.activePortalStoreCode
-                                Surface(
-                                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
-                                    shape = MaterialTheme.shapes.small,
-                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.tertiary.copy(alpha = 0.35f)),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .testTag("settings_active_portal_store_code_bar")
-                                ) {
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(horizontal = 10.dp, vertical = 6.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.SpaceBetween
-                                    ) {
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(
-                                                text = "Kode Toko Aktif untuk Pelanggan (Otomatis Sinkron)",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                            Text(
-                                                text = liveCode,
-                                                style = MaterialTheme.typography.titleMedium,
-                                                fontWeight = FontWeight.ExtraBold,
-                                                color = MaterialTheme.colorScheme.primary,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                        }
-                                        IconButton(
-                                            onClick = {
-                                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                                                cm?.setPrimaryClip(ClipData.newPlainText("Kode Toko BukuKredit", liveCode))
-                                                Toast.makeText(context, "Kode toko $liveCode disalin", Toast.LENGTH_SHORT).show()
-                                            },
-                                            modifier = Modifier.testTag("settings_copy_active_store_code_button")
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Rounded.ContentCopy,
-                                                contentDescription = "Salin Kode Toko Aktif",
-                                                tint = MaterialTheme.colorScheme.primary
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                if (data.currentRole == WorkspaceRole.SUPER_USER || data.currentRole == WorkspaceRole.USER) {
-                                    Button(
-                                        onClick = onOpenOnlinePortalManager,
-                                        shape = MaterialTheme.shapes.small,
-                                        contentPadding = PaddingValues(horizontal = 10.dp),
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .height(48.dp)
-                                            .testTag("settings_open_online_portal_manager_button")
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Storefront,
-                                            contentDescription = null,
-                                            modifier = Modifier.size(18.dp)
-                                        )
-                                        Spacer(modifier = Modifier.width(6.dp))
-                                        Text(
-                                            text = if (pendingOnlineApplicationsCount > 0) "Kelola ($pendingOnlineApplicationsCount)" else "Kelola Portal",
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
-                                }
-                                FilledTonalButton(
-                                    onClick = onOpenCustomerPortalMode,
-                                    shape = MaterialTheme.shapes.small,
-                                    contentPadding = PaddingValues(horizontal = 10.dp),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .height(48.dp)
-                                        .testTag("settings_open_customer_portal_mode_button")
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.AccountBalanceWallet,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text(
-                                        text = "Mode Pelanggan",
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                            }
                         }
                     }
                 }
             }
-
-        val settingsAiAccess = LocalAiFeatureAccess.current
-
-        // Tahap 8: AI Intelligence, Self-Healing, Security, Biometric, ML Kit & Remote Config UI
-        // Diatur melalui Mode Super Admin -> Izin Akses Fitur AI (selalu aktif untuk Super User Utama).
-        if (settingsAiAccess.isEnabled(com.bukukredit.bukukredit.data.model.AiManagedFeature.AI_INTELLIGENCE_GUARDIAN)) {
-            AppIntelligenceSettingsCard(
-                data = data,
-                appearancePrefs = appearancePrefs,
-                masterSecurityPrefs = masterSecurityPrefs,
-                onRunLocalSelfHeal = onRunLocalSelfHeal,
-                onApplyOptimizedAppearance = onSaveAppearance,
-                onConfigureTransactionPin = onConfigureTransactionPin,
-                onToggleFullScreenAntiScreenshot = onToggleFullScreenAntiScreenshot,
-                onMessage = onMessage
-            )
-        } else if (data.currentRole == WorkspaceRole.SUPER_USER && settingsAiAccess.hasAnyEnabled()) {
-            var showSuAppCheckDialog by remember { mutableStateOf(false) }
-            val suAppCheckUi by com.bukukredit.bukukredit.data.firebase.AppCheckState.uiState.collectAsStateWithLifecycle()
-            OutlinedButton(
-                onClick = { showSuAppCheckDialog = true },
-                shape = RoundedCornerShape(14.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(48.dp)
-                    .testTag("settings_super_user_appcheck_token_button")
-            ) {
-                Icon(Icons.Rounded.VerifiedUser, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(6.dp))
-                Text(
-                    text = "Token Firebase AI (App Check: ${suAppCheckUi.providerMode})",
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-            if (showSuAppCheckDialog) {
-                AppCheckPhoneSetupDialog(
-                    onMessage = onMessage,
-                    onDismiss = { showSuAppCheckDialog = false }
-                )
-            }
         }
 
-        if (settingsAiAccess.isEnabled(com.bukukredit.bukukredit.data.model.AiManagedFeature.AI_PERFORMANCE_BATTERY)) {
-            // AI Performa, Animasi 60/90/120Hz, Pelindung Panas, Foto RAM, Pramuat Tab & Hemat Radio Baterai
-            AiPerformanceBatteryCard(
-                appearancePrefs = appearancePrefs,
-                onApplyAppearance = onSaveAppearance,
-                onMessage = onMessage
-            )
-        }
 
-        if (settingsAiAccess.isEnabled(com.bukukredit.bukukredit.data.model.AiManagedFeature.AI_UX_STUDIO_HUB)) {
-            // AI Studio Tampilan, Kenyamanan Mata, Kwitansi Digital, Perapi Data, Promo WA & Panduan Pemula (Dropdown)
+        // Keamanan Biometrik Sidik Jari & Privasi Layar (Dipertahankan — Ringan)
+        run {
+            val guardianSnap by AppIntelligenceGuardian.snapshot.collectAsStateWithLifecycle()
+            val gSettings = guardianSnap.settings
+            val bioStatus = remember { BiometricAuthHelper.checkAvailability(context) }
+
             CollapsibleSettingsDropdownCard(
-                title = "Studio Tampilan, Kenyamanan & Panduan AI",
-                subtitle = "Tema otomatis, mode nyaman mata, kwitansi, perapi data, promo WA & panduan",
-                icon = Icons.Rounded.AutoAwesome,
-                iconTint = MaterialTheme.colorScheme.primary,
-                badgeText = "AI Studio",
-                badgeContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                badgeContentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                headerTestTag = "settings_dropdown_ai_ux_studio",
-                modifier = Modifier.testTag("settings_ai_ux_studio_card")
+                title = "Kunci Biometrik Sidik Jari & Keamanan",
+                subtitle = if (gSettings.biometricPromptEnabled) {
+                    "Kunci sidik jari aktif • Anti-screenshot & privasi saldo"
+                } else {
+                    BiometricAuthHelper.availabilityLabel(bioStatus)
+                },
+                icon = Icons.Rounded.VerifiedUser,
+                badgeText = if (gSettings.biometricPromptEnabled) "Aktif" else "Siap",
+                badgeContainerColor = if (gSettings.biometricPromptEnabled) {
+                    LedgerTokens.InflowGreen.copy(alpha = 0.14f)
+                } else {
+                    MaterialTheme.colorScheme.surfaceContainerHigh
+                },
+                badgeContentColor = if (gSettings.biometricPromptEnabled) {
+                    LedgerTokens.InflowGreen
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                },
+                headerTestTag = "settings_dropdown_biometric_security"
             ) {
-                Text(
-                    text = "Desain tema otomatis dari logo/prompt, mode nyaman mata (lapangan/malam/huruf besar), tata gaya kwitansi, perapi data 1 ketukan, kartu promo WA & panduan pemula.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    FilledTonalButton(
-                        onClick = { onOpenUxStudio(AiUxStudioTab.THEME_COMFORT) },
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.weight(1f).height(46.dp).testTag("settings_open_ai_theme_comfort")
-                    ) {
-                        Text("Tema & Mata", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Kunci Biometrik Sidik Jari", style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            text = BiometricAuthHelper.availabilityLabel(bioStatus),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
-                    OutlinedButton(
-                        onClick = { onOpenUxStudio(AiUxStudioTab.RECEIPT_STYLE) },
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.weight(1f).height(46.dp).testTag("settings_open_ai_receipt_style")
-                    ) {
-                        Text("Gaya Kwitansi", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Switch(
+                        checked = gSettings.biometricPromptEnabled,
+                        enabled = bioStatus == BiometricAvailability.AVAILABLE || gSettings.biometricPromptEnabled,
+                        onCheckedChange = { checked ->
+                            if (checked) {
+                                BiometricAuthHelper.authenticate(
+                                    context = context,
+                                    title = "Aktifkan Kunci Biometrik",
+                                    subtitle = "Verifikasi sidik jari atau wajah untuk mengaktifkan penguncian",
+                                    onSuccess = {
+                                        AppIntelligenceGuardian.updateSettings(context) {
+                                            it.copy(biometricPromptEnabled = true)
+                                        }
+                                        onMessage("Kunci biometrik sidik jari diaktifkan")
+                                    },
+                                    onError = { err -> onMessage(err) }
+                                )
+                            } else {
+                                AppIntelligenceGuardian.updateSettings(context) {
+                                    it.copy(biometricPromptEnabled = false)
+                                }
+                                onMessage("Kunci biometrik sidik jari dimatikan")
+                            }
+                        },
+                        modifier = Modifier.testTag("settings_biometric_switch")
+                    )
                 }
+
+                HorizontalDivider()
+
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    OutlinedButton(
-                        onClick = { onOpenUxStudio(AiUxStudioTab.DATA_CLEANER) },
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.weight(1f).height(46.dp).testTag("settings_open_ai_data_cleaner")
-                    ) {
-                        Text("Perapi Data", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Anti-Screenshot Layar Kredit", style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            text = "Cegah tangkapan layar saat membuka daftar & detail kredit",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
-                    OutlinedButton(
-                        onClick = { onOpenUxStudio(AiUxStudioTab.PROMO_CARD) },
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.weight(1f).height(46.dp).testTag("settings_open_ai_promo_card")
-                    ) {
-                        Text("Promo WA", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Switch(
+                        checked = gSettings.creditScreenAntiScreenshot,
+                        onCheckedChange = { checked ->
+                            AppIntelligenceGuardian.updateSettings(context) {
+                                it.copy(creditScreenAntiScreenshot = checked)
+                            }
+                            onToggleFullScreenAntiScreenshot(checked)
+                            onMessage(if (checked) "Anti-screenshot diaktifkan" else "Anti-screenshot dimatikan")
+                        },
+                        modifier = Modifier.testTag("settings_anti_screenshot_switch")
+                    )
                 }
-                OutlinedButton(
-                    onClick = { onOpenUxStudio(AiUxStudioTab.GUIDE_HELPER) },
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.fillMaxWidth().height(46.dp).testTag("settings_open_ai_guide")
+
+                HorizontalDivider()
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("Panduan Pengguna Baru (AI)", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Sembunyikan Saldo di Beranda", style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            text = "Samarkan nominal uang saat membuka aplikasi di depan pelanggan",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Switch(
+                        checked = appearancePrefs.hideBalancesOnDashboard,
+                        onCheckedChange = { checked ->
+                            onSaveAppearance(appearancePrefs.copy(hideBalancesOnDashboard = checked))
+                            onMessage(if (checked) "Nominal saldo disamarkan" else "Nominal saldo ditampilkan")
+                        },
+                        modifier = Modifier.testTag("settings_hide_balances_switch")
+                    )
                 }
             }
         }
@@ -1118,12 +905,13 @@ fun SettingsScreen(
                 } else {
                     val connState = when {
                         liveManualOffline || !rawSyncInfo.isNetworkOnline -> SyncConnectionState.OFFLINE_LOCAL
-                        rawSyncInfo.pendingWritesCount > 0 -> SyncConnectionState.SYNCING
+                        rawSyncInfo.isSyncing || rawSyncInfo.pendingWritesCount > 0 -> SyncConnectionState.SYNCING
                         else -> SyncConnectionState.ONLINE_SYNCED
                     }
                     rawSyncInfo.copy(
                         connectionState = connState,
-                        isManualOfflineMode = liveManualOffline
+                        isManualOfflineMode = liveManualOffline,
+                        isSyncing = if (liveManualOffline) false else rawSyncInfo.isSyncing
                     )
                 }
             }
@@ -1136,13 +924,28 @@ fun SettingsScreen(
                 SyncConnectionState.SYNCING -> Triple(
                     Icons.Rounded.Sync,
                     LedgerTokens.DueSoonAmber,
-                    "Menyinkronkan ${syncInfo.pendingWritesCount} Data..."
+                    if (syncInfo.pendingWritesCount > 0) {
+                        "Menyinkronkan ${syncInfo.pendingWritesCount} Data..."
+                    } else {
+                        "Memeriksa Sinkronisasi Cloud..."
+                    }
                 )
                 SyncConnectionState.OFFLINE_LOCAL -> Triple(
                     Icons.Rounded.CloudOff,
                     LedgerTokens.OutflowRed,
-                    if (syncInfo.isManualOfflineMode) "Mode Offline Manual Aktif" else "Offline • Tersimpan di Memori HP"
+                    if (syncInfo.isManualOfflineMode) {
+                        "Mode Offline Manual Aktif"
+                    } else {
+                        "Tanpa Internet • Simpan Lokal di HP"
+                    }
                 )
+            }
+            val syncBadgeText = when {
+                syncInfo.isSyncing -> "Sinkron..."
+                syncInfo.pendingWritesCount > 0 -> "${syncInfo.pendingWritesCount} tunda"
+                syncInfo.isManualOfflineMode -> "Offline"
+                !syncInfo.isNetworkOnline -> "No Net"
+                else -> "Online"
             }
             CollapsibleSettingsDropdownCard(
                 title = "Mode Offline & Sinkron Otomatis",
@@ -1150,16 +953,25 @@ fun SettingsScreen(
                 icon = sIcon,
                 iconTint = sColor,
                 subtitleColor = sColor,
-                badgeText = if (syncInfo.pendingWritesCount > 0) "${syncInfo.pendingWritesCount} tunda" else if (syncInfo.isManualOfflineMode) "Offline" else "Auto",
+                badgeText = syncBadgeText,
                 badgeContainerColor = sColor.copy(alpha = 0.14f),
                 badgeContentColor = sColor,
                 headerTestTag = "settings_dropdown_offline_sync"
             ) {
                     Text(
-                        text = if (syncInfo.pendingWritesCount > 0) {
-                            "Menunggu sinkronisasi: ${syncInfo.pendingWritesCount} data (${syncInfo.pendingSummary}). Data aman tersimpan di cache lokal 100 MB dan otomatis diunggah saat online."
-                        } else {
-                            "Cache lokal persisten aktif (100 MB). Anda tetap bisa mencatat pelanggan, kredit, cicilan, dan kas saat tanpa sinyal — otomatis tersinkron ke cloud begitu online."
+                        text = when {
+                            syncInfo.isSyncing && syncInfo.pendingWritesCount > 0 ->
+                                "Sedang mengunggah ${syncInfo.pendingWritesCount} data (${syncInfo.pendingSummary}) ke cloud..."
+                            syncInfo.isSyncing ->
+                                "Memverifikasi koneksi dan memastikan seluruh data lokal sudah sinkron dengan cloud..."
+                            syncInfo.pendingWritesCount > 0 ->
+                                "Menunggu sinkronisasi: ${syncInfo.pendingWritesCount} data (${syncInfo.pendingSummary}). Data aman tersimpan di cache lokal dan otomatis diunggah saat online."
+                            syncInfo.isManualOfflineMode ->
+                                "Mode Offline Manual aktif. Seluruh transaksi disimpan di cache lokal HP dan akan langsung disinkronkan saat Anda kembali Online."
+                            !syncInfo.isNetworkOnline ->
+                                "Perangkat sedang tidak terhubung ke internet. Anda tetap bisa bertransaksi seperti biasa — data akan otomatis tersinkron begitu internet kembali aktif."
+                            else ->
+                                "Terhubung online & cache lokal persisten aktif. Semua transaksi otomatis tersinkron real-time ke cloud dan tetap bisa berjalan saat tanpa sinyal."
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -1191,19 +1003,6 @@ fun SettingsScreen(
                         ),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .pointerInput(Unit) {
-                                // Shield horizontal thumb drags on Switch/Row from SwipeNavigationEngine
-                                awaitPointerEventScope {
-                                    while (true) {
-                                        val event = awaitPointerEvent(PointerEventPass.Main)
-                                        event.changes.forEach { change ->
-                                            if (change.positionChanged()) {
-                                                change.consume()
-                                            }
-                                        }
-                                    }
-                                }
-                            }
                             .testTag("toggle_manual_offline_row")
                     ) {
                         Row(
@@ -1229,7 +1028,7 @@ fun SettingsScreen(
                                     }
                                 )
                                 Text(
-                                    text = "Ketuk di mana saja pada baris ini untuk mengaktifkan/mematikan secara instan",
+                                    text = "Ketuk baris ini atau sakelar untuk beralih Online / Offline secara instan",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -1282,19 +1081,26 @@ fun SettingsScreen(
 
                         OutlinedButton(
                             onClick = onSyncNow,
-                            enabled = !syncInfo.isManualOfflineMode,
+                            enabled = !syncInfo.isManualOfflineMode && syncInfo.isNetworkOnline && !syncInfo.isSyncing,
                             modifier = Modifier
                                 .weight(1f)
                                 .height(48.dp)
                                 .testTag("settings_sync_now_button")
                         ) {
-                            Icon(Icons.Rounded.Sync, contentDescription = null, modifier = Modifier.size(18.dp))
+                            if (syncInfo.isSyncing) {
+                                androidx.compose.material3.CircularProgressIndicator(
+                                    strokeWidth = 2.dp,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            } else {
+                                Icon(Icons.Rounded.Sync, contentDescription = null, modifier = Modifier.size(18.dp))
+                            }
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
-                                text = if (syncInfo.pendingWritesCount > 0) {
-                                    "Sinkron (${syncInfo.pendingWritesCount})"
-                                } else {
-                                    "Sinkronkan"
+                                text = when {
+                                    syncInfo.isSyncing -> "Sinkronisasi..."
+                                    syncInfo.pendingWritesCount > 0 -> "Sinkron (${syncInfo.pendingWritesCount})"
+                                    else -> "Sinkronkan"
                                 },
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
@@ -1307,38 +1113,99 @@ fun SettingsScreen(
         // Device Permissions & Stability Card (All Roles)
         DevicePermissionsSettingsCard(onMessage = onMessage)
 
-        // Paket Tema (1-klik pasang/copot/ekspor/impor seluruh tampilan & suara + Tema AI + Prompt AI)
-        val isGesturAiActive = gestureScrollLibrary.activePresetId ==
-            com.bukukredit.bukukredit.data.preferences.GestureScrollPresetManager.ID_GESTUR_AI
-        val isTemaAiActive = themePackageLibrary.activePackageId ==
-            com.bukukredit.bukukredit.data.preferences.ThemePackageManager.ID_TEMA_AI
-
-        ThemePackageSettingsSection(
-            libraryState = themePackageLibrary,
-            currentAppearance = appearancePrefs,
-            currentSound = soundPrefs,
-            isGestureAiActive = isGesturAiActive,
-            onInstallPackage = onInstallThemePackage,
-            onUninstallPackage = onUninstallThemePackage,
-            onDeleteAllNonBuiltInPackages = onDeleteAllNonBuiltInThemePackages,
-            onImportAndInstallPackage = onImportAndInstallThemePackage,
-            onRestoreBuiltInPackages = onRestoreBuiltInThemePackages,
-            onMessage = onMessage
-        )
-
-        // Pengaturan Khusus Gestur, Scroll, Refresh Layar, Konflik Scroll-Gestur & Navigasi Ketuk/Geser Bawah (50 Preset Unik + Gestur AI Default)
-        GestureScrollSettingsSection(
-            libraryState = gestureScrollLibrary,
-            isTemaAiActive = isTemaAiActive,
-            onApplyPreset = onApplyGesturePreset,
-            onUpdateLiveConfig = onUpdateGestureConfig,
-            onSaveNamedPreset = onSaveNamedGesturePreset,
-            onImportAndApplyPreset = onImportAndApplyGesturePreset,
-            onDeletePreset = onDeleteGesturePreset,
-            onDeleteAllNonBuiltInPresets = onDeleteAllNonBuiltInGesturePresets,
-            onRestoreCuratedPresets = onRestoreCuratedGesturePresets,
-            onMessage = onMessage
-        )
+        // Tampilan Ringan (Terang / Gelap / Sistem) & Kalibrasi Hardware / Baterai / Kesehatan
+        run {
+            val perfState by AdaptivePerformanceAiEngine.snapshot.collectAsStateWithLifecycle()
+            val lowRamActive = AdaptivePerformanceAiEngine.isLowRamModeActive
+            val statusBadge = when {
+                lowRamActive -> "Hemat RAM"
+                perfState.powerSaveModeActive -> "Hemat Daya"
+                perfState.thermalThrottleActive -> "Pelindung Suhu"
+                else -> "${perfState.displayRefreshRateHz}Hz"
+            }
+            CollapsibleSettingsDropdownCard(
+                title = "Tampilan & Kalibrasi Hardware",
+                subtitle = if (lowRamActive) {
+                    "Mode Hemat RAM (${perfState.totalRamMb} MB) • ${perfState.displayRefreshRateHz}Hz • Baterai ${perfState.batteryLevelPercent}%"
+                } else {
+                    "${perfState.cpuCores}-Core • ${perfState.totalRamMb} MB RAM • ${perfState.displayRefreshRateHz}/${perfState.maxSupportedRefreshHz}Hz • ${String.format(java.util.Locale.US, "%.1f°C", perfState.batteryTempCelsius)}"
+                },
+                icon = Icons.Rounded.Palette,
+                badgeText = statusBadge,
+                badgeContainerColor = if (lowRamActive || perfState.thermalThrottleActive) {
+                    LedgerTokens.DueSoonAmber.copy(alpha = 0.14f)
+                } else {
+                    LedgerTokens.InflowGreen.copy(alpha = 0.14f)
+                },
+                badgeContentColor = if (lowRamActive || perfState.thermalThrottleActive) {
+                    LedgerTokens.DueSoonAmber
+                } else {
+                    LedgerTokens.InflowGreen
+                },
+                headerTestTag = "settings_dropdown_lightweight_theme"
+            ) {
+                Text("Mode Tema", style = MaterialTheme.typography.labelMedium)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    listOf(
+                        AppThemeMode.SYSTEM to "Sistem",
+                        AppThemeMode.LIGHT to "Terang",
+                        AppThemeMode.DARK to "Gelap"
+                    ).forEach { (mode, label) ->
+                        FilterChip(
+                            selected = appearancePrefs.themeMode == mode,
+                            onClick = {
+                                onSaveAppearance(appearancePrefs.copy(themeMode = mode))
+                                onMessage("Tema diubah ke $label")
+                            },
+                            label = { Text(label) },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("settings_theme_mode_${mode.name.lowercase()}")
+                        )
+                    }
+                }
+                Text(
+                    text = buildString {
+                        append("Skor Kesehatan: ${perfState.healthScore}/100 • Hardware: ${perfState.cpuCores}-Core CPU • RAM Tersedia ${perfState.availableRamMb}/${perfState.totalRamMb} MB • Layar ${perfState.displayRefreshRateHz}Hz (Maks ${perfState.maxSupportedRefreshHz}Hz). ")
+                        append("Baterai: ${perfState.batteryLevelPercent}% (${perfState.batteryHealthLabel}) • Suhu ${String.format(java.util.Locale.US, "%.1f°C", perfState.batteryTempCelsius)}. ")
+                        when {
+                            lowRamActive -> append("Mode Hemat RAM aktif (foto RGB_565, cache terukur, scroll stabil).")
+                            perfState.thermalThrottleActive -> append("Pelindung suhu/baterai aktif (60Hz stabil) untuk menjaga perangkat tetap sejuk & hemat daya.")
+                            else -> append("Keamanan, baterai, memori & stabilitas aplikasi dalam kondisi optimal.")
+                        }
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                OutlinedButton(
+                    onClick = {
+                        val calibrated = AdaptivePerformanceAiEngine.forceRecalibrateHardware(context)
+                        runCatching {
+                            com.bukukredit.bukukredit.util.CustomerMediaUtils.trimRamImageCache(
+                                android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW
+                            )
+                        }
+                        val swept = runCatching {
+                            com.bukukredit.bukukredit.service.GlobalCrashRecoveryManager.autoSweepStaleCaches(context, maxAgeHours = 6)
+                        }.getOrDefault(0)
+                        onMessage(
+                            "Sehat ${calibrated.healthScore}/100 • RAM ${calibrated.availableRamMb}/${calibrated.totalRamMb} MB • Baterai ${calibrated.batteryLevelPercent}% (${calibrated.batteryHealthLabel}, ${String.format(java.util.Locale.US, "%.1f°C", calibrated.batteryTempCelsius)})${if (swept > 0) " • $swept cache dibersihkan" else ""}"
+                        )
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("settings_recalibrate_hardware_button")
+                ) {
+                    Icon(Icons.Rounded.Tune, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Kalibrasi Keamanan, Baterai & Kesehatan", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+        }
 
         // Pengaturan Bunga Kalkulator Harian, Mingguan & Bulanan (Khusus Super User • Proteksi Transaksi Sensitif PIN AI)
         if (data.currentRole == WorkspaceRole.SUPER_USER) {
@@ -1613,38 +1480,8 @@ fun SettingsScreen(
                         ) {
                             Text("Simpan Identitas, Logo, Saksi & Footer")
                         }
-
-                        OutlinedButton(
-                            onClick = { showEditTemplateDialog = true },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(48.dp)
-                                .testTag("edit_default_agreement_template_button")
-                        ) {
-                            Icon(Icons.Rounded.Description, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text("Template Perjanjian Kredit Hukum Indonesia")
-                        }
             }
-
-            // SD Card / External Storage Backup (Folder: Buku Kredit + Foto Buku Kredit terpisah)
-            SdCardBackupCard(
-                sdCardManager = sdCardManager,
-                onBuildBackupBundle = onBuildBackupBundle,
-                onRestoreJson = onRestoreJson,
-                onMessage = onMessage,
-                canRestore = true
-            )
         } else {
-            if (data.permissions.canExportBackup) {
-                SdCardBackupCard(
-                    sdCardManager = sdCardManager,
-                    onBuildBackupBundle = onBuildBackupBundle,
-                    onRestoreJson = onRestoreJson,
-                    onMessage = onMessage,
-                    canRestore = false
-                )
-            }
             Card(
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
                 shape = MaterialTheme.shapes.large,
@@ -1657,32 +1494,15 @@ fun SettingsScreen(
                     Icon(Icons.Rounded.Lock, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
                     Spacer(modifier = Modifier.width(12.dp))
                     Column(modifier = Modifier.weight(1f)) {
-                        Text("Identitas Usaha & Pemulihan Terkunci", style = MaterialTheme.typography.titleSmall)
+                        Text("Identitas Usaha Terkunci", style = MaterialTheme.typography.titleSmall)
                         Text(
-                            text = "Anda login sebagai ${data.currentRole.labelId}. Hanya Super User yang dapat mengubah identitas toko atau memulihkan cadangan data.",
+                            text = "Anda login sebagai ${data.currentRole.labelId}. Hanya Super User yang dapat mengubah identitas toko.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                 }
             }
-        }
-
-        // Additional Feature: 7-Layer Database & Expanded Turbo Cache — visible for ALL Super Users
-        if (data.currentRole == WorkspaceRole.SUPER_USER) {
-            InternalMemoryCacheCard(
-                data = data,
-                appearancePrefs = appearancePrefs,
-                soundPrefs = soundPrefs,
-                receiptPrefs = receiptPrefs,
-                calculatorRates = calculatorRates,
-                onBuildBackupBundle = onBuildBackupBundle,
-                onApplyRestoredUi = { restoredAppearance, restoredSound ->
-                    onSaveAppearance(restoredAppearance)
-                    onSaveSoundPrefs(restoredSound)
-                },
-                onMessage = onMessage
-            )
         }
 
         // Notification Settings (Due Date + Always-On Super User Background Alerts)
@@ -1825,11 +1645,6 @@ fun SettingsScreen(
                     ) {
                         Text("Cek & Kirim Pengingat Sekarang")
                     }
-                    HorizontalDivider()
-                    FirebaseTokenInfoCard(
-                        onMessage = onMessage,
-                        embedded = true
-                    )
             }
         }
 
@@ -2232,7 +2047,7 @@ fun SettingsScreen(
                             val liveAccountManualOffline by com.bukukredit.bukukredit.service.OfflineAiConnectivity.manualOfflineFlow.collectAsStateWithLifecycle()
                             val effectiveSyncState = when {
                                 liveAccountManualOffline || !data.syncStatus.isNetworkOnline -> SyncConnectionState.OFFLINE_LOCAL
-                                data.syncStatus.pendingWritesCount > 0 -> SyncConnectionState.SYNCING
+                                data.syncStatus.isSyncing || data.syncStatus.pendingWritesCount > 0 -> SyncConnectionState.SYNCING
                                 else -> SyncConnectionState.ONLINE_SYNCED
                             }
                             val (syncIcon, syncColor) = when (effectiveSyncState) {
@@ -2240,12 +2055,29 @@ fun SettingsScreen(
                                 SyncConnectionState.SYNCING -> Icons.Rounded.Sync to LedgerTokens.DueSoonAmber
                                 SyncConnectionState.OFFLINE_LOCAL -> Icons.Rounded.CloudOff to LedgerTokens.OutflowRed
                             }
+                            val pillLabel = when {
+                                liveAccountManualOffline -> "Offline Manual • Ketuk Online"
+                                !data.syncStatus.isNetworkOnline -> "Tanpa Internet • Simpan Lokal"
+                                data.syncStatus.isSyncing && data.syncStatus.pendingWritesCount > 0 ->
+                                    "Menyinkronkan (${data.syncStatus.pendingWritesCount})..."
+                                data.syncStatus.isSyncing -> "Menyinkronkan..."
+                                data.syncStatus.pendingWritesCount > 0 ->
+                                    "Sinkronkan ${data.syncStatus.pendingWritesCount} Data"
+                                else -> "Online • Tersinkron"
+                            }
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 Surface(
-                                    onClick = { onToggleManualOfflineMode(!liveAccountManualOffline) },
+                                    onClick = {
+                                        when {
+                                            liveAccountManualOffline -> onToggleManualOfflineMode(false)
+                                            !data.syncStatus.isNetworkOnline -> onSyncNow()
+                                            effectiveSyncState == SyncConnectionState.SYNCING -> onSyncNow()
+                                            else -> onToggleManualOfflineMode(true)
+                                        }
+                                    },
                                     shape = RoundedCornerShape(999.dp),
                                     color = syncColor.copy(alpha = 0.14f),
                                     border = BorderStroke(1.dp, syncColor.copy(alpha = 0.35f)),
@@ -2255,14 +2087,18 @@ fun SettingsScreen(
                                         verticalAlignment = Alignment.CenterVertically,
                                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                                     ) {
-                                        Icon(syncIcon, contentDescription = null, tint = syncColor, modifier = Modifier.size(13.dp))
+                                        if (data.syncStatus.isSyncing && !liveAccountManualOffline && data.syncStatus.isNetworkOnline) {
+                                            androidx.compose.material3.CircularProgressIndicator(
+                                                strokeWidth = 1.6.dp,
+                                                color = syncColor,
+                                                modifier = Modifier.size(12.dp)
+                                            )
+                                        } else {
+                                            Icon(syncIcon, contentDescription = null, tint = syncColor, modifier = Modifier.size(13.dp))
+                                        }
                                         Spacer(modifier = Modifier.width(4.dp))
                                         Text(
-                                            text = if (liveAccountManualOffline) {
-                                                "Mode Offline Aktif (Ketuk -> Online)"
-                                            } else {
-                                                "${effectiveSyncState.labelId} (Ketuk -> Offline)"
-                                            },
+                                            text = pillLabel,
                                             style = MaterialTheme.typography.labelSmall,
                                             fontWeight = FontWeight.SemiBold,
                                             color = syncColor,
@@ -2407,25 +2243,6 @@ fun SettingsScreen(
         )
     }
 
-    if (showEditTemplateDialog) {
-        val currentTemplate = data.profile?.agreementTemplate?.takeIf { it.isNotBlank() }
-            ?: CreditAgreementHelper.DEFAULT_TEMPLATE
-        EditAgreementTextDialog(
-            title = "Template Perjanjian Kredit Default",
-            initialText = currentTemplate,
-            showTemplatePlaceholderHelpers = true,
-            canSaveAsDefaultTemplate = false,
-            onDismiss = { showEditTemplateDialog = false },
-            onSave = { updated ->
-                showEditTemplateDialog = false
-                onUpdateAgreementTemplate(updated)
-            },
-            onResetDefault = {
-                showEditTemplateDialog = false
-                onUpdateAgreementTemplate(CreditAgreementHelper.DEFAULT_TEMPLATE)
-            }
-        )
-    }
 }
 
 private enum class AccountSignatureTarget(val title: String) {

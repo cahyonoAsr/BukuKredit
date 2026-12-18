@@ -12,4 +12,7 @@
     <string name="super_admin_monitor_channel_id">super_admin_realtime_monitor</string>
     <string name="super_admin_monitor_channel_name">Pemantau Real-Time Super User Utama</string>
     <string name="super_admin_monitor_channel_desc">Menjaga koneksi notifikasi langsung tetap aktif di latar belakang untuk Super User Utama</string>
+    <string name="midtrans_payment_channel_id">midtrans_payment_alerts_v1</string>
+    <string name="midtrans_payment_channel_name">Notifikasi Pembayaran Midtrans</string>
+    <string name="midtrans_payment_channel_desc">Notifikasi langsung status pembayaran Midtrans berhasil, menunggu, atau gagal</string>
 </resources>

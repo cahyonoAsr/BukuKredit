@@ -16,7 +16,8 @@ import com.bukukredit.bukukredit.data.model.DailyRemittance
 import com.bukukredit.bukukredit.data.model.EntryType
 import com.bukukredit.bukukredit.data.model.FormatUtils
 import com.bukukredit.bukukredit.data.model.InstallmentFrequency
-import com.bukukredit.bukukredit.data.model.OnlineStoreDirectoryEntry
+import com.bukukredit.bukukredit.data.model.MidtransTransaction
+import com.bukukredit.bukukredit.data.model.MidtransTransactionStatus
 import com.bukukredit.bukukredit.data.model.PaymentMethod
 import com.bukukredit.bukukredit.data.model.ProductItem
 import com.bukukredit.bukukredit.data.model.RegionCatalog
@@ -29,6 +30,7 @@ import com.bukukredit.bukukredit.data.model.UserProfile
 import com.bukukredit.bukukredit.data.model.WorkspaceRole
 import com.bukukredit.bukukredit.data.model.computeDefaultFinalDueDateMillis
 import com.bukukredit.bukukredit.data.model.computeNextDueDateMillis
+import com.bukukredit.bukukredit.util.CustomerPaymentCodeUtils
 import com.google.android.gms.tasks.Task
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
@@ -43,12 +45,17 @@ import com.google.firebase.firestore.Query
 import com.google.firebase.firestore.Source
 import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
@@ -69,13 +76,16 @@ class BukuKreditRepository(
     private val auth: FirebaseAuth = Firebase.auth,
     private val isOnlineProvider: () -> Boolean = { true }
 ) {
-    @Volatile
-    private var manualOfflineEnabled: Boolean =
-        com.bukukredit.bukukredit.service.OfflineAiConnectivity.isManualOffline()
+    private val networkStateMutex = Mutex()
+
+    private fun isOfflineFlagActive(): Boolean =
+        com.bukukredit.bukukredit.service.OfflineAiConnectivity.isManualOfflineOrQuota()
 
     init {
-        if (manualOfflineEnabled) {
+        if (isOfflineFlagActive()) {
             runCatching { db.disableNetwork() }
+        } else {
+            runCatching { db.enableNetwork() }
         }
     }
 
@@ -84,10 +94,7 @@ class BukuKreditRepository(
     )
 
     private fun isEffectivelyOnline(): Boolean =
-        !manualOfflineEnabled &&
-            !com.bukukredit.bukukredit.service.OfflineAiConnectivity.isManualOffline() &&
-            !com.bukukredit.bukukredit.service.OfflineAiConnectivity.isQuotaExhausted() &&
-            isOnlineProvider()
+        !isOfflineFlagActive() && isOnlineProvider()
 
     private suspend fun <T> Task<T>.awaitOfflineSafe(): T? {
         // Local-First Optimistic Write: Firestore SDK enqueues writes synchronously in local LevelDB
@@ -101,56 +108,141 @@ class BukuKreditRepository(
         return withTimeoutOrNull(220L) { this@awaitOfflineSafe.await() }
     }
 
-    suspend fun setManualOfflineMode(offline: Boolean): Result<Unit> {
-        manualOfflineEnabled = offline
-        return try {
-            // Firestore SDK queues disableNetwork()/enableNetwork() synchronously in <1ms on its
-            // internal AsyncQueue. Do NOT block unconditionally on .await() because active gRPC
-            // streams on slow/offline networks can stall socket teardown for 10-30+ seconds.
-            val task = if (offline) {
+    suspend fun setManualOfflineMode(offline: Boolean): Result<Unit> = networkStateMutex.withLock {
+        return@withLock try {
+            // Always apply the latest authoritative state from OfflineAiConnectivity so rapid toggles never invert network state.
+            val applyOffline = isOfflineFlagActive()
+            val task = if (applyOffline) {
                 db.disableNetwork()
             } else {
                 db.enableNetwork()
             }
+            // Wait long enough for AsyncQueue state transition without ever blocking indefinitely on slow sockets.
             runCatching {
-                withTimeoutOrNull(90L) { task.await() }
+                withTimeoutOrNull(if (applyOffline) 600L else 2000L) { task.await() }
             }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
-            // Even if underlying socket state throws while tearing down, keep manualOfflineEnabled applied
             Result.success(Unit)
         }
     }
 
-    suspend fun syncPendingWritesNow(): Result<Unit> {
-        return try {
-            if (manualOfflineEnabled || com.bukukredit.bukukredit.service.OfflineAiConnectivity.isManualOffline()) {
-                return Result.failure(IllegalStateException("Matikan Mode Offline Manual terlebih dahulu untuk menyinkronkan."))
+    /**
+     * Reads strictly from local persistent LevelDB cache (`Source.CACHE`, 0 cloud read units)
+     * to compute exact `hasPendingWrites()` counts across all workspace collections and atomically
+     * update `LocalFirstDeltaSyncEngine`. Eliminates stuck "1 tunda" badges after server ACK.
+     */
+    suspend fun reconcilePendingWritesFromCache(workspaceId: String?): Int {
+        val wsId = workspaceId?.trim().orEmpty()
+        if (wsId.isBlank() || auth.currentUser == null) return 0
+        val counts = LinkedHashMap<String, Int>()
+        val wsRef = db.collection("users").document(wsId)
+
+        runCatching {
+            val profileSnap = withTimeoutOrNull(800L) { wsRef.get(Source.CACHE).await() }
+            if (profileSnap != null && profileSnap.metadata.hasPendingWrites()) {
+                counts[LocalFirstDeltaSyncEngine.COLLECTION_PROFILE] = 1
             }
-            if (!isOnlineProvider()) {
-                return Result.failure(IllegalStateException("Perangkat sedang offline. Data akan otomatis tersinkron saat internet tersambung."))
-            }
+        }
+
+        val collections = listOf(
+            LocalFirstDeltaSyncEngine.COLLECTION_CUSTOMERS to "customers",
+            LocalFirstDeltaSyncEngine.COLLECTION_PRODUCTS to "products",
+            LocalFirstDeltaSyncEngine.COLLECTION_CREDITS to "credits",
+            LocalFirstDeltaSyncEngine.COLLECTION_PAYMENTS to "payments",
+            LocalFirstDeltaSyncEngine.COLLECTION_STAFF to "staffAccounts",
+            LocalFirstDeltaSyncEngine.COLLECTION_REMITTANCES to "dailyRemittances",
+            LocalFirstDeltaSyncEngine.COLLECTION_REGIONS to "regions",
+            LocalFirstDeltaSyncEngine.COLLECTION_MIDTRANS to "midtransTransactions"
+        )
+        for ((key, colPath) in collections) {
             runCatching {
-                withTimeoutOrNull(1200L) { db.enableNetwork().await() }
+                val snap = withTimeoutOrNull(1000L) { wsRef.collection(colPath).get(Source.CACHE).await() }
+                if (snap != null && snap.metadata.hasPendingWrites()) {
+                    val count = snap.documents.count { it.metadata.hasPendingWrites() }
+                    if (count > 0) {
+                        counts[key] = count
+                    }
+                }
             }
-            val completed = withTimeoutOrNull(8000L) {
+        }
+        LocalFirstDeltaSyncEngine.replaceAllPendingCounts(wsId, counts)
+        return counts.values.sum()
+    }
+
+    suspend fun syncPendingWritesNow(workspaceId: String? = null): Result<Unit> = networkStateMutex.withLock {
+        return@withLock try {
+            if (isOfflineFlagActive()) {
+                return@withLock Result.failure(
+                    IllegalStateException("Matikan Mode Offline Manual terlebih dahulu untuk menyinkronkan.")
+                )
+            }
+            if (!isOnlineProvider() || !com.bukukredit.bukukredit.service.OfflineAiConnectivity.isNetworkAvailable()) {
+                return@withLock Result.failure(
+                    IllegalStateException("Perangkat sedang tanpa internet. Data akan otomatis tersinkron saat internet tersambung.")
+                )
+            }
+
+            // Step 1: Ensure Firestore network transport is fully active before awaiting pending writes.
+            runCatching {
+                withTimeoutOrNull(4000L) { db.enableNetwork().await() }
+            }
+
+            // Re-check in case user switched back to offline while enabling network.
+            if (isOfflineFlagActive()) {
+                return@withLock Result.failure(
+                    IllegalStateException("Mode Offline Manual diaktifkan — sinkronisasi dijeda.")
+                )
+            }
+
+            // Step 2: Wait for Firestore WriteStream to flush and receive server ACK for all queued mutations.
+            val completed = withTimeoutOrNull(15000L) {
                 db.waitForPendingWrites().await()
                 true
             } ?: false
-            if (completed) {
-                Result.success(Unit)
-            } else {
-                Result.failure(IllegalStateException("Sinkronisasi berjalan di latar belakang, mohon tunggu koneksi stabil."))
+
+            if (isOfflineFlagActive()) {
+                return@withLock Result.failure(
+                    IllegalStateException("Mode Offline Manual diaktifkan — sinkronisasi dijeda.")
+                )
+            }
+
+            // Step 3: Reconcile actual local LevelDB pending write metadata (0 cloud reads) so
+            // UI badges ("1 tunda") immediately reflect reality instead of waiting on WatchStream lag.
+            var remainingPending = reconcilePendingWritesFromCache(workspaceId)
+            if (completed && remainingPending > 0) {
+                delay(350L)
+                if (!isOfflineFlagActive()) {
+                    remainingPending = reconcilePendingWritesFromCache(workspaceId)
+                }
+            }
+
+            when {
+                completed && remainingPending == 0 -> {
+                    if (!workspaceId.isNullOrBlank()) {
+                        LocalFirstDeltaSyncEngine.markWorkspaceSyncedLocally(workspaceId)
+                    }
+                    Result.success(Unit)
+                }
+                remainingPending > 0 -> {
+                    Result.failure(
+                        IllegalStateException("Masih ada $remainingPending data menunggu koneksi stabil ke server. Akan otomatis dilanjutkan.")
+                    )
+                }
+                else -> {
+                    Result.failure(
+                        IllegalStateException("Sinkronisasi berjalan di latar belakang, mohon tunggu koneksi stabil.")
+                    )
+                }
             }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             if (com.bukukredit.bukukredit.service.OfflineAiConnectivity.isQuotaExhaustedError(e)) {
-                manualOfflineEnabled = true
                 com.bukukredit.bukukredit.service.OfflineAiConnectivity.onFirestoreQuotaExhausted(db)
-                return Result.failure(
+                return@withLock Result.failure(
                     IllegalStateException(
                         com.bukukredit.bukukredit.service.OfflineAiConnectivity.formatFriendlyErrorMessage(e.message)
                     )
@@ -220,11 +312,15 @@ class BukuKreditRepository(
         putMirror: (String, List<T>) -> Unit,
         trackPending: Boolean = true,
         comparator: Comparator<T>
-    ): Flow<List<T>> = flow {
+    ): Flow<List<T>> = channelFlow {
         val startElapsed = SystemClock.elapsedRealtime()
         var lastEmitted: List<T>? = null
 
-        // Phase 1: Instant Local-First Hydration (RAM mirror -> persistent LevelDB Source.CACHE)
+        // Phase 1: Instant 0ms RAM hydration if mirror is already warm.
+        // On cold app boot (warmRam == null), go straight to `snapshots(MetadataChanges.INCLUDE)`
+        // instead of running a separate `get(Source.CACHE)` with a short timeout — Firestore's
+        // snapshot listener already emits the persistent LevelDB disk cache FIRST on a single
+        // serial AsyncQueue read, avoiding double disk I/O and eliminating false empty-list flashes.
         val warmRam = getMirror(workspaceId)
         if (warmRam != null) {
             lastEmitted = warmRam
@@ -232,116 +328,139 @@ class BukuKreditRepository(
                 workspaceId = workspaceId,
                 elapsedMs = SystemClock.elapsedRealtime() - startElapsed
             )
-            emit(warmRam)
-        } else {
-            val cacheSnap = withTimeoutOrNull(220L) {
-                runCatching { query.get(Source.CACHE).await() }.getOrNull()
-            }
-            val cachedList = cacheSnap?.documents
-                ?.mapNotNull { it.toObject(modelClass, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
-                ?.sortedWith(comparator)
-                .orEmpty()
-            putMirror(workspaceId, cachedList)
-            lastEmitted = cachedList
-            LocalFirstDeltaSyncEngine.recordLocalFirstHydration(
-                workspaceId = workspaceId,
-                elapsedMs = SystemClock.elapsedRealtime() - startElapsed
-            )
-            emit(cachedList)
+            send(warmRam)
         }
 
         // Phase 2: Real-Time Incremental Delta Patching via DocumentChange
         val docMap = LinkedHashMap<String, T>()
         var initialized = false
+        var unseededFallbackJob: kotlinx.coroutines.Job? = null
 
-        query.snapshots(MetadataChanges.INCLUDE)
-            .catch { error ->
-                val firestoreError = generateSequence(error) { it.cause }
-                    .filterIsInstance<FirebaseFirestoreException>()
-                    .firstOrNull()
-                if (firestoreError == null && error is CancellationException) throw error
-                if (com.bukukredit.bukukredit.service.OfflineAiConnectivity.isQuotaExhaustedError(error)) {
-                    manualOfflineEnabled = true
-                    com.bukukredit.bukukredit.service.OfflineAiConnectivity.onFirestoreQuotaExhausted(db)
-                }
-                val exceptionToLog = firestoreError ?: (error as? Exception)
-                if (exceptionToLog != null && auth.currentUser?.uid == actorUid) {
-                    handleFirestoreError(exceptionToLog, OperationType.LIST, path)
-                }
-                // Keep local cached mirror active instead of crashing workspaceState into UiState.Error
-                if (lastEmitted == null) {
-                    val fallback = getMirror(workspaceId).orEmpty()
-                    lastEmitted = fallback
-                    emit(fallback)
-                }
-            }
-            .collect { snapshot ->
-                if (trackPending) {
-                    val pendingCount = if (!snapshot.metadata.hasPendingWrites()) {
-                        0
-                    } else {
-                        snapshot.documents.count { it.metadata.hasPendingWrites() }
+        try {
+            query.snapshots(MetadataChanges.INCLUDE)
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    if (com.bukukredit.bukukredit.service.OfflineAiConnectivity.isQuotaExhaustedError(error)) {
+                        com.bukukredit.bukukredit.service.OfflineAiConnectivity.onFirestoreQuotaExhausted(db)
                     }
-                    LocalFirstDeltaSyncEngine.updatePendingCount(workspaceId, collectionName, pendingCount)
+                    val exceptionToLog = firestoreError ?: (error as? Exception)
+                    if (exceptionToLog != null && auth.currentUser?.uid == actorUid) {
+                        handleFirestoreError(exceptionToLog, OperationType.LIST, path)
+                    }
+                    // Keep local cached mirror active instead of crashing workspaceState into UiState.Error
+                    if (lastEmitted == null) {
+                        val fallback = getMirror(workspaceId).orEmpty()
+                        lastEmitted = fallback
+                        send(fallback)
+                    }
                 }
-
-                if (!initialized) {
-                    docMap.clear()
-                    for (doc in snapshot.documents) {
-                        val parsed = doc.toObject(modelClass, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                        if (parsed != null) {
-                            docMap[doc.id] = parsed
+                .collect { snapshot ->
+                    if (trackPending) {
+                        val pendingCount = if (!snapshot.metadata.hasPendingWrites()) {
+                            0
+                        } else {
+                            snapshot.documents.count { it.metadata.hasPendingWrites() }
                         }
+                        LocalFirstDeltaSyncEngine.updatePendingCount(workspaceId, collectionName, pendingCount)
                     }
-                    initialized = true
-                    val sorted = docMap.values.sortedWith(comparator)
-                    putMirror(workspaceId, sorted)
-                    LocalFirstDeltaSyncEngine.recordDeltaPatch(
-                        workspaceId = workspaceId,
-                        changedDocs = docMap.size,
-                        totalDocsInCollection = docMap.size
-                    )
-                    if (lastEmitted == null || lastEmitted != sorted) {
-                        lastEmitted = sorted
-                        emit(sorted)
-                    } else {
-                        LocalFirstDeltaSyncEngine.recordSkippedRedundantSnapshot(docMap.size)
-                    }
-                } else {
-                    val changes = snapshot.documentChanges
-                    if (changes.isEmpty()) {
-                        // Metadata-only event (e.g., server ACK confirming local write): zero re-parse!
-                        LocalFirstDeltaSyncEngine.recordSkippedRedundantSnapshot(docMap.size)
-                        return@collect
-                    }
-                    for (change in changes) {
-                        val doc = change.document
-                        when (change.type) {
-                            DocumentChange.Type.ADDED,
-                            DocumentChange.Type.MODIFIED -> {
-                                val parsed = doc.toObject(modelClass, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                                if (parsed != null) {
-                                    docMap[doc.id] = parsed
+
+                    // Fresh install / cleared cache while online: don't flash a misleading empty list
+                    // from an unseeded local cache before the initial server response arrives, while
+                    // still guaranteeing a bounded 3.5s fallback so captive portals never hang loading.
+                    val isUnseededOnlineCacheEmpty = !initialized &&
+                        warmRam == null &&
+                        lastEmitted == null &&
+                        snapshot.isEmpty &&
+                        snapshot.metadata.isFromCache &&
+                        !snapshot.metadata.hasPendingWrites() &&
+                        !isOfflineFlagActive() &&
+                        isOnlineProvider() &&
+                        !LocalFirstDeltaSyncEngine.hasWorkspaceSyncedLocallyBefore(workspaceId)
+                    if (isUnseededOnlineCacheEmpty) {
+                        if (unseededFallbackJob == null) {
+                            unseededFallbackJob = launch {
+                                delay(3500L)
+                                if (lastEmitted == null) {
+                                    lastEmitted = emptyList()
+                                    send(emptyList())
                                 }
                             }
-                            DocumentChange.Type.REMOVED -> {
-                                docMap.remove(doc.id)
+                        }
+                        return@collect
+                    }
+
+                    unseededFallbackJob?.cancel()
+                    unseededFallbackJob = null
+
+                    if (!initialized) {
+                        docMap.clear()
+                        for (doc in snapshot.documents) {
+                            val parsed = doc.toObject(modelClass, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                            if (parsed != null) {
+                                docMap[doc.id] = parsed
                             }
                         }
-                    }
-                    val sorted = docMap.values.sortedWith(comparator)
-                    putMirror(workspaceId, sorted)
-                    LocalFirstDeltaSyncEngine.recordDeltaPatch(
-                        workspaceId = workspaceId,
-                        changedDocs = changes.size,
-                        totalDocsInCollection = docMap.size
-                    )
-                    if (lastEmitted != sorted) {
-                        lastEmitted = sorted
-                        emit(sorted)
+                        initialized = true
+                        val sorted = docMap.values.sortedWith(comparator)
+                        putMirror(workspaceId, sorted)
+                        if (warmRam == null) {
+                            LocalFirstDeltaSyncEngine.recordLocalFirstHydration(
+                                workspaceId = workspaceId,
+                                elapsedMs = SystemClock.elapsedRealtime() - startElapsed
+                            )
+                        }
+                        LocalFirstDeltaSyncEngine.recordDeltaPatch(
+                            workspaceId = workspaceId,
+                            changedDocs = docMap.size,
+                            totalDocsInCollection = docMap.size
+                        )
+                        if (lastEmitted == null || lastEmitted != sorted) {
+                            lastEmitted = sorted
+                            send(sorted)
+                        } else {
+                            LocalFirstDeltaSyncEngine.recordSkippedRedundantSnapshot(docMap.size)
+                        }
+                    } else {
+                        val changes = snapshot.documentChanges
+                        if (changes.isEmpty()) {
+                            // Metadata-only event (e.g., server ACK confirming local write): zero re-parse!
+                            LocalFirstDeltaSyncEngine.recordSkippedRedundantSnapshot(docMap.size)
+                            return@collect
+                        }
+                        for (change in changes) {
+                            val doc = change.document
+                            when (change.type) {
+                                DocumentChange.Type.ADDED,
+                                DocumentChange.Type.MODIFIED -> {
+                                    val parsed = doc.toObject(modelClass, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                                    if (parsed != null) {
+                                        docMap[doc.id] = parsed
+                                    }
+                                }
+                                DocumentChange.Type.REMOVED -> {
+                                    docMap.remove(doc.id)
+                                }
+                            }
+                        }
+                        val sorted = docMap.values.sortedWith(comparator)
+                        putMirror(workspaceId, sorted)
+                        LocalFirstDeltaSyncEngine.recordDeltaPatch(
+                            workspaceId = workspaceId,
+                            changedDocs = changes.size,
+                            totalDocsInCollection = docMap.size
+                        )
+                        if (lastEmitted != sorted) {
+                            lastEmitted = sorted
+                            send(sorted)
+                        }
                     }
                 }
-            }
+        } finally {
+            unseededFallbackJob?.cancel()
+        }
     }
 
     fun observeProfile(workspaceId: String): Flow<UserProfile?> = flow {
@@ -362,25 +481,6 @@ class BukuKreditRepository(
                 elapsedMs = SystemClock.elapsedRealtime() - startElapsed
             )
             emit(warmProfile)
-        } else {
-            val cacheSnap = withTimeoutOrNull(220L) {
-                runCatching { docRef.get(Source.CACHE).await() }.getOrNull()
-            }
-            val cached = if (cacheSnap != null && cacheSnap.exists()) {
-                cacheSnap.toObject(UserProfile::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-            } else {
-                null
-            }
-            if (cached != null) {
-                LocalFirstDeltaSyncEngine.putCachedProfile(workspaceId, cached)
-            }
-            hasEmitted = true
-            lastEmitted = cached
-            LocalFirstDeltaSyncEngine.recordLocalFirstHydration(
-                workspaceId = workspaceId,
-                elapsedMs = SystemClock.elapsedRealtime() - startElapsed
-            )
-            emit(cached)
         }
 
         docRef.snapshots(MetadataChanges.INCLUDE)
@@ -390,7 +490,6 @@ class BukuKreditRepository(
                     .firstOrNull()
                 if (firestoreError == null && error is CancellationException) throw error
                 if (com.bukukredit.bukukredit.service.OfflineAiConnectivity.isQuotaExhaustedError(error)) {
-                    manualOfflineEnabled = true
                     com.bukukredit.bukukredit.service.OfflineAiConnectivity.onFirestoreQuotaExhausted(db)
                 }
                 val exceptionToLog = firestoreError ?: (error as? Exception)
@@ -539,7 +638,7 @@ class BukuKreditRepository(
                 modelClass = DailyRemittance::class.java,
                 getMirror = LocalFirstDeltaSyncEngine::getCachedRemittances,
                 putMirror = LocalFirstDeltaSyncEngine::putCachedRemittances,
-                trackPending = false,
+                trackPending = true,
                 comparator = compareByDescending { it.submittedAtMillis }
             )
         )
@@ -558,82 +657,30 @@ class BukuKreditRepository(
                 modelClass = RegionItem::class.java,
                 getMirror = LocalFirstDeltaSyncEngine::getCachedRegions,
                 putMirror = LocalFirstDeltaSyncEngine::putCachedRegions,
-                trackPending = false,
+                trackPending = true,
                 comparator = compareBy<RegionItem> { it.sortOrder }
                     .thenBy { it.name.lowercase() }
             )
         )
     }
 
-    /**
-     * Observes /onlineStoreDirectory/{workspaceId} with Local-First hydration + real-time updates
-     * for EVERY role logged into the workspace (Super User, User, and Kolektor).
-     * Transient errors never erase a known saved store code.
-     */
-    fun observeOwnStoreDirectory(workspaceId: String): Flow<OnlineStoreDirectoryEntry?> = flow {
+    fun observeMidtransTransactions(workspaceId: String): Flow<List<MidtransTransaction>> = flow {
         val actorUid = requireSignedInUid()
-        if (workspaceId.isBlank()) {
-            emit(null)
-            return@flow
-        }
-        val path = "onlineStoreDirectory/$workspaceId"
-        val docRef = db.collection("onlineStoreDirectory").document(workspaceId)
-        var lastEmitted: OnlineStoreDirectoryEntry? = LocalFirstDeltaSyncEngine.getCachedStoreDirectory(workspaceId)
-        if (lastEmitted != null) {
-            emit(lastEmitted)
-        } else {
-            val cacheSnap = withTimeoutOrNull(180L) {
-                runCatching { docRef.get(Source.CACHE).await() }.getOrNull()
-            }
-            if (cacheSnap != null && cacheSnap.exists()) {
-                val cached = cacheSnap.toObject(
-                    OnlineStoreDirectoryEntry::class.java,
-                    DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-                )
-                if (cached != null) {
-                    LocalFirstDeltaSyncEngine.putCachedStoreDirectory(workspaceId, cached)
-                    lastEmitted = cached
-                    emit(cached)
-                }
-            }
-        }
-
-        docRef.snapshots(MetadataChanges.INCLUDE)
-            .catch { error ->
-                val firestoreError = generateSequence(error) { it.cause }
-                    .filterIsInstance<FirebaseFirestoreException>()
-                    .firstOrNull()
-                if (firestoreError == null && error is CancellationException) throw error
-                if (com.bukukredit.bukukredit.service.OfflineAiConnectivity.isQuotaExhaustedError(error)) {
-                    manualOfflineEnabled = true
-                    com.bukukredit.bukukredit.service.OfflineAiConnectivity.onFirestoreQuotaExhausted(db)
-                }
-                val ex = firestoreError ?: (error as? Exception)
-                if (ex != null && auth.currentUser?.uid == actorUid) {
-                    handleFirestoreError(ex, OperationType.GET, path)
-                }
-                // Keep last known store directory instead of resetting to null
-            }
-            .collect { snapshot ->
-                val entry = if (snapshot.exists()) {
-                    snapshot.toObject(
-                        OnlineStoreDirectoryEntry::class.java,
-                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-                    )
-                } else {
-                    null
-                }
-                if (entry != null) {
-                    LocalFirstDeltaSyncEngine.putCachedStoreDirectory(workspaceId, entry)
-                    if (lastEmitted != entry) {
-                        lastEmitted = entry
-                        emit(entry)
-                    }
-                } else if (!snapshot.metadata.isFromCache && lastEmitted != null) {
-                    lastEmitted = null
-                    emit(null)
-                }
-            }
+        require(workspaceId.isNotBlank())
+        emitAll(
+            observeCollectionDelta(
+                workspaceId = workspaceId,
+                collectionName = LocalFirstDeltaSyncEngine.COLLECTION_MIDTRANS,
+                path = "users/$workspaceId/midtransTransactions",
+                actorUid = actorUid,
+                query = db.collection("users").document(workspaceId).collection("midtransTransactions"),
+                modelClass = MidtransTransaction::class.java,
+                getMirror = LocalFirstDeltaSyncEngine::getCachedMidtransTransactions,
+                putMirror = LocalFirstDeltaSyncEngine::putCachedMidtransTransactions,
+                trackPending = true,
+                comparator = compareByDescending { it.createdAtMillis }
+            )
+        )
     }
 
     suspend fun ensureUserProfile(userId: String): Result<Unit> {
@@ -696,7 +743,6 @@ class BukuKreditRepository(
             throw e
         } catch (e: Exception) {
             if (com.bukukredit.bukukredit.service.OfflineAiConnectivity.isQuotaExhaustedError(e)) {
-                manualOfflineEnabled = true
                 com.bukukredit.bukukredit.service.OfflineAiConnectivity.onFirestoreQuotaExhausted(db)
                 return Result.success(Unit)
             }
@@ -982,11 +1028,7 @@ class BukuKreditRepository(
         signatureBase64: String = "",
         appMode: AppOperatingMode = AppOperatingMode.KREDIT,
         regionCode: String = "",
-        updateRegionCode: Boolean = false,
-        googleEmail: String = "",
-        creditLimitRupiah: Long = 0L,
-        onlinePortalEnabled: Boolean = true,
-        updatePortalFields: Boolean = false
+        updateRegionCode: Boolean = false
     ): Result<String> {
         val path = "users/$workspaceId/customers"
         return try {
@@ -997,8 +1039,6 @@ class BukuKreditRepository(
             val cleanPhone = phone.trim().take(30)
             val cleanAddr = address.trim().take(200)
             val cleanNotes = notes.trim().take(200)
-            val cleanGoogleEmail = googleEmail.trim().lowercase().take(120)
-            val cleanLimit = creditLimitRupiah.coerceIn(0L, 10_000_000_000L)
             val personWord = if (appMode == AppOperatingMode.HUTANG_PIUTANG) "debitur" else "pelanggan"
             require(cleanName.isNotEmpty()) { "Nama $personWord wajib diisi." }
             require(cleanKtp.length >= 8) { "Nomor KTP wajib diisi minimal 8 digit." }
@@ -1017,45 +1057,10 @@ class BukuKreditRepository(
             val existingSnap = if (!customerId.isNullOrBlank()) {
                 runCatching { docRef.get().await() }.getOrNull()
             } else null
-            val previousGoogleEmail = existingSnap?.getString("googleEmail").orEmpty().trim().lowercase()
-            val previousGoogleUid = existingSnap?.getString("googleUid").orEmpty().trim()
             val previousRegion = RegionCatalog.normalizeCode(existingSnap?.getString("regionCode").orEmpty())
-            val previousLimit = (existingSnap?.getLong("creditLimitRupiah") ?: 0L).coerceIn(0L, 10_000_000_000L)
-            val previousPortalEnabled = existingSnap?.getBoolean("onlinePortalEnabled") ?: true
-
-            val effectiveGoogleEmail = if (updatePortalFields || customerId.isNullOrBlank()) {
-                cleanGoogleEmail
-            } else {
-                cleanGoogleEmail.ifBlank { previousGoogleEmail }
-            }
-            val effectiveLimit = if (updatePortalFields || customerId.isNullOrBlank()) {
-                cleanLimit
-            } else {
-                if (cleanLimit > 0L) cleanLimit else previousLimit
-            }
-            val effectivePortalEnabled = if (updatePortalFields || customerId.isNullOrBlank()) {
-                onlinePortalEnabled
-            } else {
-                previousPortalEnabled
-            }
             val effectiveRegion = safeRegion.ifBlank { previousRegion }
 
-            // Resolve linked portal account UID if email already exists in customerPortalAccounts for this workspace
-            val matchingPortalsByEmail = if (effectiveGoogleEmail.isNotBlank()) {
-                runCatching {
-                    db.collection("customerPortalAccounts")
-                        .whereEqualTo("workspaceId", workspaceId)
-                        .whereEqualTo("email", effectiveGoogleEmail)
-                        .get()
-                        .await()
-                        .documents
-                }.getOrDefault(emptyList())
-            } else emptyList()
-            val effectiveGoogleUid = previousGoogleUid
-                .ifBlank { matchingPortalsByEmail.firstOrNull()?.id.orEmpty() }
-                .take(128)
-
-            // Tahap 1 & Tahap 2: Validate that Nama, NIK, Nomor HP, and Email do not duplicate
+            // Tahap 1 & Tahap 2: Validate that Nama, NIK, and Nomor HP do not duplicate
             // an existing Pelanggan/Debitur or belong to Super User Utama, Super User, User, or Kolektor.
             val editingCustomerModel = existingSnap?.takeIf { it.exists() }?.let { snap ->
                 Customer(
@@ -1068,9 +1073,7 @@ class BukuKreditRepository(
                     ktpNumber = snap.getString("ktpNumber").orEmpty(),
                     phone = snap.getString("phone").orEmpty(),
                     address = snap.getString("address").orEmpty(),
-                    notes = snap.getString("notes").orEmpty(),
-                    googleEmail = previousGoogleEmail,
-                    googleUid = previousGoogleUid
+                    notes = snap.getString("notes").orEmpty()
                 )
             }
             // Local-First Cache-First Identity Lookups: read live RAM delta mirrors first
@@ -1109,9 +1112,7 @@ class BukuKreditRepository(
                             regionCode = s.getString("regionCode").orEmpty(),
                             name = s.getString("name").orEmpty(),
                             ktpNumber = s.getString("ktpNumber").orEmpty(),
-                            phone = s.getString("phone").orEmpty(),
-                            googleEmail = s.getString("googleEmail").orEmpty(),
-                            googleUid = s.getString("googleUid").orEmpty()
+                            phone = s.getString("phone").orEmpty()
                         )
                     } ?: emptyList()
                 }.getOrDefault(emptyList())
@@ -1154,7 +1155,7 @@ class BukuKreditRepository(
                 name = cleanName,
                 ktpNumber = cleanKtp,
                 phone = cleanPhone,
-                email = effectiveGoogleEmail,
+                email = "",
                 registeredIdentities = repoIdentities,
                 editingCustomer = editingCustomerModel
             )
@@ -1162,6 +1163,30 @@ class BukuKreditRepository(
                 repoValidation.summaryNotificationMessage()
             }
 
+            val resolvedPayCode = CustomerPaymentCodeUtils.resolveCustomerPaymentCode(
+                workspaceId = workspaceId,
+                customerId = docRef.id,
+                appMode = appMode,
+                existingCode = existingSnap?.getString("paymentCode").orEmpty()
+            )
+            val resolvedFixedVa = CustomerPaymentCodeUtils.resolveCustomerFixedVaNumber(
+                workspaceId = workspaceId,
+                customerId = docRef.id,
+                appMode = appMode,
+                existingFixedVa = existingSnap?.getString("fixedVaNumber").orEmpty()
+            )
+            val resolvedFixedVaChannel = CustomerPaymentCodeUtils.resolveCustomerFixedVaChannel(
+                existingChannel = existingSnap?.getString("fixedVaChannel").orEmpty()
+            )
+            val resolvedFixedQr = CustomerPaymentCodeUtils.resolveCustomerFixedQrPayload(
+                workspaceId = workspaceId,
+                customerId = docRef.id,
+                appMode = appMode,
+                existingPaymentCode = resolvedPayCode,
+                existingFixedVa = resolvedFixedVa,
+                customerName = cleanName,
+                existingFixedQr = existingSnap?.getString("fixedQrPayload").orEmpty()
+            )
             if (customerId.isNullOrBlank()) {
                 docRef.set(
                     mapOf(
@@ -1177,10 +1202,10 @@ class BukuKreditRepository(
                         "facePhotoBase64" to safeFace,
                         "ktpPhotoBase64" to safeKtp,
                         "signatureBase64" to safeSig,
-                        "googleEmail" to effectiveGoogleEmail,
-                        "googleUid" to effectiveGoogleUid,
-                        "creditLimitRupiah" to effectiveLimit,
-                        "onlinePortalEnabled" to effectivePortalEnabled,
+                        "paymentCode" to resolvedPayCode,
+                        "fixedVaNumber" to resolvedFixedVa,
+                        "fixedVaChannel" to resolvedFixedVaChannel,
+                        "fixedQrPayload" to resolvedFixedQr,
                         "createdAt" to FieldValue.serverTimestamp(),
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
@@ -1195,163 +1220,16 @@ class BukuKreditRepository(
                     "facePhotoBase64" to safeFace,
                     "ktpPhotoBase64" to safeKtp,
                     "signatureBase64" to safeSig,
+                    "paymentCode" to resolvedPayCode,
+                    "fixedVaNumber" to resolvedFixedVa,
+                    "fixedVaChannel" to resolvedFixedVaChannel,
+                    "fixedQrPayload" to resolvedFixedQr,
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
                 if (updateRegionCode || safeRegion.isNotEmpty()) {
                     updates["regionCode"] = effectiveRegion
                 }
-                if (updatePortalFields) {
-                    updates["googleEmail"] = effectiveGoogleEmail
-                    updates["creditLimitRupiah"] = effectiveLimit
-                    updates["onlinePortalEnabled"] = effectivePortalEnabled
-                    if (effectiveGoogleUid.isNotBlank()) {
-                        updates["googleUid"] = effectiveGoogleUid
-                    }
-                }
                 docRef.update(updates).awaitOfflineSafe()
-            }
-
-            // Tahap 6, 7 & 8: Auto-sync counterpart mode (KREDIT <-> HUTANG_PIUTANG) whenever Email Portal Online
-            // is filled, OR when editing an already paired customer/debitur record across both modes.
-            val oppositeMode = if (appMode == AppOperatingMode.HUTANG_PIUTANG) {
-                AppOperatingMode.KREDIT
-            } else {
-                AppOperatingMode.HUTANG_PIUTANG
-            }
-            val candidateOppositeIds = linkedSetOf<String>()
-            if (effectiveGoogleUid.isNotBlank()) {
-                val expectedPortalId = if (oppositeMode == AppOperatingMode.HUTANG_PIUTANG) {
-                    "portal_hutang_$effectiveGoogleUid"
-                } else {
-                    "portal_kredit_$effectiveGoogleUid"
-                }
-                runCatching {
-                    if (col.document(expectedPortalId).get().await().exists()) {
-                        candidateOppositeIds.add(expectedPortalId)
-                    }
-                }
-                runCatching {
-                    col.whereEqualTo("googleUid", effectiveGoogleUid).get().await().documents
-                        .filter { it.id != docRef.id && (it.getString("appMode") ?: AppOperatingMode.KREDIT.name) == oppositeMode.name }
-                        .forEach { candidateOppositeIds.add(it.id) }
-                }
-            }
-            val lookupEmails = linkedSetOf<String>().apply {
-                if (effectiveGoogleEmail.isNotBlank()) add(effectiveGoogleEmail)
-                if (previousGoogleEmail.isNotBlank()) add(previousGoogleEmail)
-            }
-            lookupEmails.forEach { lookupEmail ->
-                runCatching {
-                    col.whereEqualTo("googleEmail", lookupEmail).get().await().documents
-                        .filter { it.id != docRef.id && (it.getString("appMode") ?: AppOperatingMode.KREDIT.name) == oppositeMode.name }
-                        .forEach { candidateOppositeIds.add(it.id) }
-                }
-            }
-            if (candidateOppositeIds.isEmpty() && cleanKtp.length >= 8) {
-                runCatching {
-                    col.whereEqualTo("ktpNumber", cleanKtp).get().await().documents
-                        .filter { it.id != docRef.id && (it.getString("appMode") ?: AppOperatingMode.KREDIT.name) == oppositeMode.name }
-                        .forEach { candidateOppositeIds.add(it.id) }
-                }
-            }
-
-            if (candidateOppositeIds.isNotEmpty()) {
-                val syncUpdates = mutableMapOf<String, Any>(
-                    "name" to cleanName,
-                    "ktpNumber" to cleanKtp,
-                    "phone" to cleanPhone,
-                    "address" to cleanAddr,
-                    "notes" to cleanNotes,
-                    "facePhotoBase64" to safeFace,
-                    "ktpPhotoBase64" to safeKtp,
-                    "signatureBase64" to safeSig,
-                    "googleEmail" to effectiveGoogleEmail,
-                    "creditLimitRupiah" to effectiveLimit,
-                    "onlinePortalEnabled" to effectivePortalEnabled,
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-                if (effectiveRegion.isNotEmpty()) {
-                    syncUpdates["regionCode"] = effectiveRegion
-                }
-                if (effectiveGoogleUid.isNotBlank()) {
-                    syncUpdates["googleUid"] = effectiveGoogleUid
-                }
-                candidateOppositeIds.forEach { oppositeId ->
-                    runCatching {
-                        col.document(oppositeId).update(syncUpdates).awaitOfflineSafe()
-                    }
-                }
-            } else if (effectiveGoogleEmail.isNotBlank()) {
-                // Tahap 8: Email Portal Online filled -> automatically create counterpart record in opposite mode
-                val oppositeRef = col.document()
-                runCatching {
-                    oppositeRef.set(
-                        mapOf(
-                            "userId" to workspaceId,
-                            "ownerAccountId" to ownerAccountId.take(128),
-                            "appMode" to oppositeMode.name,
-                            "regionCode" to effectiveRegion,
-                            "name" to cleanName,
-                            "ktpNumber" to cleanKtp,
-                            "phone" to cleanPhone,
-                            "address" to cleanAddr,
-                            "notes" to cleanNotes,
-                            "facePhotoBase64" to safeFace,
-                            "ktpPhotoBase64" to safeKtp,
-                            "signatureBase64" to safeSig,
-                            "googleEmail" to effectiveGoogleEmail,
-                            "googleUid" to effectiveGoogleUid,
-                            "creditLimitRupiah" to effectiveLimit,
-                            "onlinePortalEnabled" to effectivePortalEnabled,
-                            "createdAt" to FieldValue.serverTimestamp(),
-                            "updatedAt" to FieldValue.serverTimestamp()
-                        )
-                    ).awaitOfflineSafe()
-                }
-            }
-
-            // Tahap 6 & 7: Keep matching customerPortalAccounts synced with biodata, limit & portal status
-            if (effectiveGoogleEmail.isNotBlank() || effectiveGoogleUid.isNotBlank()) {
-                runCatching {
-                    val portalDocsToSync = linkedMapOf<String, com.google.firebase.firestore.DocumentSnapshot>()
-                    matchingPortalsByEmail.forEach { portalDocsToSync[it.id] = it }
-                    if (effectiveGoogleUid.isNotBlank() && effectiveGoogleUid !in portalDocsToSync) {
-                        val snap = db.collection("customerPortalAccounts").document(effectiveGoogleUid).get().await()
-                        if (snap.exists() && snap.getString("workspaceId") == workspaceId) {
-                            portalDocsToSync[snap.id] = snap
-                        }
-                    }
-                    portalDocsToSync.values.forEach { portalDoc ->
-                        val currentStatus = portalDoc.getString("portalStatus").orEmpty()
-                        val targetStatus = when {
-                            !effectivePortalEnabled -> com.bukukredit.bukukredit.data.model.CustomerPortalStatus.SUSPENDED.name
-                            currentStatus.equals(com.bukukredit.bukukredit.data.model.CustomerPortalStatus.REMOVED.name, ignoreCase = true) ||
-                                currentStatus.equals(com.bukukredit.bukukredit.data.model.CustomerPortalStatus.SUSPENDED.name, ignoreCase = true) ->
-                                com.bukukredit.bukukredit.data.model.CustomerPortalStatus.ACTIVE.name
-                            else -> currentStatus.ifBlank { com.bukukredit.bukukredit.data.model.CustomerPortalStatus.ACTIVE.name }
-                        }
-                        val portalUpdates = mutableMapOf<String, Any>(
-                            "name" to cleanName,
-                            "ktpNumber" to cleanKtp,
-                            "phone" to cleanPhone,
-                            "address" to cleanAddr,
-                            "notes" to cleanNotes,
-                            "facePhotoBase64" to safeFace,
-                            "ktpPhotoBase64" to safeKtp,
-                            "signatureBase64" to safeSig,
-                            "linkedCustomerId" to docRef.id,
-                            "creditLimitRupiah" to effectiveLimit,
-                            "portalStatus" to targetStatus,
-                            "updatedAt" to FieldValue.serverTimestamp()
-                        )
-                        if (effectiveRegion.isNotEmpty()) {
-                            portalUpdates["regionCode"] = effectiveRegion
-                        }
-                        runCatching {
-                            portalDoc.reference.update(portalUpdates).awaitOfflineSafe()
-                        }
-                    }
-                }
             }
             Result.success(docRef.id)
         } catch (e: CancellationException) {
@@ -1371,78 +1249,19 @@ class BukuKreditRepository(
             val customersCol = wsRef.collection("customers")
             val targetRef = customersCol.document(customerId)
             val existingSnap = runCatching { targetRef.get().await() }.getOrNull()
-            val existingGoogleUid = existingSnap?.getString("googleUid").orEmpty().trim()
-            val existingGoogleEmail = existingSnap?.getString("googleEmail").orEmpty().trim().lowercase()
             val existingKtpNumber = FormatUtils.normalizeKtp(existingSnap?.getString("ktpNumber").orEmpty())
-            val derivedUidFromId = when {
-                customerId.startsWith("portal_kredit_") -> customerId.removePrefix("portal_kredit_").trim()
-                customerId.startsWith("portal_hutang_") -> customerId.removePrefix("portal_hutang_").trim()
-                else -> ""
-            }
-            val portalUidCandidate = existingGoogleUid.ifBlank { derivedUidFromId }
 
-            // Collect ALL linked customer doc IDs across KREDIT & HUTANG_PIUTANG, portal UIDs, and emails
             val allCustomerIds = linkedSetOf(customerId)
-            val allPortalUids = linkedSetOf<String>()
-            val allEmails = linkedSetOf<String>()
-            if (portalUidCandidate.isNotBlank()) allPortalUids.add(portalUidCandidate)
-            if (existingGoogleEmail.isNotBlank()) allEmails.add(existingGoogleEmail)
-
-            if (portalUidCandidate.isNotBlank()) {
-                allCustomerIds.add("portal_kredit_$portalUidCandidate")
-                allCustomerIds.add("portal_hutang_$portalUidCandidate")
-                runCatching {
-                    customersCol.whereEqualTo("googleUid", portalUidCandidate).get().await()
-                        .documents.forEach { doc ->
-                            allCustomerIds.add(doc.id)
-                            doc.getString("googleEmail").orEmpty().trim().lowercase()
-                                .takeIf { it.isNotBlank() }?.let { allEmails.add(it) }
-                        }
-                }
-            }
-            if (existingGoogleEmail.isNotBlank()) {
-                runCatching {
-                    customersCol.whereEqualTo("googleEmail", existingGoogleEmail).get().await()
-                        .documents.forEach { doc ->
-                            allCustomerIds.add(doc.id)
-                            doc.getString("googleUid").orEmpty().trim()
-                                .takeIf { it.isNotBlank() }?.let { allPortalUids.add(it) }
-                        }
-                }
-            }
             if (existingKtpNumber.length >= 8) {
                 runCatching {
                     customersCol.whereEqualTo("ktpNumber", existingKtpNumber).get().await()
                         .documents.forEach { doc ->
                             allCustomerIds.add(doc.id)
-                            doc.getString("googleUid").orEmpty().trim()
-                                .takeIf { it.isNotBlank() }?.let { allPortalUids.add(it) }
-                            doc.getString("googleEmail").orEmpty().trim().lowercase()
-                                .takeIf { it.isNotBlank() }?.let { allEmails.add(it) }
                         }
                 }
             }
 
-            // Also resolve any customerPortalAccounts matching these emails in this workspace
-            allEmails.toList().forEach { email ->
-                runCatching {
-                    db.collection("customerPortalAccounts")
-                        .whereEqualTo("workspaceId", workspaceId)
-                        .whereEqualTo("email", email)
-                        .get()
-                        .await()
-                        .documents
-                        .forEach { portalDoc ->
-                            allPortalUids.add(portalDoc.id)
-                            allCustomerIds.add("portal_kredit_${portalDoc.id}")
-                            allCustomerIds.add("portal_hutang_${portalDoc.id}")
-                            portalDoc.getString("linkedCustomerId").orEmpty().trim()
-                                .takeIf { it.isNotBlank() }?.let { allCustomerIds.add(it) }
-                        }
-                }
-            }
-
-            // 1. Delete primary customer doc + ALL sibling KREDIT / HUTANG_PIUTANG customer docs
+            // 1. Delete primary customer doc + any opposite-mode sibling doc sharing the same KTP
             targetRef.delete().awaitOfflineSafe()
             allCustomerIds.filter { it != customerId }.forEach { siblingId ->
                 runCatching {
@@ -1450,7 +1269,7 @@ class BukuKreditRepository(
                 }
             }
 
-            // 2. Tahap 5: Delete ALL credit & loan contracts (even ACTIVE / unfinished)
+            // 2. Delete ALL credit & loan contracts linked to this customer
             val creditsCol = wsRef.collection("credits")
             val creditIdsToDelete = linkedSetOf<String>()
             allCustomerIds.forEach { cid ->
@@ -1459,23 +1278,11 @@ class BukuKreditRepository(
                         .documents.forEach { creditIdsToDelete.add(it.id) }
                 }
             }
-            allEmails.forEach { email ->
-                runCatching {
-                    creditsCol.whereEqualTo("customerGoogleEmail", email).get().await()
-                        .documents.forEach { creditIdsToDelete.add(it.id) }
-                }
-            }
-            allPortalUids.forEach { puid ->
-                runCatching {
-                    creditsCol.whereEqualTo("customerGoogleUid", puid).get().await()
-                        .documents.forEach { creditIdsToDelete.add(it.id) }
-                }
-            }
             creditIdsToDelete.forEach { creditId ->
                 runCatching { creditsCol.document(creditId).delete().awaitOfflineSafe() }
             }
 
-            // 3. Tahap 5: Delete ALL payment / cashflow history linked to this customer or deleted contracts
+            // 3. Delete ALL payment / cashflow history linked to this customer or deleted contracts
             val paymentsCol = wsRef.collection("payments")
             val paymentIdsToDelete = linkedSetOf<String>()
             allCustomerIds.forEach { cid ->
@@ -1490,82 +1297,8 @@ class BukuKreditRepository(
                         .documents.forEach { paymentIdsToDelete.add(it.id) }
                 }
             }
-            allEmails.forEach { email ->
-                runCatching {
-                    paymentsCol.whereEqualTo("customerGoogleEmail", email).get().await()
-                        .documents.forEach { paymentIdsToDelete.add(it.id) }
-                }
-            }
-            allPortalUids.forEach { puid ->
-                runCatching {
-                    paymentsCol.whereEqualTo("customerGoogleUid", puid).get().await()
-                        .documents.forEach { paymentIdsToDelete.add(it.id) }
-                }
-            }
             paymentIdsToDelete.forEach { paymentId ->
                 runCatching { paymentsCol.document(paymentId).delete().awaitOfflineSafe() }
-            }
-
-            // 4. Tahap 5: Delete ALL online application history (including PENDING / APPROVED / REJECTED / CANCELLED)
-            val appsCol = wsRef.collection("onlineApplications")
-            val appIdsToDelete = linkedSetOf<String>()
-            allPortalUids.forEach { puid ->
-                runCatching {
-                    appsCol.whereEqualTo("applicantUid", puid).get().await()
-                        .documents.forEach { appIdsToDelete.add(it.id) }
-                }
-            }
-            allEmails.forEach { email ->
-                runCatching {
-                    appsCol.whereEqualTo("applicantEmail", email).get().await()
-                        .documents.forEach { appIdsToDelete.add(it.id) }
-                }
-            }
-            allCustomerIds.forEach { cid ->
-                runCatching {
-                    appsCol.whereEqualTo("linkedCustomerId", cid).get().await()
-                        .documents.forEach { appIdsToDelete.add(it.id) }
-                }
-            }
-            appIdsToDelete.forEach { appId ->
-                runCatching { appsCol.document(appId).delete().awaitOfflineSafe() }
-            }
-
-            // 5. Tahap 5: Delete ALL biodata change request history (including PENDING / APPROVED / REJECTED / CANCELLED)
-            val profileReqCol = wsRef.collection("profileChangeRequests")
-            val reqIdsToDelete = linkedSetOf<String>()
-            allPortalUids.forEach { puid ->
-                runCatching {
-                    profileReqCol.whereEqualTo("customerUid", puid).get().await()
-                        .documents.forEach { reqIdsToDelete.add(it.id) }
-                }
-            }
-            allEmails.forEach { email ->
-                runCatching {
-                    profileReqCol.whereEqualTo("customerEmail", email).get().await()
-                        .documents.forEach { reqIdsToDelete.add(it.id) }
-                }
-            }
-            reqIdsToDelete.forEach { reqId ->
-                runCatching { profileReqCol.document(reqId).delete().awaitOfflineSafe() }
-            }
-
-            // 6. Revoke linked Mode Pelanggan portal account(s) so customer is automatically logged out with unregistered notice
-            allPortalUids.forEach { puid ->
-                runCatching {
-                    val portalRef = db.collection("customerPortalAccounts").document(puid)
-                    val portalSnap = portalRef.get().await()
-                    if (portalSnap.exists() && portalSnap.getString("workspaceId") == workspaceId) {
-                        portalRef.update(
-                            mapOf(
-                                "linkedCustomerId" to "",
-                                "creditLimitRupiah" to 0L,
-                                "portalStatus" to com.bukukredit.bukukredit.data.model.CustomerPortalStatus.REMOVED.name,
-                                "updatedAt" to FieldValue.serverTimestamp()
-                            )
-                        ).awaitOfflineSafe()
-                    }
-                }
             }
 
             Result.success(Unit)
@@ -1744,8 +1477,6 @@ class BukuKreditRepository(
             val batch = db.batch()
 
             val safeRegion = RegionCatalog.normalizeCode(regionCode.ifBlank { customer.regionCode })
-            val cleanCustomerEmail = customer.googleEmail.trim().lowercase().take(120)
-            val cleanCustomerUid = customer.googleUid.trim().take(128)
 
             batch.set(
                 creditRef,
@@ -1757,8 +1488,6 @@ class BukuKreditRepository(
                     "customerName" to customer.name.take(80),
                     "customerPhone" to customer.phone.take(30),
                     "customerKtpNumber" to cleanKtp,
-                    "customerGoogleEmail" to cleanCustomerEmail,
-                    "customerGoogleUid" to cleanCustomerUid,
                     "productId" to product.id,
                     "productName" to product.name.take(100),
                     "contractType" to effectiveContractType.name,
@@ -1792,6 +1521,45 @@ class BukuKreditRepository(
                 )
             )
 
+            if (customer.id.isNotBlank() &&
+                (customer.paymentCode.isBlank() || customer.fixedVaNumber.isBlank() || customer.fixedQrPayload.isBlank())
+            ) {
+                val fixedCode = CustomerPaymentCodeUtils.resolveCustomerPaymentCode(
+                    workspaceId = userId,
+                    customerId = customer.id,
+                    appMode = effectiveAppMode,
+                    existingCode = customer.paymentCode
+                )
+                val fixedVa = CustomerPaymentCodeUtils.resolveCustomerFixedVaNumber(
+                    workspaceId = userId,
+                    customerId = customer.id,
+                    appMode = effectiveAppMode,
+                    existingFixedVa = customer.fixedVaNumber
+                )
+                val fixedChannel = CustomerPaymentCodeUtils.resolveCustomerFixedVaChannel(
+                    existingChannel = customer.fixedVaChannel
+                )
+                val fixedQr = CustomerPaymentCodeUtils.resolveCustomerFixedQrPayload(
+                    workspaceId = userId,
+                    customerId = customer.id,
+                    appMode = effectiveAppMode,
+                    existingPaymentCode = fixedCode,
+                    existingFixedVa = fixedVa,
+                    customerName = customer.name,
+                    existingFixedQr = customer.fixedQrPayload
+                )
+                batch.update(
+                    userRef.collection("customers").document(customer.id),
+                    mapOf(
+                        "paymentCode" to fixedCode,
+                        "fixedVaNumber" to fixedVa,
+                        "fixedVaChannel" to fixedChannel,
+                        "fixedQrPayload" to fixedQr,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            }
+
             if (!isHutang && product.id != ContractType.HUTANG_SYNTHETIC_PRODUCT_ID && product.stock > 0L) {
                 val productRef = userRef.collection("products").document(product.id)
                 batch.update(
@@ -1808,6 +1576,12 @@ class BukuKreditRepository(
                 val paymentRef = userRef.collection("payments").document()
                 val receiptNo = FormatUtils.generateReceiptNumber(if (isHutang) "HP" else "DP")
                 val paidAt = System.currentTimeMillis()
+                val custPayCode = CustomerPaymentCodeUtils.resolveCustomerPaymentCode(
+                    workspaceId = userId,
+                    customerId = customer.id,
+                    appMode = effectiveAppMode,
+                    existingCode = customer.paymentCode
+                )
                 val dpNote = if (isHutang) {
                     "Potongan / Bayar Awal ${product.name}".take(200)
                 } else {
@@ -1826,14 +1600,14 @@ class BukuKreditRepository(
                         "creditId" to creditRef.id,
                         "customerId" to customer.id,
                         "customerName" to customer.name.take(80),
-                        "customerGoogleEmail" to cleanCustomerEmail,
-                        "customerGoogleUid" to cleanCustomerUid,
                         "productName" to product.name.take(100),
                         "installmentNumber" to 0L,
                         "totalInstallments" to totalInstallments,
                         "amount" to downPayment,
                         "remainingAfterPayment" to principal,
                         "paymentMethod" to dpMethod.name,
+                        "customerPaymentCode" to custPayCode,
+                        "midtransOrderId" to "",
                         "notes" to dpNote,
                         "paidAtMillis" to paidAt,
                         "nextDueDateMillis" to if (principal > 0L) firstDueMillis else 0L,
@@ -1857,14 +1631,14 @@ class BukuKreditRepository(
                     creditId = creditRef.id,
                     customerId = customer.id,
                     customerName = customer.name,
-                    customerGoogleEmail = cleanCustomerEmail,
-                    customerGoogleUid = cleanCustomerUid,
                     productName = product.name,
                     installmentNumber = 0L,
                     totalInstallments = totalInstallments,
                     amount = downPayment,
                     remainingAfterPayment = principal,
                     paymentMethod = dpMethod.name,
+                    customerPaymentCode = custPayCode,
+                    midtransOrderId = "",
                     notes = dpNote,
                     paidAtMillis = paidAt,
                     nextDueDateMillis = if (principal > 0L) firstDueMillis else 0L,
@@ -1886,8 +1660,6 @@ class BukuKreditRepository(
                 customerName = customer.name,
                 customerPhone = customer.phone,
                 customerKtpNumber = cleanKtp,
-                customerGoogleEmail = cleanCustomerEmail,
-                customerGoogleUid = cleanCustomerUid,
                 productId = product.id,
                 productName = product.name,
                 contractType = effectiveContractType.name,
@@ -1934,7 +1706,9 @@ class BukuKreditRepository(
         paymentMethod: PaymentMethod,
         notes: String,
         recordedByAccountId: String = "",
-        actorNameOverride: String = ""
+        actorNameOverride: String = "",
+        customerPaymentCode: String = "",
+        midtransOrderId: String = ""
     ): Result<CashflowEntry> {
         val path = "users/$userId/credits/${credit.id}"
         return try {
@@ -1967,6 +1741,8 @@ class BukuKreditRepository(
             val resolvedFinalDue = credit.effectiveFinalDueDateMillis()
             val effectiveOwner = credit.ownerAccountId.ifBlank { ownerAccountId }
             val effectiveRegion = RegionCatalog.normalizeCode(credit.regionCode)
+            val safeCustomerPayCode = customerPaymentCode.trim().take(40)
+            val safeMidtransOrderId = midtransOrderId.trim().take(60)
 
             val batch = db.batch()
             batch.update(
@@ -1993,14 +1769,14 @@ class BukuKreditRepository(
                     "creditId" to credit.id,
                     "customerId" to credit.customerId,
                     "customerName" to credit.customerName.take(80),
-                    "customerGoogleEmail" to credit.customerGoogleEmail.trim().lowercase().take(120),
-                    "customerGoogleUid" to credit.customerGoogleUid.trim().take(128),
                     "productName" to credit.productName.take(100),
                     "installmentNumber" to newPaidCount,
                     "totalInstallments" to credit.totalInstallments,
                     "amount" to effectiveAmount,
                     "remainingAfterPayment" to newRemaining,
                     "paymentMethod" to paymentMethod.name,
+                    "customerPaymentCode" to safeCustomerPayCode,
+                    "midtransOrderId" to safeMidtransOrderId,
                     "notes" to cleanNotes,
                     "paidAtMillis" to paidAt,
                     "nextDueDateMillis" to if (newRemaining > 0L) nextDue else 0L,
@@ -2027,14 +1803,372 @@ class BukuKreditRepository(
                     creditId = credit.id,
                     customerId = credit.customerId,
                     customerName = credit.customerName,
-                    customerGoogleEmail = credit.customerGoogleEmail.trim().lowercase(),
-                    customerGoogleUid = credit.customerGoogleUid.trim(),
                     productName = credit.productName,
                     installmentNumber = newPaidCount,
                     totalInstallments = credit.totalInstallments,
                     amount = effectiveAmount,
                     remainingAfterPayment = newRemaining,
                     paymentMethod = paymentMethod.name,
+                    customerPaymentCode = safeCustomerPayCode,
+                    midtransOrderId = safeMidtransOrderId,
+                    notes = cleanNotes,
+                    paidAtMillis = paidAt,
+                    nextDueDateMillis = if (newRemaining > 0L) nextDue else 0L,
+                    finalDueDateMillis = resolvedFinalDue,
+                    recordedByUid = actorUid,
+                    recordedByAccountId = recordedByAccountId,
+                    recordedByName = actorName
+                )
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun saveMidtransTransaction(tx: MidtransTransaction): Result<Unit> {
+        val docId = tx.id.ifBlank { tx.orderId }.take(128)
+        val path = "users/${tx.userId}/midtransTransactions/$docId"
+        return try {
+            requireSignedInUid()
+            require(tx.userId.isNotBlank() && docId.isNotBlank())
+            val payload = mapOf(
+                "userId" to tx.userId,
+                "ownerAccountId" to tx.ownerAccountId.take(128),
+                "appMode" to tx.appModeEnum().name,
+                "regionCode" to RegionCatalog.normalizeCode(tx.regionCode),
+                "customerId" to tx.customerId.take(128),
+                "customerName" to tx.customerName.take(80),
+                "customerPaymentCode" to tx.customerPaymentCode.take(40),
+                "creditId" to tx.creditId.take(128),
+                "productName" to tx.productName.take(100),
+                "orderId" to tx.orderId.take(60),
+                "midtransTransactionId" to tx.midtransTransactionId.take(80),
+                "paymentMethod" to tx.paymentMethodEnum().name,
+                "channel" to tx.channelEnum().code,
+                "grossAmount" to tx.grossAmount.coerceAtLeast(1L),
+                "status" to tx.statusEnum().name,
+                "vaNumber" to tx.vaNumber.take(64),
+                "billerCode" to tx.billerCode.take(32),
+                "billKey" to tx.billKey.take(64),
+                "qrString" to tx.qrString.take(2048),
+                "qrUrl" to tx.qrUrl.take(512),
+                "expiryMillis" to tx.expiryMillis.coerceAtLeast(0L),
+                "settledAtMillis" to tx.settledAtMillis.coerceAtLeast(0L),
+                "settledPaymentId" to tx.settledPaymentId.take(128),
+                "settledRecorded" to tx.settledRecorded,
+                "notes" to tx.notes.take(200),
+                "createdAtMillis" to tx.createdAtMillis.coerceAtLeast(1L),
+                "updatedAtMillis" to System.currentTimeMillis(),
+                "createdByUid" to tx.createdByUid.take(128),
+                "createdByAccountId" to tx.createdByAccountId.take(128),
+                "createdByName" to tx.createdByName.take(80),
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            db.collection("users").document(tx.userId)
+                .collection("midtransTransactions").document(docId)
+                .set(payload)
+                .awaitOfflineSafe()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateMidtransTransactionStatus(
+        workspaceId: String,
+        orderId: String,
+        status: MidtransTransactionStatus,
+        midtransTransactionId: String = "",
+        vaNumber: String = "",
+        billerCode: String = "",
+        billKey: String = "",
+        qrString: String = "",
+        qrUrl: String = "",
+        expiryMillis: Long = 0L
+    ): Result<Unit> {
+        val path = "users/$workspaceId/midtransTransactions/$orderId"
+        return try {
+            requireSignedInUid()
+            require(workspaceId.isNotBlank() && orderId.isNotBlank())
+            val updates = mutableMapOf<String, Any>(
+                "status" to status.name,
+                "updatedAtMillis" to System.currentTimeMillis(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            if (midtransTransactionId.isNotBlank()) updates["midtransTransactionId"] = midtransTransactionId.take(80)
+            if (vaNumber.isNotBlank()) updates["vaNumber"] = vaNumber.take(64)
+            if (billerCode.isNotBlank()) updates["billerCode"] = billerCode.take(32)
+            if (billKey.isNotBlank()) updates["billKey"] = billKey.take(64)
+            if (qrString.isNotBlank()) updates["qrString"] = qrString.take(2048)
+            if (qrUrl.isNotBlank()) updates["qrUrl"] = qrUrl.take(512)
+            if (expiryMillis > 0L) updates["expiryMillis"] = expiryMillis
+            if (status.isPaid()) {
+                updates["settledAtMillis"] = System.currentTimeMillis()
+            }
+            db.collection("users").document(workspaceId)
+                .collection("midtransTransactions").document(orderId)
+                .update(updates)
+                .awaitOfflineSafe()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun ensureCustomerFixedPaymentCodesIfMissing(
+        workspaceId: String,
+        customer: Customer
+    ) {
+        if (workspaceId.isBlank() || customer.id.isBlank()) return
+        if (customer.paymentCode.isNotBlank() &&
+            customer.fixedVaNumber.isNotBlank() &&
+            customer.fixedQrPayload.isNotBlank()
+        ) return
+        runCatching {
+            val mode = customer.appModeEnum()
+            val fixedCode = CustomerPaymentCodeUtils.resolveCustomerPaymentCode(
+                workspaceId = workspaceId,
+                customerId = customer.id,
+                appMode = mode,
+                existingCode = customer.paymentCode
+            )
+            val fixedVa = CustomerPaymentCodeUtils.resolveCustomerFixedVaNumber(
+                workspaceId = workspaceId,
+                customerId = customer.id,
+                appMode = mode,
+                existingFixedVa = customer.fixedVaNumber
+            )
+            val fixedChannel = CustomerPaymentCodeUtils.resolveCustomerFixedVaChannel(
+                existingChannel = customer.fixedVaChannel
+            )
+            val fixedQr = CustomerPaymentCodeUtils.resolveCustomerFixedQrPayload(
+                workspaceId = workspaceId,
+                customerId = customer.id,
+                appMode = mode,
+                existingPaymentCode = fixedCode,
+                existingFixedVa = fixedVa,
+                customerName = customer.name,
+                existingFixedQr = customer.fixedQrPayload
+            )
+            db.collection("users").document(workspaceId)
+                .collection("customers").document(customer.id)
+                .update(
+                    mapOf(
+                        "paymentCode" to fixedCode,
+                        "fixedVaNumber" to fixedVa,
+                        "fixedVaChannel" to fixedChannel,
+                        "fixedQrPayload" to fixedQr,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+                .awaitOfflineSafe()
+        }
+    }
+
+    /**
+     * Permanently locks a real Midtrans Virtual Account number returned by Midtrans Core API
+     * onto the customer record when the customer currently only has an empty or placeholder VA.
+     * Once locked to a real Midtrans VA, it is never overwritten so each customer keeps a fixed VA.
+     */
+    suspend fun lockCustomerRealMidtransVaIfPlaceholder(
+        workspaceId: String,
+        customer: Customer,
+        realVaNumber: String,
+        channelCode: String
+    ) {
+        val cleanVa = realVaNumber.trim().take(64)
+        if (workspaceId.isBlank() || customer.id.isBlank()) return
+        if (!CustomerPaymentCodeUtils.hasRealMidtransVa(cleanVa)) return
+        if (CustomerPaymentCodeUtils.hasRealMidtransVa(customer.fixedVaNumber)) return
+        runCatching {
+            val resolvedChannel = CustomerPaymentCodeUtils.resolveCustomerFixedVaChannel(channelCode)
+            db.collection("users").document(workspaceId)
+                .collection("customers").document(customer.id)
+                .update(
+                    mapOf(
+                        "fixedVaNumber" to cleanVa,
+                        "fixedVaChannel" to resolvedChannel,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+                .awaitOfflineSafe()
+        }
+    }
+
+    /**
+     * Atomically & idempotently marks a Midtrans transaction as settled and records the corresponding
+     * installment payment on [credit], using a deterministic `mt_<orderId>` payment document ID so
+     * repeated status polls never double-credit the same order.
+     */
+    suspend fun markMidtransSettledAndRecordInstallment(
+        userId: String,
+        ownerAccountId: String,
+        tx: MidtransTransaction,
+        credit: CreditContract,
+        finalStatus: MidtransTransactionStatus,
+        midtransTransactionId: String = "",
+        recordedByAccountId: String = "",
+        actorNameOverride: String = ""
+    ): Result<CashflowEntry> {
+        val docId = tx.id.ifBlank { tx.orderId }.take(128)
+        val deterministicPaymentId = "mt_${tx.orderId}".take(128)
+        val path = "users/$userId/midtransTransactions/$docId"
+        return try {
+            val actorUid = requireSignedInUid()
+            val actorName = currentActorName(actorNameOverride)
+            require(userId.isNotBlank() && docId.isNotBlank())
+            val userRef = db.collection("users").document(userId)
+            val txRef = userRef.collection("midtransTransactions").document(docId)
+            val paymentRef = userRef.collection("payments").document(deterministicPaymentId)
+            val creditRef = userRef.collection("credits").document(credit.id)
+
+            // Idempotency guard: if payment doc already exists (in cache or server), return it directly
+            val existingPaySnap = withTimeoutOrNull(450L) {
+                runCatching { paymentRef.get(Source.CACHE).await() }.getOrNull()
+                    ?.takeIf { it.exists() }
+                    ?: runCatching { paymentRef.get().await() }.getOrNull()
+            }
+            if (existingPaySnap != null && existingPaySnap.exists()) {
+                val existingEntry = existingPaySnap.toObject(CashflowEntry::class.java)
+                if (existingEntry != null) {
+                    val now = System.currentTimeMillis()
+                    runCatching {
+                        txRef.update(
+                            mapOf(
+                                "status" to finalStatus.name,
+                                "settledRecorded" to true,
+                                "settledPaymentId" to deterministicPaymentId,
+                                "settledAtMillis" to (tx.settledAtMillis.takeIf { it > 0L } ?: now),
+                                "updatedAtMillis" to now,
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        ).awaitOfflineSafe()
+                    }
+                    return Result.success(existingEntry)
+                }
+            }
+
+            require(credit.statusEnum() != CreditStatus.PAID_OFF) { "Kredit ini sudah lunas." }
+            val netInstallment = tx.resolvedNetAmount()
+            val adminFee = tx.resolvedAdminFeeAmount()
+            val effectiveAmount = netInstallment.coerceAtMost(credit.remainingBalance.coerceAtLeast(1L))
+            val newPaidAmount = credit.paidInstallmentsAmount + effectiveAmount
+            val newRemaining = (credit.remainingBalance - effectiveAmount).coerceAtLeast(0L)
+            val newPaidCount = (credit.paidInstallments + 1L).coerceAtMost(credit.totalInstallments)
+            val newStatus = if (newRemaining == 0L) CreditStatus.PAID_OFF else CreditStatus.ACTIVE
+            val nextDue = if (newStatus == CreditStatus.PAID_OFF) {
+                credit.nextDueDateMillis
+            } else {
+                val baseDue = maxOf(credit.nextDueDateMillis, System.currentTimeMillis() - 86400000L)
+                computeNextDueDateMillis(baseDue, credit.frequencyEnum(), 1)
+            }
+
+            val creditMode = credit.appModeEnum()
+            val isHutang = credit.isHutang() || creditMode == AppOperatingMode.HUTANG_PIUTANG
+            val receiptNo = FormatUtils.generateReceiptNumber(if (isHutang) "HP" else "KW")
+            val paidAt = System.currentTimeMillis()
+            val cleanNotes = com.bukukredit.bukukredit.util.MidtransFeeCalculator.formatReceiptSettlementNote(
+                userNotes = tx.notes,
+                channelLabel = tx.channelEnum().label,
+                netAmount = effectiveAmount,
+                adminFeeAmount = adminFee
+            )
+            val resolvedFinalDue = credit.effectiveFinalDueDateMillis()
+            val effectiveOwner = credit.ownerAccountId.ifBlank { ownerAccountId }
+            val effectiveRegion = RegionCatalog.normalizeCode(credit.regionCode)
+            val safePayCode = tx.customerPaymentCode.trim().take(40)
+            val safeOrderId = tx.orderId.trim().take(60)
+            val methodToRecord = tx.paymentMethodEnum()
+
+            val batch = db.batch()
+            batch.update(
+                creditRef,
+                mapOf(
+                    "paidInstallments" to newPaidCount,
+                    "paidInstallmentsAmount" to newPaidAmount,
+                    "remainingBalance" to newRemaining,
+                    "nextDueDateMillis" to nextDue,
+                    "status" to newStatus.name,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            )
+            batch.set(
+                paymentRef,
+                mapOf(
+                    "userId" to userId,
+                    "ownerAccountId" to effectiveOwner.take(128),
+                    "appMode" to creditMode.name,
+                    "regionCode" to effectiveRegion,
+                    "receiptNumber" to receiptNo,
+                    "entryType" to EntryType.INSTALLMENT.name,
+                    "direction" to CashDirection.IN.name,
+                    "creditId" to credit.id,
+                    "customerId" to credit.customerId,
+                    "customerName" to credit.customerName.take(80),
+                    "productName" to credit.productName.take(100),
+                    "installmentNumber" to newPaidCount,
+                    "totalInstallments" to credit.totalInstallments,
+                    "amount" to effectiveAmount,
+                    "remainingAfterPayment" to newRemaining,
+                    "paymentMethod" to methodToRecord.name,
+                    "customerPaymentCode" to safePayCode,
+                    "midtransOrderId" to safeOrderId,
+                    "notes" to cleanNotes,
+                    "paidAtMillis" to paidAt,
+                    "nextDueDateMillis" to if (newRemaining > 0L) nextDue else 0L,
+                    "finalDueDateMillis" to resolvedFinalDue,
+                    "recordedByUid" to actorUid,
+                    "recordedByAccountId" to recordedByAccountId.take(128),
+                    "recordedByName" to actorName,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            )
+            val txUpdates = mutableMapOf<String, Any>(
+                "status" to finalStatus.name,
+                "settledRecorded" to true,
+                "settledPaymentId" to deterministicPaymentId,
+                "settledAtMillis" to paidAt,
+                "updatedAtMillis" to paidAt,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            if (midtransTransactionId.isNotBlank()) {
+                txUpdates["midtransTransactionId"] = midtransTransactionId.take(80)
+            }
+            batch.update(txRef, txUpdates)
+            batch.commit().awaitOfflineSafe()
+
+            Result.success(
+                CashflowEntry(
+                    id = deterministicPaymentId,
+                    userId = userId,
+                    ownerAccountId = effectiveOwner,
+                    appMode = creditMode.name,
+                    regionCode = effectiveRegion,
+                    receiptNumber = receiptNo,
+                    entryType = EntryType.INSTALLMENT.name,
+                    direction = CashDirection.IN.name,
+                    creditId = credit.id,
+                    customerId = credit.customerId,
+                    customerName = credit.customerName,
+                    productName = credit.productName,
+                    installmentNumber = newPaidCount,
+                    totalInstallments = credit.totalInstallments,
+                    amount = effectiveAmount,
+                    remainingAfterPayment = newRemaining,
+                    paymentMethod = methodToRecord.name,
+                    customerPaymentCode = safePayCode,
+                    midtransOrderId = safeOrderId,
                     notes = cleanNotes,
                     paidAtMillis = paidAt,
                     nextDueDateMillis = if (newRemaining > 0L) nextDue else 0L,
@@ -2145,6 +2279,8 @@ class BukuKreditRepository(
                     "amount" to amount,
                     "remainingAfterPayment" to 0L,
                     "paymentMethod" to paymentMethod.name,
+                    "customerPaymentCode" to "",
+                    "midtransOrderId" to "",
                     "notes" to cleanNotes,
                     "paidAtMillis" to paidAtMillis,
                     "recordedByUid" to actorUid,
@@ -3004,6 +3140,10 @@ class BukuKreditRepository(
                 put("facePhotoBase64", c.facePhotoBase64)
                 put("ktpPhotoBase64", c.ktpPhotoBase64)
                 put("signatureBase64", c.signatureBase64)
+                put("paymentCode", c.paymentCode)
+                put("fixedVaNumber", c.fixedVaNumber)
+                put("fixedVaChannel", c.fixedVaChannel)
+                put("fixedQrPayload", c.fixedQrPayload)
             })
         }
         root.put("customers", custArr)
@@ -3090,6 +3230,8 @@ class BukuKreditRepository(
                 put("amount", py.amount)
                 put("remainingAfterPayment", py.remainingAfterPayment)
                 put("paymentMethod", py.paymentMethod)
+                put("customerPaymentCode", py.customerPaymentCode)
+                put("midtransOrderId", py.midtransOrderId)
                 put("notes", py.notes)
                 put("paidAtMillis", py.paidAtMillis)
                 put("nextDueDateMillis", py.nextDueDateMillis)
@@ -3146,13 +3288,39 @@ class BukuKreditRepository(
             for (i in 0 until custArr.length()) {
                 val obj = custArr.getJSONObject(i)
                 val id = obj.optString("id").takeIf { it.matches(Regex("^[a-zA-Z0-9_\\-]{1,128}$")) } ?: continue
+                val restoredMode = AppOperatingMode.fromRaw(obj.optString("appMode", AppOperatingMode.KREDIT.name))
+                val restoredPayCode = CustomerPaymentCodeUtils.resolveCustomerPaymentCode(
+                    workspaceId = userId,
+                    customerId = id,
+                    appMode = restoredMode,
+                    existingCode = obj.optString("paymentCode", "")
+                )
+                val restoredName = obj.optString("name", "Pelanggan").ifBlank { "Pelanggan" }.take(80)
+                val restoredFixedVa = CustomerPaymentCodeUtils.resolveCustomerFixedVaNumber(
+                    workspaceId = userId,
+                    customerId = id,
+                    appMode = restoredMode,
+                    existingFixedVa = obj.optString("fixedVaNumber", "")
+                )
+                val restoredFixedChannel = CustomerPaymentCodeUtils.resolveCustomerFixedVaChannel(
+                    existingChannel = obj.optString("fixedVaChannel", "")
+                )
+                val restoredFixedQr = CustomerPaymentCodeUtils.resolveCustomerFixedQrPayload(
+                    workspaceId = userId,
+                    customerId = id,
+                    appMode = restoredMode,
+                    existingPaymentCode = restoredPayCode,
+                    existingFixedVa = restoredFixedVa,
+                    customerName = restoredName,
+                    existingFixedQr = obj.optString("fixedQrPayload", "")
+                )
                 pendingOps.add(
                     userRef.collection("customers").document(id) to mapOf(
                         "userId" to userId,
                         "ownerAccountId" to obj.optString("ownerAccountId", "").take(128),
-                        "appMode" to AppOperatingMode.fromRaw(obj.optString("appMode", AppOperatingMode.KREDIT.name)).name,
+                        "appMode" to restoredMode.name,
                         "regionCode" to RegionCatalog.normalizeCode(obj.optString("regionCode", "")),
-                        "name" to obj.optString("name", "Pelanggan").ifBlank { "Pelanggan" }.take(80),
+                        "name" to restoredName,
                         "ktpNumber" to obj.optString("ktpNumber", "").take(32),
                         "phone" to obj.optString("phone", "").take(30),
                         "address" to obj.optString("address", "").take(200),
@@ -3160,6 +3328,10 @@ class BukuKreditRepository(
                         "facePhotoBase64" to obj.optString("facePhotoBase64", "").take(250_000),
                         "ktpPhotoBase64" to obj.optString("ktpPhotoBase64", "").take(300_000),
                         "signatureBase64" to obj.optString("signatureBase64", "").take(120_000),
+                        "paymentCode" to restoredPayCode,
+                        "fixedVaNumber" to restoredFixedVa,
+                        "fixedVaChannel" to restoredFixedChannel,
+                        "fixedQrPayload" to restoredFixedQr,
                         "createdAt" to FieldValue.serverTimestamp(),
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
@@ -3272,6 +3444,8 @@ class BukuKreditRepository(
                         "amount" to obj.optLong("amount", 1L).coerceAtLeast(1L),
                         "remainingAfterPayment" to obj.optLong("remainingAfterPayment", 0L).coerceAtLeast(0L),
                         "paymentMethod" to PaymentMethod.fromRaw(obj.optString("paymentMethod")).name,
+                        "customerPaymentCode" to obj.optString("customerPaymentCode", "").take(40),
+                        "midtransOrderId" to obj.optString("midtransOrderId", "").take(60),
                         "notes" to obj.optString("notes", "").take(200),
                         "paidAtMillis" to obj.optLong("paidAtMillis", System.currentTimeMillis()).coerceAtLeast(1L),
                         "nextDueDateMillis" to obj.optLong("nextDueDateMillis", 0L).coerceAtLeast(0L),

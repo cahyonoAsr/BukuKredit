@@ -21,15 +21,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.automirrored.rounded.ReceiptLong
 import androidx.compose.material.icons.rounded.AccountBalanceWallet
 import androidx.compose.material.icons.rounded.Add
@@ -37,22 +33,18 @@ import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Badge
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.CloudDone
-import androidx.compose.material.icons.rounded.CloudOff
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Inventory2
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.LocationOn
 import androidx.compose.material.icons.rounded.Loyalty
 import androidx.compose.material.icons.rounded.People
-import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Percent
 import androidx.compose.material.icons.rounded.Phone
-import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Sell
 import androidx.compose.material.icons.rounded.Share
-import androidx.compose.material.icons.rounded.Storefront
 import androidx.compose.material.icons.rounded.WarningAmber
 import com.bukukredit.bukukredit.ui.theme.MonetAlertDialog as AlertDialog
 import androidx.compose.material3.Button
@@ -119,7 +111,6 @@ import com.bukukredit.bukukredit.ui.theme.JetBrainsMonoFontFamily
 import com.bukukredit.bukukredit.ui.theme.LocalAppAppearance
 import com.bukukredit.bukukredit.ui.theme.LocalBottomNavOverlayClearance
 import com.bukukredit.bukukredit.ui.theme.PackButtonIcon
-import androidx.compose.runtime.snapshotFlow
 import com.bukukredit.bukukredit.ui.theme.buildSubSectionTransition
 import com.bukukredit.bukukredit.ui.theme.cardBorderForAppearance
 import com.bukukredit.bukukredit.ui.theme.rememberSmoothVerticalFlingBehavior
@@ -127,7 +118,6 @@ import com.bukukredit.bukukredit.ui.theme.tactilePressScale
 import android.graphics.BitmapFactory
 import android.util.Base64
 import com.bukukredit.bukukredit.service.AppIntelligenceGuardian
-import com.bukukredit.bukukredit.service.MlKitDocumentScanner
 import com.bukukredit.bukukredit.util.CustomerMediaUtils
 import com.bukukredit.bukukredit.util.InputSanitizer
 import com.bukukredit.bukukredit.util.rememberDecodedImageBitmap
@@ -137,37 +127,9 @@ import kotlin.math.roundToLong
 
 import com.bukukredit.bukukredit.data.model.CustomerIdentityValidationResult
 import com.bukukredit.bukukredit.data.model.CustomerIdentityValidator
-import com.bukukredit.bukukredit.data.model.CustomerPortalAccount
-import com.bukukredit.bukukredit.data.model.CustomerPortalStatus
 import com.bukukredit.bukukredit.data.model.RegisteredIdentityEntry
-import com.bukukredit.bukukredit.data.model.RegisteredIdentityRole
-import com.bukukredit.bukukredit.ui.theme.LedgerTokens
 
-val LocalActivePortalStoreCode = compositionLocalOf { "" }
-val LocalWorkspacePortalAccounts = compositionLocalOf<List<CustomerPortalAccount>> { emptyList() }
 val LocalRegisteredIdentities = compositionLocalOf<List<RegisteredIdentityEntry>> { emptyList() }
-
-internal fun isCustomerOnlinePortalActive(
-    customer: Customer,
-    portalAccounts: List<CustomerPortalAccount>
-): Boolean {
-    val cleanEmail = customer.googleEmail.trim().lowercase()
-    val cleanUid = customer.googleUid.trim().ifBlank {
-        when {
-            customer.id.startsWith("portal_kredit_") -> customer.id.removePrefix("portal_kredit_").trim()
-            customer.id.startsWith("portal_hutang_") -> customer.id.removePrefix("portal_hutang_").trim()
-            else -> ""
-        }
-    }
-    val hasActivePortalAccount = portalAccounts.any { acc ->
-        acc.portalStatusEnum() != CustomerPortalStatus.REMOVED && (
-            (cleanUid.isNotBlank() && acc.uid == cleanUid) ||
-                acc.linkedCustomerId == customer.id ||
-                (cleanEmail.isNotBlank() && acc.email.equals(cleanEmail, ignoreCase = true))
-            )
-    }
-    return hasActivePortalAccount || (cleanEmail.isNotBlank() && customer.onlinePortalEnabled)
-}
 
 @Composable
 fun CatalogScreen(
@@ -183,9 +145,7 @@ fun CatalogScreen(
         facePhotoBase64: String,
         ktpPhotoBase64: String,
         signatureBase64: String,
-        regionCode: String,
-        googleEmail: String,
-        creditLimitRupiah: Long
+        regionCode: String
     ) -> Unit,
     onDeleteCustomer: (String) -> Unit,
     onSaveProduct: (
@@ -200,15 +160,10 @@ fun CatalogScreen(
     ) -> Unit,
     onDeleteProduct: (String) -> Unit,
     onStartCreditForCustomer: (Customer) -> Unit,
-    onStartCreditForProduct: (ProductItem) -> Unit,
-    onOpenCustomerInPortal: (Customer) -> Unit = {},
-    onOpenAiBusinessHub: (AiBusinessHubTab) -> Unit = {},
-    onOpenUxStudio: (AiUxStudioTab) -> Unit = {}
+    onStartCreditForProduct: (ProductItem) -> Unit
 ) {
     val isHutangMode = data.appMode == AppOperatingMode.HUTANG_PIUTANG
-    val workspacePortalAccounts = LocalWorkspacePortalAccounts.current
     var selectedTab by remember { mutableIntStateOf(0) } // 0 = Pelanggan/Debitur, 1 = Barang/Paket Pinjaman
-    var portalOnlineFilter by remember { mutableIntStateOf(0) } // 0 = Semua, 1 = Portal Online, 2 = Tidak Online
     var searchQuery by remember { mutableStateOf("") }
     var debouncedQuery by remember { mutableStateOf("") }
     LaunchedEffect(searchQuery) {
@@ -222,34 +177,21 @@ fun CatalogScreen(
 
     var customerDialogTarget by remember { mutableStateOf<Customer?>(null) }
     var showAddCustomer by remember { mutableStateOf(false) }
-    var kycViewerTarget by remember { mutableStateOf<Customer?>(null) }
+    var customerDetailTarget by remember { mutableStateOf<Customer?>(null) }
     var deleteCustomerTarget by remember { mutableStateOf<Customer?>(null) }
 
     var productDialogTarget by remember { mutableStateOf<ProductItem?>(null) }
     var showAddProduct by remember { mutableStateOf(false) }
+    var productDetailTarget by remember { mutableStateOf<ProductItem?>(null) }
     var deleteProductTarget by remember { mutableStateOf<ProductItem?>(null) }
 
-    val onlinePortalIds = remember(data.customers, workspacePortalAccounts) {
-        data.customers.filter { isCustomerOnlinePortalActive(it, workspacePortalAccounts) }
-            .map { it.id }
-            .toSet()
-    }
-    val onlineCount = onlinePortalIds.size
-    val offlineCount = (data.customers.size - onlineCount).coerceAtLeast(0)
-
-    val filteredCustomers = remember(data.customers, debouncedQuery, portalOnlineFilter, onlinePortalIds) {
-        val byQuery = if (debouncedQuery.isBlank()) data.customers
+    val filteredCustomers = remember(data.customers, debouncedQuery) {
+        if (debouncedQuery.isBlank()) data.customers
         else data.customers.filter {
             it.name.contains(debouncedQuery, ignoreCase = true) ||
                 it.ktpNumber.contains(debouncedQuery, ignoreCase = true) ||
                 it.phone.contains(debouncedQuery, ignoreCase = true) ||
-                it.address.contains(debouncedQuery, ignoreCase = true) ||
-                it.googleEmail.contains(debouncedQuery, ignoreCase = true)
-        }
-        when (portalOnlineFilter) {
-            1 -> byQuery.filter { it.id in onlinePortalIds }
-            2 -> byQuery.filter { it.id !in onlinePortalIds }
-            else -> byQuery
+                it.address.contains(debouncedQuery, ignoreCase = true)
         }
     }
 
@@ -268,10 +210,10 @@ fun CatalogScreen(
     val canDelete = data.permissions.canDeleteRecords
 
     val catalogAppearance = LocalAppAppearance.current
-    val customerListState = rememberLazyListState()
-    val productListState = rememberLazyListState()
-    val activeListState = if (selectedTab == 0) customerListState else productListState
-    BindScrollPerformanceGate(activeListState)
+    val customerScrollState = rememberScrollState()
+    val productScrollState = rememberScrollState()
+    val activeScrollState = if (selectedTab == 0) customerScrollState else productScrollState
+    BindScrollPerformanceGate(activeScrollState)
 
     var pageSize by remember { mutableIntStateOf(DEFAULT_DATA_PAGE_SIZE) }
     var customerVisibleLimit by remember(debouncedQuery, data.appMode, pageSize) {
@@ -298,29 +240,6 @@ fun CatalogScreen(
     val visibleProducts = remember(filteredProducts, productVisibleLimit, pageSize) {
         if (pageSize == Int.MAX_VALUE || filteredProducts.size <= productVisibleLimit) filteredProducts
         else filteredProducts.take(productVisibleLimit)
-    }
-
-    // Seamless continuous vertical scroll prefetch for both Pelanggan and Barang lists
-    val prefetchItems = com.bukukredit.bukukredit.data.preferences.LocalGestureScrollPreferences.current.autoPrefetchThresholdItems
-        .coerceIn(1, 30)
-    LaunchedEffect(activeListState, selectedTab, pageSize, filteredCustomers.size, filteredProducts.size, prefetchItems) {
-        if (pageSize == Int.MAX_VALUE) return@LaunchedEffect
-        snapshotFlow {
-            val lastIdx = activeListState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
-            lastIdx
-        }.collect { lastIdx ->
-            if (selectedTab == 0) {
-                val currentLimit = customerVisibleLimit
-                if (filteredCustomers.size > currentLimit && lastIdx >= (currentLimit - prefetchItems).coerceAtLeast(0)) {
-                    customerVisibleLimit = (currentLimit + pageSize).coerceAtMost(filteredCustomers.size)
-                }
-            } else {
-                val currentLimit = productVisibleLimit
-                if (filteredProducts.size > currentLimit && lastIdx >= (currentLimit - prefetchItems).coerceAtLeast(0)) {
-                    productVisibleLimit = (currentLimit + pageSize).coerceAtMost(filteredProducts.size)
-                }
-            }
-        }
     }
 
     val bottomClearance = LocalBottomNavOverlayClearance.current
@@ -378,243 +297,114 @@ fun CatalogScreen(
                 72.dp
             }
 
-            val catalogAiAccess = LocalAiFeatureAccess.current
             Box(modifier = Modifier.fillMaxSize()) {
-                LazyColumn(
-                    state = activeListState,
-                    flingBehavior = rememberSmoothVerticalFlingBehavior(),
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(
-                        start = 16.dp,
-                        end = 16.dp,
-                        top = listTopPadding,
-                        bottom = bottomClearance + 84.dp
-                    ),
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .verticalScroll(
+                            state = activeScrollState,
+                            flingBehavior = rememberSmoothVerticalFlingBehavior()
+                        )
+                        .padding(
+                            start = 16.dp,
+                            end = 16.dp,
+                            top = listTopPadding,
+                            bottom = bottomClearance + 84.dp
+                        ),
                     verticalArrangement = Arrangement.spacedBy(catalogAppearance.layoutDensity.itemSpacingDp.dp)
                 ) {
                     if (!canAddCustomer && !canManageProducts) {
-                        item(key = "catalog_readonly_banner", contentType = "readonly_banner") {
-                            Surface(
-                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                shape = RoundedCornerShape(10.dp),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Text(
-                                    text = if (isHutangMode) {
-                                        "Mode ${data.currentRole.labelId}: hanya melihat data debitur & paket pinjaman."
-                                    } else {
-                                        "Mode ${data.currentRole.labelId}: hanya melihat data pelanggan & katalog barang."
-                                    },
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
-                                )
-                            }
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = if (isHutangMode) {
+                                    "Mode ${data.currentRole.labelId}: hanya melihat data debitur & paket pinjaman."
+                                } else {
+                                    "Mode ${data.currentRole.labelId}: hanya melihat data pelanggan & katalog barang."
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                            )
                         }
                     }
 
                     if (selectedTab == 0) {
-                        val allowLoyalty = catalogAiAccess.isEnabled(com.bukukredit.bukukredit.data.model.AiManagedFeature.AI_LOYALTY_PRICING)
-                        val allowCleaner = catalogAiAccess.isEnabled(com.bukukredit.bukukredit.data.model.AiManagedFeature.AI_UX_STUDIO_HUB)
-                        if (allowLoyalty || allowCleaner) {
-                            item(key = "catalog_ai_loyalty_banner", contentType = "ai_banner") {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    if (allowLoyalty) {
-                                        FilledTonalButton(
-                                            onClick = { onOpenAiBusinessHub(AiBusinessHubTab.LOYALTY_REPEAT) },
-                                            shape = RoundedCornerShape(12.dp),
-                                            modifier = Modifier
-                                                .weight(1f)
-                                                .height(46.dp)
-                                                .testTag("catalog_ai_loyalty_button")
-                                        ) {
-                                            Icon(Icons.Rounded.Loyalty, contentDescription = null, modifier = Modifier.size(16.dp))
-                                            Spacer(modifier = Modifier.width(6.dp))
-                                            Text("Loyal AI", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                        }
-                                    }
-                                    if (allowCleaner) {
-                                        OutlinedButton(
-                                            onClick = { onOpenUxStudio(AiUxStudioTab.DATA_CLEANER) },
-                                            shape = RoundedCornerShape(12.dp),
-                                            modifier = Modifier
-                                                .weight(1f)
-                                                .height(46.dp)
-                                                .testTag("catalog_ai_data_cleaner_button")
-                                        ) {
-                                            Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
-                                            Spacer(modifier = Modifier.width(6.dp))
-                                            Text("Rapikan Data", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                        }
-                                    }
+                        if (filteredCustomers.isEmpty()) {
+                            EmptyCatalogState(
+                                icon = Icons.Rounded.People,
+                                title = if (isHutangMode) "Belum ada data debitur" else "Belum ada data pelanggan",
+                                subtitle = if (isHutangMode) {
+                                    "Tambahkan data debitur lengkap dengan No. KTP, WA, alamat, dan berkas verifikasi."
+                                } else {
+                                    "Tambahkan data pelanggan lengkap dengan No. KTP, WA, alamat, dan berkas verifikasi."
+                                }
+                            )
+                        } else {
+                            visibleCustomers.forEach { customer ->
+                                key("cust_${customer.id}") {
+                                    val activeCount = activeCreditsByCustomerId[customer.id] ?: 0
+                                    val ownerLabel = if (data.currentRole == WorkspaceRole.SUPER_USER) {
+                                        data.ownerNamesByAccountId[customer.ownerAccountId]
+                                            ?: if (customer.ownerAccountId.isBlank()) "Super User" else null
+                                    } else null
+                                    CustomerCard(
+                                        customer = customer,
+                                        isHutangMode = isHutangMode,
+                                        activeCreditsCount = activeCount,
+                                        ownerLabel = ownerLabel,
+                                        availableRegions = data.availableRegions,
+                                        onViewDetail = { customerDetailTarget = customer }
+                                    )
                                 }
                             }
-                        }
-                        item(key = "catalog_portal_status_filter", contentType = "portal_filter") {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                androidx.compose.material3.FilterChip(
-                                    selected = portalOnlineFilter == 0,
-                                    onClick = { portalOnlineFilter = 0 },
-                                    label = { Text("Semua (${data.customers.size})", maxLines = 1) },
-                                    modifier = Modifier.testTag("catalog_filter_portal_all")
-                                )
-                                androidx.compose.material3.FilterChip(
-                                    selected = portalOnlineFilter == 1,
-                                    onClick = { portalOnlineFilter = 1 },
-                                    label = { Text("Portal Online ($onlineCount)", maxLines = 1) },
-                                    modifier = Modifier.testTag("catalog_filter_portal_online")
-                                )
-                                androidx.compose.material3.FilterChip(
-                                    selected = portalOnlineFilter == 2,
-                                    onClick = { portalOnlineFilter = 2 },
-                                    label = { Text("Tidak Online ($offlineCount)", maxLines = 1) },
-                                    modifier = Modifier.testTag("catalog_filter_portal_offline")
-                                )
-                            }
-                        }
-                        if (filteredCustomers.isEmpty()) {
-                            item(key = "catalog_customers_empty", contentType = "empty") {
-                                EmptyCatalogState(
-                                    icon = Icons.Rounded.People,
-                                    title = if (isHutangMode) "Belum ada data debitur" else "Belum ada data pelanggan",
-                                    subtitle = if (isHutangMode) {
-                                        "Tambahkan data debitur lengkap dengan No. KTP, WA, alamat, dan berkas verifikasi."
-                                    } else {
-                                        "Tambahkan data pelanggan lengkap dengan No. KTP, WA, alamat, dan berkas verifikasi."
-                                    }
-                                )
-                            }
-                        } else {
-                            items(
-                                items = visibleCustomers,
-                                key = { "cust_${it.id}" },
-                                contentType = { "customer_card" }
-                            ) { customer ->
-                                val activeCount = activeCreditsByCustomerId[customer.id] ?: 0
-                                val isOnlinePortal = customer.id in onlinePortalIds
-                                val ownerLabel = if (data.currentRole == WorkspaceRole.SUPER_USER) {
-                                    data.ownerNamesByAccountId[customer.ownerAccountId]
-                                        ?: if (customer.ownerAccountId.isBlank()) "Super User" else null
-                                } else null
-                                CustomerCard(
-                                    customer = customer,
-                                    isHutangMode = isHutangMode,
-                                    isPortalOnline = isOnlinePortal,
-                                    activeCreditsCount = activeCount,
-                                    ownerLabel = ownerLabel,
-                                    availableRegions = data.availableRegions,
-                                    canEdit = canEditCustomer,
-                                    canCreateCredit = canCreateCredit,
-                                    canDelete = canDelete,
-                                    onOpenCustomerPortal = { onOpenCustomerInPortal(customer) },
-                                    onViewKyc = { kycViewerTarget = customer },
-                                    onStartCredit = { onStartCreditForCustomer(customer) },
-                                    onEdit = { customerDialogTarget = customer },
-                                    onRequestDelete = { deleteCustomerTarget = customer }
-                                )
-                            }
                             if (pageSize != Int.MAX_VALUE && filteredCustomers.size > customerVisibleLimit) {
-                                item(key = "catalog_customers_load_more", contentType = "load_more") {
-                                    OutlinedButton(
-                                        onClick = { customerVisibleLimit += pageSize },
-                                        shape = RoundedCornerShape(12.dp),
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .height(48.dp)
-                                            .testTag("catalog_customers_load_more")
-                                    ) {
-                                        Text("Tampilkan lebih banyak (${filteredCustomers.size - customerVisibleLimit} lagi)")
-                                    }
+                                OutlinedButton(
+                                    onClick = { customerVisibleLimit += pageSize },
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(48.dp)
+                                        .testTag("catalog_customers_load_more")
+                                ) {
+                                    Text("Tampilkan lebih banyak (${filteredCustomers.size - customerVisibleLimit} lagi)")
                                 }
                             }
                         }
                     } else {
-                        val allowPricing = catalogAiAccess.isEnabled(com.bukukredit.bukukredit.data.model.AiManagedFeature.AI_LOYALTY_PRICING)
-                        val allowPromo = catalogAiAccess.isEnabled(com.bukukredit.bukukredit.data.model.AiManagedFeature.AI_UX_STUDIO_HUB)
-                        if (allowPricing || allowPromo) {
-                            item(key = "catalog_ai_pricing_banner", contentType = "ai_banner") {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    if (allowPricing) {
-                                        FilledTonalButton(
-                                            onClick = { onOpenAiBusinessHub(AiBusinessHubTab.CATALOG_PRICING) },
-                                            shape = RoundedCornerShape(12.dp),
-                                            modifier = Modifier
-                                                .weight(1f)
-                                                .height(46.dp)
-                                                .testTag("catalog_ai_pricing_button")
-                                        ) {
-                                            Icon(Icons.Rounded.Sell, contentDescription = null, modifier = Modifier.size(16.dp))
-                                            Spacer(modifier = Modifier.width(6.dp))
-                                            Text("Analisa Harga AI", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                        }
-                                    }
-                                    if (allowPromo) {
-                                        OutlinedButton(
-                                            onClick = { onOpenUxStudio(AiUxStudioTab.PROMO_CARD) },
-                                            shape = RoundedCornerShape(12.dp),
-                                            modifier = Modifier
-                                                .weight(1f)
-                                                .height(46.dp)
-                                                .testTag("catalog_ai_promo_wa_button")
-                                        ) {
-                                            Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.size(16.dp))
-                                            Spacer(modifier = Modifier.width(6.dp))
-                                            Text("Kartu Promo WA", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                        }
-                                    }
+                        if (filteredProducts.isEmpty()) {
+                            EmptyCatalogState(
+                                icon = if (isHutangMode) Icons.Rounded.AccountBalanceWallet else Icons.Rounded.Inventory2,
+                                title = if (isHutangMode) "Belum ada paket pinjaman" else "Belum ada barang di katalog",
+                                subtitle = if (isHutangMode) {
+                                    "Tambahkan paket pinjaman (Harian, Mingguan, Bulanan) beserta pokok & jasa untuk pencatatan cepat."
+                                } else {
+                                    "Tambahkan barang beserta foto, harga modal, dan persentase harga kredit."
+                                }
+                            )
+                        } else {
+                            visibleProducts.forEach { product ->
+                                key("prod_${product.id}") {
+                                    ProductCard(
+                                        product = product,
+                                        isHutangMode = isHutangMode,
+                                        onViewDetail = { productDetailTarget = product }
+                                    )
                                 }
                             }
-                        }
-                        if (filteredProducts.isEmpty()) {
-                            item(key = "catalog_products_empty", contentType = "empty") {
-                                EmptyCatalogState(
-                                    icon = if (isHutangMode) Icons.Rounded.AccountBalanceWallet else Icons.Rounded.Inventory2,
-                                    title = if (isHutangMode) "Belum ada paket pinjaman" else "Belum ada barang di katalog",
-                                    subtitle = if (isHutangMode) {
-                                        "Tambahkan paket pinjaman (Harian, Mingguan, Bulanan) beserta pokok & jasa untuk pencatatan cepat."
-                                    } else {
-                                        "Tambahkan barang beserta foto, harga modal, dan persentase harga kredit."
-                                    }
-                                )
-                            }
-                        } else {
-                            items(
-                                items = visibleProducts,
-                                key = { "prod_${it.id}" },
-                                contentType = { "product_card" }
-                            ) { product ->
-                                ProductCard(
-                                    product = product,
-                                    isHutangMode = isHutangMode,
-                                    canEdit = canManageProducts,
-                                    canCreateCredit = canCreateCredit,
-                                    canDelete = canDelete,
-                                    onStartCredit = { onStartCreditForProduct(product) },
-                                    onEdit = { productDialogTarget = product },
-                                    onRequestDelete = { deleteProductTarget = product }
-                                )
-                            }
                             if (pageSize != Int.MAX_VALUE && filteredProducts.size > productVisibleLimit) {
-                                item(key = "catalog_products_load_more", contentType = "load_more") {
-                                    OutlinedButton(
-                                        onClick = { productVisibleLimit += pageSize },
-                                        shape = RoundedCornerShape(12.dp),
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .height(48.dp)
-                                            .testTag("catalog_products_load_more")
-                                    ) {
-                                        Text("Tampilkan lebih banyak (${filteredProducts.size - productVisibleLimit} lagi)")
-                                    }
+                                OutlinedButton(
+                                    onClick = { productVisibleLimit += pageSize },
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(48.dp)
+                                        .testTag("catalog_products_load_more")
+                                ) {
+                                    Text("Tampilkan lebih banyak (${filteredProducts.size - productVisibleLimit} lagi)")
                                 }
                             }
                         }
@@ -676,22 +466,79 @@ fun CatalogScreen(
                 val id = customerDialogTarget?.id
                 showAddCustomer = false
                 customerDialogTarget = null
-                onSaveCustomer(id, name, ktpNumber, phone, address, notes, facePhoto, ktpPhoto, signature, regionCode, customerDialogTarget?.googleEmail.orEmpty(), customerDialogTarget?.creditLimitRupiah ?: 0L)
-            },
-            onSaveWithPortalFields = { name, ktpNumber, phone, address, notes, facePhoto, ktpPhoto, signature, regionCode, gEmail, limitRp ->
-                val id = customerDialogTarget?.id
-                showAddCustomer = false
-                customerDialogTarget = null
-                onSaveCustomer(id, name, ktpNumber, phone, address, notes, facePhoto, ktpPhoto, signature, regionCode, gEmail, limitRp)
+                onSaveCustomer(id, name, ktpNumber, phone, address, notes, facePhoto, ktpPhoto, signature, regionCode)
             }
         )
     }
 
-    kycViewerTarget?.let { target ->
+    customerDetailTarget?.let { target ->
         val latest = data.customers.find { it.id == target.id } ?: target
-        CustomerKycViewerDialog(
+        val customerCredits = remember(data.credits, latest.id) {
+            data.credits.filter { it.customerId == latest.id }
+        }
+        val activeCount = remember(customerCredits) {
+            customerCredits.count { it.statusEnum() == CreditStatus.ACTIVE }
+        }
+        val paidOffCount = remember(customerCredits) {
+            customerCredits.count { it.statusEnum() == CreditStatus.PAID_OFF }
+        }
+        val totalRemaining = remember(customerCredits) {
+            customerCredits.filter { it.statusEnum() == CreditStatus.ACTIVE }.sumOf { it.remainingBalance.coerceAtLeast(0L) }
+        }
+        val ownerLabel = if (data.currentRole == WorkspaceRole.SUPER_USER) {
+            data.ownerNamesByAccountId[latest.ownerAccountId]
+                ?: if (latest.ownerAccountId.isBlank()) "Super User" else null
+        } else null
+        CustomerFullDetailDialog(
             customer = latest,
-            onDismiss = { kycViewerTarget = null }
+            isHutangMode = isHutangMode,
+            activeCreditsCount = activeCount,
+            paidOffCreditsCount = paidOffCount,
+            totalRemainingBalance = totalRemaining,
+            ownerLabel = ownerLabel,
+            workspaceId = data.activeWorkspaceId,
+            canUseMidtrans = data.canUseMidtrans,
+            availableRegions = data.availableRegions,
+            canEdit = canEditCustomer,
+            canDelete = canDelete,
+            canCreateCredit = canCreateCredit,
+            onDismiss = { customerDetailTarget = null },
+            onEdit = {
+                customerDetailTarget = null
+                customerDialogTarget = latest
+            },
+            onRequestDelete = {
+                customerDetailTarget = null
+                deleteCustomerTarget = latest
+            },
+            onStartCredit = {
+                customerDetailTarget = null
+                onStartCreditForCustomer(latest)
+            }
+        )
+    }
+
+    productDetailTarget?.let { target ->
+        val latest = data.products.find { it.id == target.id } ?: target
+        ProductFullDetailDialog(
+            product = latest,
+            isHutangMode = isHutangMode,
+            canEdit = canManageProducts,
+            canDelete = canDelete,
+            canCreateCredit = canCreateCredit,
+            onDismiss = { productDetailTarget = null },
+            onEdit = {
+                productDetailTarget = null
+                productDialogTarget = latest
+            },
+            onRequestDelete = {
+                productDetailTarget = null
+                deleteProductTarget = latest
+            },
+            onStartCredit = {
+                productDetailTarget = null
+                onStartCreditForProduct(latest)
+            }
         )
     }
 
@@ -718,7 +565,7 @@ fun CatalogScreen(
             title = { Text(if (isHutangMode) "Hapus Debitur & Semua Riwayat?" else "Hapus Pelanggan & Semua Riwayat?") },
             text = {
                 Text(
-                    "Menghapus ${target.name} akan otomatis menghapus data di Mode Kredit & Hutang Piutang beserta SELURUH riwayat kontrak aktif/belum lunas, pembayaran, pengajuan online, dan perubahan biodata. Akun Mode Pelanggan juga akan otomatis keluar."
+                    "Menghapus ${target.name} akan otomatis menghapus data di Mode Kredit & Hutang Piutang beserta SELURUH riwayat kontrak aktif/belum lunas dan pembayaran."
                 )
             },
             confirmButton = {
@@ -766,219 +613,184 @@ fun CatalogScreen(
 private fun CustomerCard(
     customer: Customer,
     isHutangMode: Boolean = false,
-    isPortalOnline: Boolean = false,
     activeCreditsCount: Int,
     ownerLabel: String? = null,
     availableRegions: List<RegionItem> = RegionCatalog.defaultRegions,
-    canEdit: Boolean,
-    canCreateCredit: Boolean,
-    canDelete: Boolean,
-    onOpenCustomerPortal: () -> Unit = {},
-    onViewKyc: () -> Unit,
-    onStartCredit: () -> Unit,
-    onEdit: () -> Unit,
-    onRequestDelete: () -> Unit
+    onViewDetail: () -> Unit
 ) {
     val appearance = LocalAppAppearance.current
-    val hasContactDetails = customer.ktpNumber.isNotBlank() ||
-        customer.phone.isNotBlank() ||
-        customer.address.isNotBlank()
+    val hasRegionBadge = RegionCatalog.isAssigned(customer.regionCode)
+    val hasMetaRow = activeCreditsCount > 0 || hasRegionBadge || !ownerLabel.isNullOrBlank()
+    val hasKtpOrPhone = customer.ktpNumber.isNotBlank() || customer.phone.isNotBlank()
+    val hasAddress = customer.address.isNotBlank()
+    val hasBottomSection = hasKtpOrPhone || hasAddress
 
     Card(
+        onClick = onViewDetail,
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
         shape = MaterialTheme.shapes.medium,
         border = cardBorderForAppearance(appearance),
         elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
-        modifier = Modifier.fillMaxWidth()
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("customer_card_${customer.id}")
     ) {
-        Column(modifier = Modifier.fillMaxWidth().padding(appearance.layoutDensity.cardPaddingDp.dp)) {
-            // Top Row: Avatar + Clickable Name (opens Mode Pelanggan) + Portal Online / Tidak Online badge + Edit & Delete
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = appearance.layoutDensity.cardPaddingDp.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            // Top Horizontal Header: Avatar + Name & Meta Badges Row
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.Top
+                verticalAlignment = Alignment.CenterVertically
             ) {
                 CustomerAvatarThumb(
                     name = customer.name,
                     facePhotoBase64 = customer.facePhotoBase64,
-                    onClick = if (customer.kycCount() > 0) onViewKyc else null
+                    onClick = null
                 )
                 Spacer(modifier = Modifier.width(12.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
-                            .clickable(onClick = onOpenCustomerPortal)
-                            .padding(vertical = 2.dp)
-                            .testTag("open_customer_portal_${customer.id}")
-                    ) {
-                        Text(
-                            text = customer.name,
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.primary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false)
-                        )
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
-                            contentDescription = "Buka Mode Pelanggan untuk ${customer.name}",
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(14.dp)
-                        )
-                        if (activeCreditsCount > 0) {
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Surface(
-                                color = MaterialTheme.colorScheme.primaryContainer,
-                                shape = RoundedCornerShape(8.dp)
-                            ) {
-                                Text(
-                                    text = if (isHutangMode) "$activeCreditsCount hutang" else "$activeCreditsCount kredit",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                    maxLines = 1,
-                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
-                                )
-                            }
-                        }
-                    }
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Surface(
-                            color = if (isPortalOnline) {
-                                LedgerTokens.InflowGreen.copy(alpha = 0.16f)
-                            } else {
-                                MaterialTheme.colorScheme.surfaceContainerHighest
-                            },
-                            shape = RoundedCornerShape(6.dp),
-                            modifier = Modifier.testTag(
-                                if (isPortalOnline) "badge_portal_online_${customer.id}"
-                                else "badge_portal_offline_${customer.id}"
-                            )
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Text(
+                        text = customer.name,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.primary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    if (hasMetaRow) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                            ) {
-                                Icon(
-                                    imageVector = if (isPortalOnline) Icons.Rounded.CloudDone else Icons.Rounded.CloudOff,
-                                    contentDescription = null,
-                                    tint = if (isPortalOnline) LedgerTokens.InflowGreen else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(12.dp)
-                                )
-                                Text(
-                                    text = if (isPortalOnline) "Portal Online" else "Tidak Online",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = if (isPortalOnline) LedgerTokens.InflowGreen else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1
+                            if (activeCreditsCount > 0) {
+                                Surface(
+                                    color = MaterialTheme.colorScheme.primaryContainer,
+                                    shape = RoundedCornerShape(6.dp)
+                                ) {
+                                    Text(
+                                        text = if (isHutangMode) "$activeCreditsCount hutang" else "$activeCreditsCount kredit",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                        maxLines = 1,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                    )
+                                }
+                            }
+                            if (hasRegionBadge) {
+                                RegionBadgeChip(
+                                    regionCode = customer.regionCode,
+                                    regions = availableRegions,
+                                    compact = true
                                 )
                             }
-                        }
-                        val hasRegionBadge = RegionCatalog.isAssigned(customer.regionCode)
-                        if (hasRegionBadge) {
-                            RegionBadgeChip(
-                                regionCode = customer.regionCode,
-                                regions = availableRegions,
-                                compact = true
-                            )
-                        }
-                        if (!ownerLabel.isNullOrBlank()) {
-                            Surface(
-                                color = MaterialTheme.colorScheme.secondaryContainer,
-                                shape = RoundedCornerShape(6.dp)
-                            ) {
-                                Text(
-                                    text = "Milik: $ownerLabel",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                )
-                            }
-                        }
-                    }
-                }
-                if (canEdit || canDelete) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        if (canEdit) {
-                            IconButton(onClick = onEdit, modifier = Modifier.size(48.dp)) {
-                                Icon(
-                                    Icons.Rounded.Edit,
-                                    contentDescription = if (isHutangMode) "Edit debitur" else "Edit pelanggan"
-                                )
-                            }
-                        }
-                        if (canDelete) {
-                            IconButton(onClick = onRequestDelete, modifier = Modifier.size(48.dp)) {
-                                Icon(
-                                    Icons.Rounded.Delete,
-                                    contentDescription = if (isHutangMode) "Hapus debitur" else "Hapus pelanggan",
-                                    tint = MaterialTheme.colorScheme.error
-                                )
+                            if (!ownerLabel.isNullOrBlank()) {
+                                Surface(
+                                    color = MaterialTheme.colorScheme.secondaryContainer,
+                                    shape = RoundedCornerShape(6.dp),
+                                    modifier = Modifier.weight(1f, fill = false)
+                                ) {
+                                    Text(
+                                        text = "Milik: $ownerLabel",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                    )
+                                }
                             }
                         }
                     }
                 }
             }
 
-            // Middle Row: KTP, Phone & Address on left, Buat Cicilan button directly beneath Edit & Delete on right
-            if (hasContactDetails || canCreateCredit) {
-                Spacer(modifier = Modifier.height(6.dp))
-                Row(
+            // Bottom Horizontal Contact & Address Strip
+            if (hasBottomSection) {
+                HorizontalDivider(
+                    thickness = 0.75.dp,
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+                )
+                Column(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    Column(
-                        modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(2.dp)
-                    ) {
-                        if (customer.ktpNumber.isNotBlank()) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(
-                                    Icons.Rounded.Badge,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(13.dp)
-                                )
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text(
-                                    text = "KTP: ${customer.ktpNumber}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontFamily = JetBrainsMonoFontFamily,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
+                    if (hasKtpOrPhone) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            if (customer.ktpNumber.isNotBlank()) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.Badge,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(13.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(
+                                        text = customer.ktpNumber,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontFamily = JetBrainsMonoFontFamily,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            } else {
+                                Spacer(modifier = Modifier.weight(1f))
+                            }
+                            if (customer.phone.isNotBlank()) {
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(
+                                        Icons.Rounded.Phone,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(13.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(
+                                        text = customer.phone,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontFamily = JetBrainsMonoFontFamily,
+                                        fontWeight = FontWeight.Medium,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
                             }
                         }
-                        if (customer.phone.isNotBlank()) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(
-                                    Icons.Rounded.Phone,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(13.dp)
-                                )
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text(
-                                    text = customer.phone,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                        }
-                        if (customer.address.isNotBlank()) {
+                    }
+
+                    if (hasAddress) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                Icons.Rounded.LocationOn,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(13.dp)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
                             Text(
                                 text = customer.address,
                                 style = MaterialTheme.typography.bodySmall,
@@ -987,64 +799,9 @@ private fun CustomerCard(
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
-                        if (customer.creditLimitRupiah > 0L || customer.googleEmail.isNotBlank()) {
-                            Spacer(modifier = Modifier.height(3.dp))
-                            Surface(
-                                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.72f),
-                                shape = RoundedCornerShape(6.dp)
-                            ) {
-                                Text(
-                                    text = buildString {
-                                        if (customer.creditLimitRupiah > 0L) {
-                                            append("Limit Online: ${FormatUtils.formatRupiah(customer.creditLimitRupiah)}")
-                                        }
-                                        if (customer.googleEmail.isNotBlank()) {
-                                            if (isNotEmpty()) append(" • ")
-                                            append(customer.googleEmail)
-                                        }
-                                    },
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                )
-                            }
-                        }
-                    }
-                    if (canCreateCredit) {
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Button(
-                            onClick = onStartCredit,
-                            shape = MaterialTheme.shapes.small,
-                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
-                            modifier = Modifier
-                                .height(appearance.buttonSize.heightDp.dp)
-                                .testTag("start_credit_customer_${customer.id}")
-                        ) {
-                            PackButtonIcon(
-                                action = ButtonActionIcon.RECEIPT,
-                                isHutangMode = isHutangMode,
-                                iconSize = 16.dp
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(
-                                text = if (isHutangMode) "Catat Hutang" else "Buat Cicilan",
-                                maxLines = 1
-                            )
-                        }
                     }
                 }
             }
-
-            HorizontalDivider(
-                modifier = Modifier.padding(top = 8.dp, bottom = 4.dp),
-                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
-            )
-            CustomerKycBadgesRow(
-                customer = customer,
-                onOpenViewer = onViewKyc
-            )
         }
     }
 }
@@ -1053,52 +810,45 @@ private fun CustomerCard(
 private fun ProductCard(
     product: ProductItem,
     isHutangMode: Boolean = false,
-    canEdit: Boolean,
-    canCreateCredit: Boolean,
-    canDelete: Boolean,
-    onStartCredit: () -> Unit,
-    onEdit: () -> Unit,
-    onRequestDelete: () -> Unit
+    onViewDetail: () -> Unit
 ) {
     val appearance = LocalAppAppearance.current
     val productBmp = rememberDecodedImageBitmap(product.photoBase64)
-    val (creditLineText, cashLineText) = remember(
-        product.id,
-        product.defaultCreditPrice,
-        product.cashPrice,
-        product.creditMarginPercent,
-        product.stock,
-        isHutangMode
-    ) {
-        val pctLabel = CalculatorRatePreferences.formatRateNumber(product.creditMarginPercent)
-        val line1 = if (isHutangMode) {
-            "Pengembalian: ${FormatUtils.formatRupiah(product.defaultCreditPrice)} (+$pctLabel%)"
-        } else {
-            "Kredit: ${FormatUtils.formatRupiah(product.defaultCreditPrice)} (+$pctLabel%)"
-        }
-        val line2 = if (isHutangMode) {
+    val pctLabel = remember(product.creditMarginPercent) {
+        CalculatorRatePreferences.formatRateNumber(product.creditMarginPercent)
+    }
+    val cashLineText = remember(product.id, product.cashPrice, product.stock, isHutangMode) {
+        if (isHutangMode) {
             "Pokok: ${FormatUtils.formatRupiah(product.cashPrice)} • Kuota: ${product.stock}"
         } else {
             "Modal: ${FormatUtils.formatRupiah(product.cashPrice)} • Stok: ${product.stock} unit"
         }
-        line1 to line2
     }
 
     Card(
+        onClick = onViewDetail,
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
         shape = MaterialTheme.shapes.medium,
         border = cardBorderForAppearance(appearance),
         elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
-        modifier = Modifier.fillMaxWidth()
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("product_card_${product.id}")
     ) {
-        Column(modifier = Modifier.fillMaxWidth().padding(14.dp)) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = appearance.layoutDensity.cardPaddingDp.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            // Top Horizontal Header: Photo + Name & Category Pill + Modal/Stock
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Box(
                     modifier = Modifier
-                        .size(58.dp)
+                        .size(48.dp)
                         .clip(RoundedCornerShape(12.dp))
                         .background(MaterialTheme.colorScheme.surfaceContainerHigh),
                     contentAlignment = Alignment.Center
@@ -1114,20 +864,29 @@ private fun ProductCard(
                         Icon(
                             if (isHutangMode) Icons.Rounded.AccountBalanceWallet else Icons.Rounded.Inventory2,
                             contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.65f),
-                            modifier = Modifier.size(28.dp)
+                            tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.7f),
+                            modifier = Modifier.size(24.dp)
                         )
                     }
                 }
                 Spacer(modifier = Modifier.width(12.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
                         Text(
                             text = product.name,
                             style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.primary,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false)
+                            modifier = Modifier.weight(1f)
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Surface(
@@ -1137,54 +896,47 @@ private fun ProductCard(
                             Text(
                                 text = product.category.ifBlank { if (isHutangMode) "Bulanan" else "Umum" },
                                 style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
                                 color = MaterialTheme.colorScheme.onSecondaryContainer,
-                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                maxLines = 1,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                             )
                         }
                     }
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                        text = creditLineText,
-                        fontFamily = JetBrainsMonoFontFamily,
-                        style = MaterialTheme.typography.bodySmall,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.primary
-                    )
                     Text(
                         text = cashLineText,
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
-                }
-                if (canEdit) {
-                    IconButton(onClick = onEdit, modifier = Modifier.size(48.dp)) {
-                        Icon(Icons.Rounded.Edit, contentDescription = if (isHutangMode) "Edit paket pinjaman" else "Edit barang")
-                    }
-                }
-                if (canDelete) {
-                    IconButton(onClick = onRequestDelete, modifier = Modifier.size(48.dp)) {
-                        Icon(Icons.Rounded.Delete, contentDescription = if (isHutangMode) "Hapus paket pinjaman" else "Hapus barang", tint = MaterialTheme.colorScheme.error)
-                    }
                 }
             }
-            if (canCreateCredit) {
-                HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
-                FilledTonalButton(
-                    onClick = onStartCredit,
-                    shape = MaterialTheme.shapes.small,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(appearance.buttonSize.heightDp.dp)
-                        .testTag("start_credit_product_${product.id}")
-                ) {
-                    Icon(
-                        if (isHutangMode) Icons.Rounded.AccountBalanceWallet else Icons.AutoMirrored.Rounded.ReceiptLong,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(if (isHutangMode) "Gunakan Paket Pinjaman Ini" else "Kreditkan Barang Ini")
-                }
+
+            HorizontalDivider(
+                thickness = 0.75.dp,
+                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+            )
+
+            // Bottom Horizontal Pricing Row
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = if (isHutangMode) "Pengembalian (+$pctLabel%)" else "Harga Kredit (+$pctLabel%)",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Text(
+                    text = FormatUtils.formatRupiah(product.defaultCreditPrice),
+                    fontFamily = JetBrainsMonoFontFamily,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1
+                )
             }
         }
     }
@@ -1230,7 +982,6 @@ fun CustomerFormDialog(
     defaultRegionCode: String = RegionCatalog.UNASSIGNED_CODE,
     allowUnassignedRegion: Boolean = true,
     isSuperUser: Boolean = true,
-    activeStoreCode: String = "",
     registeredIdentities: List<RegisteredIdentityEntry> = LocalRegisteredIdentities.current,
     onDismiss: () -> Unit,
     onSave: (
@@ -1243,31 +994,21 @@ fun CustomerFormDialog(
         ktpPhotoBase64: String,
         signatureBase64: String,
         regionCode: String
-    ) -> Unit,
-    onSaveWithPortalFields: ((
-        name: String,
-        ktpNumber: String,
-        phone: String,
-        address: String,
-        notes: String,
-        facePhotoBase64: String,
-        ktpPhotoBase64: String,
-        signatureBase64: String,
-        regionCode: String,
-        googleEmail: String,
-        creditLimitRupiah: Long
-    ) -> Unit)? = null
+    ) -> Unit
 ) {
     val personNoun = if (isHutangMode) "Debitur" else "Pelanggan"
     var name by remember { mutableStateOf(initial?.name ?: "") }
     var ktpNumber by remember { mutableStateOf(initial?.ktpNumber ?: "") }
     var phone by remember { mutableStateOf(initial?.phone ?: "") }
-    var address by remember { mutableStateOf(initial?.address ?: "") }
-    var notes by remember { mutableStateOf(initial?.notes ?: "") }
-    var googleEmailInput by remember { mutableStateOf(initial?.googleEmail ?: "") }
-    var creditLimitInput by remember {
-        mutableStateOf(if ((initial?.creditLimitRupiah ?: 0L) > 0L) initial!!.creditLimitRupiah.toString() else "")
+    val initialAddress = remember(initial?.id, initial?.address) {
+        StructuredAddress.parse(initial?.address.orEmpty())
     }
+    var addressRt by remember(initial?.id) { mutableStateOf(initialAddress.rt) }
+    var addressRw by remember(initial?.id) { mutableStateOf(initialAddress.rw) }
+    var addressDesa by remember(initial?.id) { mutableStateOf(initialAddress.desa) }
+    var addressKec by remember(initial?.id) { mutableStateOf(initialAddress.kec) }
+    var addressKab by remember(initial?.id) { mutableStateOf(initialAddress.kab) }
+    var notes by remember { mutableStateOf(initial?.notes ?: "") }
     var facePhotoBase64 by remember { mutableStateOf(initial?.facePhotoBase64 ?: "") }
     var ktpPhotoBase64 by remember { mutableStateOf(initial?.ktpPhotoBase64 ?: "") }
     var signatureBase64 by remember { mutableStateOf(initial?.signatureBase64 ?: "") }
@@ -1288,90 +1029,21 @@ fun CustomerFormDialog(
     var isScanningKtpOcr by remember { mutableStateOf(false) }
     var ktpScanStatusText by remember { mutableStateOf<String?>(null) }
     val formScope = rememberCoroutineScope()
-    val workspacePortalAccounts = LocalWorkspacePortalAccounts.current
-    val combinedRegisteredIdentities = remember(registeredIdentities, workspacePortalAccounts) {
-        if (workspacePortalAccounts.isEmpty()) {
-            registeredIdentities
-        } else {
-            val portalEntries = workspacePortalAccounts
-                .filter { it.portalStatusEnum() != CustomerPortalStatus.REMOVED }
-                .map { acc ->
-                    RegisteredIdentityEntry(
-                        recordId = "portal_acc_${acc.uid}",
-                        role = RegisteredIdentityRole.PELANGGAN_DAN_DEBITUR,
-                        displayName = acc.name,
-                        ktpNumber = acc.ktpNumber,
-                        phone = acc.phone,
-                        email = acc.email,
-                        googleUid = acc.uid
-                    )
-                }
-            registeredIdentities + portalEntries
-        }
-    }
     val identityValidation = remember(
         name,
         ktpNumber,
         phone,
-        googleEmailInput,
-        combinedRegisteredIdentities,
+        registeredIdentities,
         initial
     ) {
         CustomerIdentityValidator.validateCustomerInput(
             name = name,
             ktpNumber = ktpNumber,
             phone = phone,
-            email = googleEmailInput,
-            registeredIdentities = combinedRegisteredIdentities,
+            email = "",
+            registeredIdentities = registeredIdentities,
             editingCustomer = initial
         )
-    }
-
-    fun applyMlKitKtpScanResult(scanned: com.bukukredit.bukukredit.service.MlKitScanResult) {
-        val nik = scanned.detectedNik?.filter(Char::isDigit)?.take(16).orEmpty()
-        var filledParts = mutableListOf<String>()
-        if (nik.length == 16) {
-            ktpNumber = nik
-            filledParts.add("NIK 16 digit")
-        }
-        if (name.isBlank() && !scanned.detectedName.isNullOrBlank()) {
-            name = scanned.detectedName
-            filledParts.add("Nama")
-        }
-        if (address.isBlank() && !scanned.detectedAddress.isNullOrBlank()) {
-            address = scanned.detectedAddress
-            filledParts.add("Alamat")
-        }
-        ktpScanStatusText = if (nik.length == 16) {
-            "ML Kit Offline: ${filledParts.joinToString(", ")} terisi otomatis (${scanned.elapsedMs} md) — tetap bisa diedit manual."
-        } else {
-            "Foto KTP tersimpan, namun NIK 16 digit belum terbaca jelas. Silakan ketik manual atau foto KTP lebih dekat."
-        }
-        errorMsg = null
-    }
-
-    fun rescanAttachedKtpPhoto() {
-        if (ktpPhotoBase64.isBlank() || isScanningKtpOcr) return
-        formScope.launch {
-            isScanningKtpOcr = true
-            val scanned = withContext(Dispatchers.Default) {
-                runCatching {
-                    val bytes = Base64.decode(ktpPhotoBase64, Base64.DEFAULT)
-                    val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-                    if (bmp != null) {
-                        val res = MlKitDocumentScanner.scanFromBitmap(bmp).getOrNull()
-                        bmp.recycle()
-                        res
-                    } else null
-                }.getOrNull()
-            }
-            isScanningKtpOcr = false
-            if (scanned != null) {
-                applyMlKitKtpScanResult(scanned)
-            } else {
-                ktpScanStatusText = "Gagal membaca teks KTP. Silakan ketik NIK 16 digit secara manual."
-            }
-        }
     }
 
     AlertDialog(
@@ -1508,14 +1180,87 @@ fun CustomerFormDialog(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth().testTag("customer_phone_input")
                 )
-                OutlinedTextField(
-                    value = address,
-                    onValueChange = { address = it; errorMsg = null },
-                    label = { Text("Alamat Lengkap *") },
-                    minLines = 2,
-                    maxLines = 3,
-                    modifier = Modifier.fillMaxWidth().testTag("customer_address_input")
-                )
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = "Alamat Lengkap *",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedTextField(
+                                value = addressRt,
+                                onValueChange = {
+                                    addressRt = it.filter(Char::isDigit).take(4)
+                                    errorMsg = null
+                                },
+                                label = { Text("RT") },
+                                placeholder = { Text("01") },
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                singleLine = true,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("customer_address_rt_input")
+                            )
+                            OutlinedTextField(
+                                value = addressRw,
+                                onValueChange = {
+                                    addressRw = it.filter(Char::isDigit).take(4)
+                                    errorMsg = null
+                                },
+                                label = { Text("RW") },
+                                placeholder = { Text("02") },
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                singleLine = true,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("customer_address_rw_input")
+                            )
+                        }
+                        OutlinedTextField(
+                            value = addressDesa,
+                            onValueChange = { addressDesa = it; errorMsg = null },
+                            label = { Text("Desa *") },
+                            placeholder = { Text("Nama Desa / Kelurahan") },
+                            singleLine = true,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("customer_address_desa_input")
+                        )
+                        OutlinedTextField(
+                            value = addressKec,
+                            onValueChange = { addressKec = it; errorMsg = null },
+                            label = { Text("Kec") },
+                            placeholder = { Text("Nama Kecamatan") },
+                            singleLine = true,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("customer_address_kec_input")
+                        )
+                        OutlinedTextField(
+                            value = addressKab,
+                            onValueChange = { addressKab = it; errorMsg = null },
+                            label = { Text("Kab") },
+                            placeholder = { Text("Nama Kabupaten / Kota") },
+                            singleLine = true,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("customer_address_kab_input")
+                        )
+                    }
+                }
                 RegionDropdownSelector(
                     selectedRegionCode = selectedRegionCode,
                     permittedRegions = permittedRegions,
@@ -1533,78 +1278,6 @@ fun CustomerFormDialog(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
-                val resolvedStoreCode = activeStoreCode.ifBlank { LocalActivePortalStoreCode.current }
-                if (resolvedStoreCode.isNotBlank()) {
-                    OutlinedTextField(
-                        value = resolvedStoreCode,
-                        onValueChange = {},
-                        readOnly = true,
-                        label = { Text("Kode Toko Aktif untuk Pelanggan") },
-                        leadingIcon = { Icon(Icons.Rounded.Storefront, contentDescription = null) },
-                        trailingIcon = { Icon(Icons.Rounded.Lock, contentDescription = "Otomatis, tidak dapat diedit") },
-                        supportingText = {
-                            Text("Terisi otomatis dari Portal Pengajuan Kredit → Atur (tidak dapat diedit)")
-                        },
-                        singleLine = true,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("customer_active_store_code_readonly")
-                    )
-                }
-                OutlinedTextField(
-                    value = googleEmailInput,
-                    onValueChange = {
-                        googleEmailInput = it.trim()
-                        errorMsg = null
-                    },
-                    label = { Text("Email Google Portal Online (opsional)") },
-                    placeholder = { Text("pelanggan@gmail.com") },
-                    isError = identityValidation.emailConflict != null,
-                    supportingText = {
-                        val emailConflict = identityValidation.emailConflict
-                        if (emailConflict != null) {
-                            Text(
-                                text = emailConflict.shortNotification,
-                                color = MaterialTheme.colorScheme.error,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                        } else {
-                            Text(
-                                if (googleEmailInput.isNotBlank()) {
-                                    "Aktif: data otomatis terisi di Pelanggan (Kredit) & Debitur (Hutang Piutang)"
-                                } else {
-                                    "Jika diisi, data otomatis terisi di Pelanggan (Kredit) & Debitur (Hutang Piutang)"
-                                }
-                            )
-                        }
-                    },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
-                    singleLine = true,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("customer_google_email_input")
-                )
-                if (onSaveWithPortalFields != null) {
-                    OutlinedTextField(
-                        value = creditLimitInput,
-                        onValueChange = { creditLimitInput = it.filter(Char::isDigit).take(12) },
-                        label = { Text("Limit Kredit & Hutang Online (Rp, opsional)") },
-                        placeholder = { Text("Contoh: 5000000") },
-                        supportingText = {
-                            val parsed = creditLimitInput.toLongOrNull() ?: 0L
-                            if (parsed > 0L) {
-                                Text("Limit aktif: ${FormatUtils.formatRupiah(parsed)} • Sinkron di Kredit, Hutang Piutang & Portal")
-                            } else {
-                                Text("Kosongkan untuk mengikuti limit default portal toko (sinkron kedua mode)")
-                            }
-                        },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        singleLine = true,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("customer_credit_limit_input")
-                    )
-                }
 
                 HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
 
@@ -1618,42 +1291,8 @@ fun CustomerFormDialog(
                         if (it.isBlank()) ktpScanStatusText = null
                         errorMsg = null
                     },
-                    onSignatureChanged = { signatureBase64 = it; errorMsg = null },
-                    isScanningKtpOcr = isScanningKtpOcr,
-                    ktpScanStatusText = ktpScanStatusText,
-                    onKtpScanningChanged = { isScanningKtpOcr = it },
-                    onKtpScanned = { scanned -> applyMlKitKtpScanResult(scanned) },
-                    onRescanKtpNow = { rescanAttachedKtpPhoto() }
+                    onSignatureChanged = { signatureBase64 = it; errorMsg = null }
                 )
-
-                // Fitur #1 (Baru): Scan KTP Otomatis dengan Gemini Vision AI
-                if (LocalAiFeatureAccess.current.isEnabled(com.bukukredit.bukukredit.data.model.AiManagedFeature.AI_KTP_VISION_OCR)) {
-                    AiKtpVisionOcrBar(
-                        ktpPhotoBase64 = ktpPhotoBase64,
-                        onApplyExtractedData = { extractedNik, extractedName, extractedAddress ->
-                            val filled = mutableListOf<String>()
-                            if (extractedNik.length == 16) {
-                                ktpNumber = extractedNik
-                                filled.add("NIK")
-                            }
-                            if (extractedName.isNotBlank() && name.isBlank()) {
-                                name = extractedName
-                                filled.add("Nama")
-                            } else if (extractedName.isNotBlank() && name != extractedName) {
-                                name = extractedName
-                                filled.add("Nama")
-                            }
-                            if (extractedAddress.isNotBlank()) {
-                                address = extractedAddress
-                                filled.add("Alamat")
-                            }
-                            if (filled.isNotEmpty()) {
-                                ktpScanStatusText = "Gemini Vision AI mengisi ${filled.joinToString(", ")} otomatis — tetap bisa diedit manual."
-                                errorMsg = null
-                            }
-                        }
-                    )
-                }
 
                 if (!errorMsg.isNullOrBlank()) {
                     Surface(
@@ -1678,15 +1317,21 @@ fun CustomerFormDialog(
                     val cleanName = if (sanitizeOn) InputSanitizer.sanitizeText(name, maxLength = 100) else name.trim()
                     val cleanKtp = FormatUtils.normalizeKtp(InputSanitizer.sanitizeNik(ktpNumber))
                     val cleanPhone = if (sanitizeOn) InputSanitizer.sanitizePhone(phone) else phone.trim()
-                    val cleanAddress = if (sanitizeOn) InputSanitizer.sanitizeText(address, maxLength = 240, allowNewlines = true) else address.trim()
+                    val formattedAddress = StructuredAddress(
+                        rt = addressRt.filter(Char::isDigit).take(4),
+                        rw = addressRw.filter(Char::isDigit).take(4),
+                        desa = if (sanitizeOn) InputSanitizer.sanitizeText(addressDesa, maxLength = 80) else addressDesa.trim(),
+                        kec = if (sanitizeOn) InputSanitizer.sanitizeText(addressKec, maxLength = 80) else addressKec.trim(),
+                        kab = if (sanitizeOn) InputSanitizer.sanitizeText(addressKab, maxLength = 80) else addressKab.trim()
+                    ).formatFullAddress()
+                    val cleanAddress = if (sanitizeOn) InputSanitizer.sanitizeText(formattedAddress, maxLength = 240, allowNewlines = false) else formattedAddress.trim()
                     val cleanNotes = if (sanitizeOn) InputSanitizer.sanitizeText(notes, maxLength = 300) else notes.trim()
-                    val cleanEmail = googleEmailInput.trim().lowercase().take(120)
                     val submitValidation = CustomerIdentityValidator.validateCustomerInput(
                         name = cleanName,
                         ktpNumber = cleanKtp,
                         phone = cleanPhone,
-                        email = cleanEmail,
-                        registeredIdentities = combinedRegisteredIdentities,
+                        email = "",
+                        registeredIdentities = registeredIdentities,
                         editingCustomer = initial
                     )
                     val lower = personNoun.lowercase()
@@ -1698,39 +1343,23 @@ fun CustomerFormDialog(
                         cleanName.isBlank() -> errorMsg = "Nama lengkap $lower wajib diisi."
                         cleanKtp.length < 8 -> errorMsg = "Nomor KTP wajib diisi (minimal 8 digit)."
                         cleanPhone.isBlank() -> errorMsg = "No. Telepon / WhatsApp wajib diisi."
-                        cleanAddress.isBlank() -> errorMsg = "Alamat lengkap wajib diisi."
+                        addressDesa.trim().isBlank() -> errorMsg = "Desa pada alamat wajib diisi."
+                        cleanAddress.isBlank() -> errorMsg = "Alamat lengkap (RT, RW, Desa, Kec, Kab) wajib diisi."
                         facePhotoBase64.isBlank() -> errorMsg = "Foto Wajah $lower wajib diunggah."
                         ktpPhotoBase64.isBlank() -> errorMsg = "Foto KTP $lower wajib diunggah."
                         signatureBase64.isBlank() -> errorMsg = "Tanda Tangan $lower wajib diisi."
                         else -> {
-                            val parsedLimit = creditLimitInput.filter(Char::isDigit).toLongOrNull() ?: 0L
-                            if (onSaveWithPortalFields != null) {
-                                onSaveWithPortalFields(
-                                    cleanName,
-                                    cleanKtp,
-                                    cleanPhone,
-                                    cleanAddress,
-                                    cleanNotes,
-                                    facePhotoBase64,
-                                    ktpPhotoBase64,
-                                    signatureBase64,
-                                    selectedRegionCode,
-                                    cleanEmail,
-                                    parsedLimit
-                                )
-                            } else {
-                                onSave(
-                                    cleanName,
-                                    cleanKtp,
-                                    cleanPhone,
-                                    cleanAddress,
-                                    cleanNotes,
-                                    facePhotoBase64,
-                                    ktpPhotoBase64,
-                                    signatureBase64,
-                                    selectedRegionCode
-                                )
-                            }
+                            onSave(
+                                cleanName,
+                                cleanKtp,
+                                cleanPhone,
+                                cleanAddress,
+                                cleanNotes,
+                                facePhotoBase64,
+                                ktpPhotoBase64,
+                                signatureBase64,
+                                selectedRegionCode
+                            )
                         }
                     }
                 },
@@ -1895,26 +1524,6 @@ fun ProductFormDialog(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth().testTag("product_name_input")
                 )
-                if (LocalAiFeatureAccess.current.isEnabled(com.bukukredit.bukukredit.data.model.AiManagedFeature.AI_PRODUCT_FORMATTER)) {
-                    AiProductFormatterInlineBar(
-                        rawName = name,
-                        cashPriceText = cashPriceText,
-                        defaultMarginPercent = calculatorRates.rateFor(defaultCalcFreq),
-                        isHutangMode = isHutangMode,
-                        onApplySuggestion = { sug ->
-                            name = sug.cleanName
-                            category = sug.suggestedCategory
-                            val pctStr = CalculatorRatePreferences.formatRateNumber(sug.recommendedMarginPercent)
-                            marginPercentText = pctStr
-                            if (sug.recommendedCreditPrice > 0L) {
-                                creditPriceText = sug.recommendedCreditPrice.toString()
-                            } else {
-                                recalcCreditFromModalAndPercent(cashPriceText, pctStr)
-                            }
-                            errorMsg = null
-                        }
-                    )
-                }
                 OutlinedTextField(
                     value = category,
                     onValueChange = { category = it },

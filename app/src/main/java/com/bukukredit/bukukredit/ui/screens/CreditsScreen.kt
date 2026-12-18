@@ -20,10 +20,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ReceiptLong
 import androidx.compose.material.icons.rounded.AccountBalanceWallet
@@ -31,6 +30,7 @@ import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.FilterList
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Payments
+import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -74,6 +74,8 @@ import com.bukukredit.bukukredit.data.model.Customer
 import com.bukukredit.bukukredit.data.model.DueUrgency
 import com.bukukredit.bukukredit.data.model.FormatUtils
 import com.bukukredit.bukukredit.data.model.InstallmentFrequency
+import com.bukukredit.bukukredit.data.model.MidtransChannel
+import com.bukukredit.bukukredit.data.model.MidtransTransaction
 import com.bukukredit.bukukredit.data.model.PaymentMethod
 import com.bukukredit.bukukredit.data.model.ProductItem
 import com.bukukredit.bukukredit.data.model.RegionCatalog
@@ -81,6 +83,7 @@ import com.bukukredit.bukukredit.data.model.RegionItem
 import com.bukukredit.bukukredit.data.model.WorkspaceRole
 import com.bukukredit.bukukredit.data.preferences.CalculatorRatePreferences
 import com.bukukredit.bukukredit.ui.LedgerWorkspaceData
+import com.bukukredit.bukukredit.util.CustomerPaymentCodeUtils
 import com.bukukredit.bukukredit.ui.theme.Android17UpwardDrawerLayout
 import com.bukukredit.bukukredit.ui.theme.BindScrollPerformanceGate
 import com.bukukredit.bukukredit.ui.theme.ButtonActionIcon
@@ -89,7 +92,6 @@ import com.bukukredit.bukukredit.ui.theme.LedgerTokens
 import com.bukukredit.bukukredit.ui.theme.LocalAppAppearance
 import com.bukukredit.bukukredit.ui.theme.LocalBottomNavOverlayClearance
 import com.bukukredit.bukukredit.ui.theme.PackButtonIcon
-import androidx.compose.runtime.snapshotFlow
 import com.bukukredit.bukukredit.ui.theme.buildSubSectionTransition
 import com.bukukredit.bukukredit.ui.theme.cardBorderForAppearance
 import com.bukukredit.bukukredit.ui.theme.rememberSmoothVerticalFlingBehavior
@@ -114,7 +116,14 @@ enum class CreditFilter(val label: String, val compactLabel: String) {
     DAILY("Harian", "Harian"),
     WEEKLY("Mingguan", "Mingguan"),
     MONTHLY("Bulanan", "Bulanan"),
-    PAID_OFF("Lunas", "Lunas")
+    PAID_OFF("Lunas", "Lunas"),
+    MIDTRANS_ALL("Midtrans • Semua", "Midtrans"),
+    MIDTRANS_PENDING("Midtrans • Menunggu", "MT Tunggu"),
+    MIDTRANS_SUCCESS("Midtrans • Sukses", "MT Sukses"),
+    MIDTRANS_CANCELLED("Midtrans • Batal", "MT Batal");
+
+    fun isMidtransFilter(): Boolean =
+        this == MIDTRANS_ALL || this == MIDTRANS_PENDING || this == MIDTRANS_SUCCESS || this == MIDTRANS_CANCELLED
 }
 
 @Composable
@@ -182,6 +191,23 @@ fun CreditsScreen(
     ) -> Unit,
     onQuickAddProduct: (name: String, cashPrice: Long, marginPercent: Double, creditPrice: Long, photoBase64: String, onDone: (ProductItem) -> Unit) -> Unit,
     onPayInstallment: (CreditContract, Long, PaymentMethod, String) -> Unit,
+    isMidtransMutating: Boolean = false,
+    onCreateMidtransCharge: (
+        credit: CreditContract,
+        amount: Long,
+        method: PaymentMethod,
+        channel: MidtransChannel,
+        notes: String,
+        onError: (String) -> Unit
+    ) -> Unit = { _, _, _, _, _, _ -> },
+    onRefreshMidtransStatus: (
+        tx: MidtransTransaction,
+        credit: CreditContract,
+        silentIfPending: Boolean,
+        onFeedback: (String?) -> Unit
+    ) -> Unit = { _, _, _, _ -> },
+    onCancelMidtransCharge: (tx: MidtransTransaction) -> Unit = {},
+    onSyncPendingMidtrans: () -> Unit = {},
     onCancelInstallment: (CreditContract, CashflowEntry) -> Unit,
     onUpdateCreditDetail: (
         credit: CreditContract,
@@ -227,6 +253,12 @@ fun CreditsScreen(
     var highlightedCreditId by remember { mutableStateOf<String?>(null) }
     var detailCredit by remember { mutableStateOf<CreditContract?>(null) }
 
+    LaunchedEffect(data.canUseMidtrans) {
+        if (!data.canUseMidtrans && selectedFilter.isMidtransFilter()) {
+            selectedFilter = CreditFilter.ALL
+        }
+    }
+
     val dueCount = remember(data.credits) {
         data.credits.count {
             val u = it.dueUrgency()
@@ -237,8 +269,68 @@ fun CreditsScreen(
         data.credits.count { it.statusEnum() == CreditStatus.PAID_OFF }
     }
 
+    val realMidtransTransactions = remember(data.canUseMidtrans, data.midtransTransactions) {
+        if (!data.canUseMidtrans) emptyList()
+        else data.midtransTransactions
+            .filter { !it.isLegacySimulatedTestTx() }
+            .sortedByDescending { maxOf(it.updatedAtMillis, it.createdAtMillis) }
+    }
+    val midtransCounts = remember(realMidtransTransactions) {
+        val now = System.currentTimeMillis()
+        var pending = 0
+        var success = 0
+        var cancelled = 0
+        realMidtransTransactions.forEach { tx ->
+            when (tx.resolveDisplayBucket(now)) {
+                MidtransStatusBucket.PENDING -> pending++
+                MidtransStatusBucket.SUCCESS -> success++
+                MidtransStatusBucket.CANCELLED -> cancelled++
+            }
+        }
+        Triple(pending, success, cancelled)
+    }
+    val filteredMidtransTransactions = remember(
+        realMidtransTransactions,
+        selectedFilter,
+        debouncedQuery,
+        data.ownerNamesByAccountId
+    ) {
+        if (!selectedFilter.isMidtransFilter()) emptyList()
+        else {
+            val now = System.currentTimeMillis()
+            realMidtransTransactions.filter { tx ->
+                val bucket = tx.resolveDisplayBucket(now)
+                val statusOk = when (selectedFilter) {
+                    CreditFilter.MIDTRANS_ALL -> true
+                    CreditFilter.MIDTRANS_PENDING -> bucket == MidtransStatusBucket.PENDING
+                    CreditFilter.MIDTRANS_SUCCESS -> bucket == MidtransStatusBucket.SUCCESS
+                    CreditFilter.MIDTRANS_CANCELLED -> bucket == MidtransStatusBucket.CANCELLED
+                    else -> true
+                }
+                val actorName = tx.createdByName.ifBlank {
+                    data.ownerNamesByAccountId[tx.createdByAccountId]
+                        ?: data.ownerNamesByAccountId[tx.ownerAccountId]
+                        ?: "Super User"
+                }
+                val queryOk = debouncedQuery.isBlank() ||
+                    tx.customerName.contains(debouncedQuery, ignoreCase = true) ||
+                    tx.customerPaymentCode.contains(debouncedQuery, ignoreCase = true) ||
+                    tx.productName.contains(debouncedQuery, ignoreCase = true) ||
+                    actorName.contains(debouncedQuery, ignoreCase = true) ||
+                    tx.orderId.contains(debouncedQuery, ignoreCase = true) ||
+                    tx.vaNumber.contains(debouncedQuery, ignoreCase = true) ||
+                    tx.billKey.contains(debouncedQuery, ignoreCase = true) ||
+                    tx.channelEnum().label.contains(debouncedQuery, ignoreCase = true)
+                statusOk && queryOk
+            }
+        }
+    }
+    val creditsById = remember(data.credits) { data.credits.associateBy { it.id } }
+    val paymentsById = remember(data.payments) { data.payments.associateBy { it.id } }
+
     val filtered = remember(data.credits, debouncedQuery, selectedFilter) {
-        data.credits.filter { credit ->
+        if (selectedFilter.isMidtransFilter()) emptyList()
+        else data.credits.filter { credit ->
             val matchesQuery = debouncedQuery.isBlank() ||
                 credit.customerName.contains(debouncedQuery, ignoreCase = true) ||
                 credit.customerKtpNumber.contains(debouncedQuery, ignoreCase = true) ||
@@ -253,6 +345,10 @@ fun CreditsScreen(
                 CreditFilter.WEEKLY -> credit.frequencyEnum() == InstallmentFrequency.WEEKLY && credit.statusEnum() == CreditStatus.ACTIVE
                 CreditFilter.MONTHLY -> credit.frequencyEnum() == InstallmentFrequency.MONTHLY && credit.statusEnum() == CreditStatus.ACTIVE
                 CreditFilter.PAID_OFF -> credit.statusEnum() == CreditStatus.PAID_OFF
+                CreditFilter.MIDTRANS_ALL,
+                CreditFilter.MIDTRANS_PENDING,
+                CreditFilter.MIDTRANS_SUCCESS,
+                CreditFilter.MIDTRANS_CANCELLED -> false
             }
             matchesQuery && matchesFilter
         }
@@ -269,7 +365,7 @@ fun CreditsScreen(
             val subtitleText = if (isPaidOff) {
                 "Selesai ${credit.paidInstallments}/${credit.totalInstallments} $stepUnit"
             } else {
-                "$stepLabel ${credit.paidInstallments}/${credit.totalInstallments} • JT ${FormatUtils.formatDate(credit.nextDueDateMillis)}"
+                "$stepLabel ${credit.paidInstallments}/${credit.totalInstallments}"
             }
             val finalDueMillis = credit.effectiveFinalDueDateMillis()
             val ownerLabel = if (data.currentRole == WorkspaceRole.SUPER_USER) {
@@ -296,8 +392,8 @@ fun CreditsScreen(
 
     val canCancelPayment = data.currentRole != WorkspaceRole.COLEKTOR && data.permissions.canCancelPayment
     val listAppearance = LocalAppAppearance.current
-    val listState = rememberLazyListState()
-    BindScrollPerformanceGate(listState)
+    val scrollState = rememberScrollState()
+    BindScrollPerformanceGate(scrollState)
 
     // Respon instan dari Asisten Suara AI Bayar (Offline): langsung filter pelanggan di tab Kredit & klik Bayar otomatis
     LaunchedEffect(voicePayRequest?.requestId) {
@@ -306,7 +402,7 @@ fun CreditsScreen(
         searchQuery = req.searchQuery
         debouncedQuery = req.searchQuery
         highlightedCreditId = req.targetCredit?.id
-        runCatching { listState.scrollToItem(0) }
+        runCatching { scrollState.scrollTo(0) }
         if (req.targetCredit != null) {
             voicePayPrefillAmount = req.suggestedAmount
             voicePayPrefillMethod = req.suggestedMethod
@@ -330,22 +426,6 @@ fun CreditsScreen(
     val visibleRows = remember(filteredRows, visibleLimit, pageSize) {
         if (pageSize == Int.MAX_VALUE || filteredRows.size <= visibleLimit) filteredRows
         else filteredRows.take(visibleLimit)
-    }
-
-    // Seamless continuous vertical scroll prefetch: automatically expand visibleLimit as the user
-    // scrolls near the bottom so high-speed vertical flings never hit an abrupt stop wall.
-    val prefetchItems = com.bukukredit.bukukredit.data.preferences.LocalGestureScrollPreferences.current.autoPrefetchThresholdItems
-        .coerceIn(1, 30)
-    LaunchedEffect(listState, pageSize, filteredRows.size, prefetchItems) {
-        if (pageSize == Int.MAX_VALUE) return@LaunchedEffect
-        snapshotFlow {
-            val lastIdx = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
-            lastIdx to visibleLimit
-        }.collect { (lastIdx, currentLimit) ->
-            if (filteredRows.size > currentLimit && lastIdx >= (currentLimit - prefetchItems).coerceAtLeast(0)) {
-                visibleLimit = (currentLimit + pageSize).coerceAtMost(filteredRows.size)
-            }
-        }
     }
 
     val bottomClearance = LocalBottomNavOverlayClearance.current
@@ -398,95 +478,214 @@ fun CreditsScreen(
             }
 
             Box(modifier = Modifier.fillMaxSize()) {
-                LazyColumn(
-                    state = listState,
-                    flingBehavior = rememberSmoothVerticalFlingBehavior(),
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(
-                        start = 16.dp,
-                        end = 16.dp,
-                        top = listTopPadding,
-                        bottom = bottomClearance + 148.dp
-                    ),
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .verticalScroll(
+                            state = scrollState,
+                            flingBehavior = rememberSmoothVerticalFlingBehavior()
+                        )
+                        .padding(
+                            start = 16.dp,
+                            end = 16.dp,
+                            top = listTopPadding,
+                            bottom = bottomClearance + 148.dp
+                        ),
                     verticalArrangement = Arrangement.spacedBy(listAppearance.layoutDensity.itemSpacingDp.dp)
                 ) {
-                    if (filteredRows.isEmpty()) {
-                        item(key = "credits_empty_state", contentType = "empty") {
-                            Box(
+                    val activePendingMidtransCount = remember(data.canUseMidtrans, data.midtransTransactions, data.credits) {
+                        if (!data.canUseMidtrans) 0
+                        else {
+                            val now = System.currentTimeMillis()
+                            val activeIds = data.credits
+                                .filter { it.statusEnum() != CreditStatus.PAID_OFF }
+                                .map { it.id }
+                                .toSet()
+                            data.midtransTransactions.count { tx ->
+                                tx.creditId in activeIds && tx.isValidRealPending(now)
+                            }
+                        }
+                    }
+                    if (activePendingMidtransCount > 0 && !selectedFilter.isMidtransFilter()) {
+                        Surface(
+                            color = LedgerTokens.DueSoonBg,
+                            shape = RoundedCornerShape(14.dp),
+                            border = BorderStroke(1.dp, LedgerTokens.DueSoonAmber.copy(alpha = 0.45f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .clickable { selectedFilter = CreditFilter.MIDTRANS_PENDING }
+                                .testTag("pending_midtrans_banner")
+                        ) {
+                            Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(vertical = 48.dp, horizontal = 16.dp),
-                                contentAlignment = Alignment.Center
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                    Icon(
-                                        if (isHutangMode) Icons.Rounded.AccountBalanceWallet else Icons.AutoMirrored.Rounded.ReceiptLong,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.5f),
-                                        modifier = Modifier.size(56.dp)
-                                    )
-                                    Spacer(modifier = Modifier.height(10.dp))
+                                Icon(
+                                    imageVector = Icons.Rounded.Payments,
+                                    contentDescription = null,
+                                    tint = LedgerTokens.DueSoonAmber,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        text = if (data.credits.isEmpty()) {
-                                            if (isHutangMode) "Belum ada catatan hutang piutang" else "Belum ada kontrak kredit"
-                                        } else {
-                                            if (isHutangMode) "Tidak ada hutang piutang yang cocok" else "Tidak ada kredit yang cocok"
-                                        },
-                                        style = MaterialTheme.typography.titleMedium
+                                        text = "$activePendingMidtransCount Tagihan Midtrans Menunggu Bayar",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.Bold,
+                                        color = LedgerTokens.DueSoonAmber
                                     )
-                                    Spacer(modifier = Modifier.height(4.dp))
                                     Text(
-                                        text = if (data.permissions.canCreateCredit) {
-                                            if (isHutangMode) {
-                                                "Tekan tombol + untuk mencatat hutang piutang dengan angsuran harian, mingguan, atau bulanan."
-                                            } else {
-                                                "Tekan tombol + untuk mencatat kredit barang dengan cicilan harian, mingguan, atau bulanan."
-                                            }
-                                        } else {
-                                            if (isHutangMode) {
-                                                "Mode Kolektor: ketuk kartu hutang untuk melihat jadwal angsuran atau catat pembayaran."
-                                            } else {
-                                                "Mode Kolektor: ketuk kartu kredit untuk melihat jadwal cicilan atau catat pembayaran."
-                                            }
-                                        },
-                                        style = MaterialTheme.typography.bodySmall,
+                                        text = "Ketuk untuk melihat daftar transaksi Midtrans atau sinkronkan status.",
+                                        style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 }
+                                OutlinedButton(
+                                    enabled = !isMidtransMutating,
+                                    onClick = onSyncPendingMidtrans,
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                    modifier = Modifier.testTag("sync_pending_midtrans_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Sync,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(if (isMidtransMutating) "Cek..." else "Cek Status")
+                                }
+                            }
+                        }
+                    }
+
+                    if (data.canUseMidtrans && selectedFilter.isMidtransFilter()) {
+                        val visibleMidtrans = remember(filteredMidtransTransactions, visibleLimit, pageSize) {
+                            if (pageSize == Int.MAX_VALUE || filteredMidtransTransactions.size <= visibleLimit) {
+                                filteredMidtransTransactions
+                            } else {
+                                filteredMidtransTransactions.take(visibleLimit)
+                            }
+                        }
+                        val isOnlineNow = !data.syncStatus.isManualOfflineMode && data.syncStatus.isNetworkOnline
+                        MidtransTransactionsLedgerSection(
+                            selectedFilter = selectedFilter,
+                            allRealTransactions = realMidtransTransactions,
+                            filteredTransactions = filteredMidtransTransactions,
+                            visibleTransactions = visibleMidtrans,
+                            totalMatchingCount = filteredMidtransTransactions.size,
+                            hasMore = pageSize != Int.MAX_VALUE && filteredMidtransTransactions.size > visibleLimit,
+                            remainingCount = (filteredMidtransTransactions.size - visibleLimit).coerceAtLeast(0),
+                            creditsById = creditsById,
+                            paymentsById = paymentsById,
+                            ownerNamesByAccountId = data.ownerNamesByAccountId,
+                            currentRole = data.currentRole,
+                            availableRegions = data.availableRegions,
+                            isOnline = isOnlineNow,
+                            isMidtransMutating = isMidtransMutating,
+                            onSelectFilter = { selectedFilter = it },
+                            onSyncAllPending = onSyncPendingMidtrans,
+                            onCheckSingleStatus = { tx, credit ->
+                                onRefreshMidtransStatus(tx, credit, false) { msg ->
+                                    if (!msg.isNullOrBlank()) onMessage(msg)
+                                }
+                            },
+                            onCancelTransaction = onCancelMidtransCharge,
+                            onOpenPayDialog = { credit ->
+                                val pendingForCredit = realMidtransTransactions.firstOrNull {
+                                    it.creditId == credit.id && it.isValidRealPending()
+                                }
+                                voicePayPrefillAmount = pendingForCredit?.grossAmount
+                                voicePayPrefillMethod = when {
+                                    pendingForCredit?.channelEnum() == MidtransChannel.QRIS -> PaymentMethod.QRIS
+                                    pendingForCredit != null -> PaymentMethod.VA
+                                    else -> PaymentMethod.VA
+                                }
+                                voicePayPrefillNotes = ""
+                                voicePayOpenedDialog = false
+                                payDialogCredit = credit
+                            },
+                            onOpenCreditDetail = { credit -> detailCredit = credit },
+                            onOpenReceipt = onOpenReceipt,
+                            onLoadMore = { visibleLimit += pageSize },
+                            onSearchParticipant = { name ->
+                                searchQuery = name
+                                debouncedQuery = name
+                            }
+                        )
+                    } else if (filteredRows.isEmpty()) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 48.dp, horizontal = 16.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Icon(
+                                    if (isHutangMode) Icons.Rounded.AccountBalanceWallet else Icons.AutoMirrored.Rounded.ReceiptLong,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.5f),
+                                    modifier = Modifier.size(56.dp)
+                                )
+                                Spacer(modifier = Modifier.height(10.dp))
+                                Text(
+                                    text = if (data.credits.isEmpty()) {
+                                        if (isHutangMode) "Belum ada catatan hutang piutang" else "Belum ada kontrak kredit"
+                                    } else {
+                                        if (isHutangMode) "Tidak ada hutang piutang yang cocok" else "Tidak ada kredit yang cocok"
+                                    },
+                                    style = MaterialTheme.typography.titleMedium
+                                )
+                                Spacer(modifier = Modifier.height(4.dp))
+                                Text(
+                                    text = if (data.permissions.canCreateCredit) {
+                                        if (isHutangMode) {
+                                            "Tekan tombol + untuk mencatat hutang piutang dengan angsuran harian, mingguan, atau bulanan."
+                                        } else {
+                                            "Tekan tombol + untuk mencatat kredit barang dengan cicilan harian, mingguan, atau bulanan."
+                                        }
+                                    } else {
+                                        if (isHutangMode) {
+                                            "Mode Kolektor: ketuk kartu hutang untuk melihat jadwal angsuran atau catat pembayaran."
+                                        } else {
+                                            "Mode Kolektor: ketuk kartu kredit untuk melihat jadwal cicilan atau catat pembayaran."
+                                        }
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
                             }
                         }
                     } else {
-                        items(
-                            items = visibleRows,
-                            key = { it.credit.id },
-                            contentType = { "credit_card" }
-                        ) { row ->
-                            CreditContractCard(
-                                row = row,
-                                availableRegions = data.availableRegions,
-                                isVoiceHighlighted = highlightedCreditId == row.credit.id,
-                                onPayClick = {
-                                    voicePayPrefillAmount = null
-                                    voicePayPrefillMethod = null
-                                    voicePayPrefillNotes = ""
-                                    voicePayOpenedDialog = false
-                                    payDialogCredit = row.credit
-                                },
-                                onDetailClick = { detailCredit = row.credit }
-                            )
+                        visibleRows.forEach { row ->
+                            key(row.credit.id) {
+                                CreditContractCard(
+                                    row = row,
+                                    availableRegions = data.availableRegions,
+                                    isVoiceHighlighted = highlightedCreditId == row.credit.id,
+                                    onPayClick = {
+                                        voicePayPrefillAmount = null
+                                        voicePayPrefillMethod = null
+                                        voicePayPrefillNotes = ""
+                                        voicePayOpenedDialog = false
+                                        payDialogCredit = row.credit
+                                    },
+                                    onDetailClick = { detailCredit = row.credit }
+                                )
+                            }
                         }
                         if (pageSize != Int.MAX_VALUE && filteredRows.size > visibleLimit) {
-                            item(key = "credits_load_more", contentType = "load_more") {
-                                OutlinedButton(
-                                    onClick = { visibleLimit += pageSize },
-                                    shape = RoundedCornerShape(12.dp),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(48.dp)
-                                        .testTag("credits_load_more_button")
-                                ) {
-                                    Text("Tampilkan lebih banyak (${filteredRows.size - visibleLimit} lagi)")
-                                }
+                            OutlinedButton(
+                                onClick = { visibleLimit += pageSize },
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                                    .testTag("credits_load_more_button")
+                            ) {
+                                Text("Tampilkan lebih banyak (${filteredRows.size - visibleLimit} lagi)")
                             }
                         }
                     }
@@ -504,7 +703,11 @@ fun CreditsScreen(
                     SlimFloatingSearchBar(
                         query = searchQuery,
                         onQueryChange = { searchQuery = it },
-                        placeholder = if (isHutangMode) "Cari debitur, KTP..." else "Cari pelanggan, barang...",
+                        placeholder = when {
+                            selectedFilter.isMidtransFilter() -> "Cari pelanggan, petugas, VA..."
+                            isHutangMode -> "Cari debitur, KTP..."
+                            else -> "Cari pelanggan, barang..."
+                        },
                         pageSize = pageSize,
                         onPageSizeChange = { pageSize = it },
                         searchTestTag = "credits_search_input",
@@ -518,6 +721,11 @@ fun CreditsScreen(
                                 weeklyCount = data.weeklyActiveCount,
                                 monthlyCount = data.monthlyActiveCount,
                                 paidOffCount = paidOffCount,
+                                canUseMidtrans = data.canUseMidtrans,
+                                midtransAllCount = realMidtransTransactions.size,
+                                midtransPendingCount = midtransCounts.first,
+                                midtransSuccessCount = midtransCounts.second,
+                                midtransCancelledCount = midtransCounts.third,
                                 onSelectFilter = { selectedFilter = it }
                             )
                         }
@@ -551,6 +759,7 @@ fun CreditsScreen(
             preselectedProductId = preselectedProductId,
             draftPrefill = draftPrefill,
             calculatorRates = calculatorRates,
+            canUseMidtrans = data.canUseMidtrans,
             canSaveDefaultTemplate = data.permissions.canManageStoreSettings,
             onSaveDefaultAgreementTemplate = onSaveDefaultAgreementTemplate,
             onQuickAddCustomerFull = onQuickAddCustomerFull,
@@ -595,10 +804,60 @@ fun CreditsScreen(
     }
 
     payDialogCredit?.let { target ->
+        val latest = data.credits.find { it.id == target.id } ?: target
+        val linkedCustomer = data.customers.find { it.id == latest.customerId }
+            ?: data.allWorkspaceCustomersForSuperUser.find { it.id == latest.customerId }
+        val isolatedPayCode = remember(data.activeWorkspaceId, latest.customerId, latest.appMode, linkedCustomer?.paymentCode) {
+            CustomerPaymentCodeUtils.resolveCustomerPaymentCode(
+                workspaceId = data.activeWorkspaceId.ifBlank { latest.userId },
+                customerId = latest.customerId,
+                appMode = latest.appModeEnum(),
+                existingCode = linkedCustomer?.paymentCode.orEmpty()
+            )
+        }
+        val fixedVaNumber = remember(data.activeWorkspaceId, latest.customerId, latest.appMode, linkedCustomer?.fixedVaNumber) {
+            CustomerPaymentCodeUtils.resolveCustomerFixedVaNumber(
+                workspaceId = data.activeWorkspaceId.ifBlank { latest.userId },
+                customerId = latest.customerId,
+                appMode = latest.appModeEnum(),
+                existingFixedVa = linkedCustomer?.fixedVaNumber.orEmpty()
+            )
+        }
+        val fixedQrPayload = remember(
+            data.activeWorkspaceId,
+            latest.customerId,
+            latest.appMode,
+            isolatedPayCode,
+            fixedVaNumber,
+            latest.customerName,
+            linkedCustomer?.fixedQrPayload
+        ) {
+            CustomerPaymentCodeUtils.resolveCustomerFixedQrPayload(
+                workspaceId = data.activeWorkspaceId.ifBlank { latest.userId },
+                customerId = latest.customerId,
+                appMode = latest.appModeEnum(),
+                existingPaymentCode = isolatedPayCode,
+                existingFixedVa = fixedVaNumber,
+                customerName = latest.customerName,
+                existingFixedQr = linkedCustomer?.fixedQrPayload.orEmpty()
+            )
+        }
+        val isOnlineNow = !data.syncStatus.isManualOfflineMode && data.syncStatus.isNetworkOnline
         PayInstallmentDialog(
-            credit = target,
+            credit = latest,
+            workspaceId = data.activeWorkspaceId,
+            canUseMidtrans = data.canUseMidtrans,
+            customerPaymentCode = isolatedPayCode,
+            customerFixedVaNumber = fixedVaNumber,
+            customerFixedVaChannel = linkedCustomer?.fixedVaChannel.orEmpty(),
+            customerFixedQrPayload = fixedQrPayload,
+            midtransTransactions = data.midtransTransactions,
+            isOnline = isOnlineNow,
+            isMidtransMutating = isMidtransMutating,
             initialAmount = voicePayPrefillAmount,
-            initialMethod = voicePayPrefillMethod,
+            initialMethod = voicePayPrefillMethod?.let { m ->
+                if (!data.canUseMidtrans && m == PaymentMethod.VA) PaymentMethod.TRANSFER else m
+            },
             initialNotes = voicePayPrefillNotes,
             openedByVoiceAi = voicePayOpenedDialog,
             onDismiss = {
@@ -609,6 +868,15 @@ fun CreditsScreen(
                 voicePayOpenedDialog = false
                 onClearInitialActions()
             },
+            onOpenDetail = {
+                payDialogCredit = null
+                voicePayPrefillAmount = null
+                voicePayPrefillMethod = null
+                voicePayPrefillNotes = ""
+                voicePayOpenedDialog = false
+                onClearInitialActions()
+                detailCredit = latest
+            },
             onConfirm = { amount, method, notes ->
                 payDialogCredit = null
                 voicePayPrefillAmount = null
@@ -616,8 +884,18 @@ fun CreditsScreen(
                 voicePayPrefillNotes = ""
                 voicePayOpenedDialog = false
                 onClearInitialActions()
-                onPayInstallment(target, amount, method, notes)
-            }
+                onPayInstallment(latest, amount, method, notes)
+            },
+            onCreateMidtransCharge = { amount, method, channel, notes, onError ->
+                onCreateMidtransCharge(latest, amount, method, channel, notes, onError)
+            },
+            onRefreshMidtransStatus = { tx, silent, onFeedback ->
+                onRefreshMidtransStatus(tx, latest, silent, onFeedback)
+            },
+            onCancelMidtransCharge = { tx ->
+                onCancelMidtransCharge(tx)
+            },
+            onMessage = onMessage
         )
     }
 
@@ -628,6 +906,8 @@ fun CreditsScreen(
             ?: data.allWorkspaceCustomersForSuperUser.find { it.id == latest.customerId }
         CreditDetailDialog(
             credit = latest,
+            workspaceId = data.activeWorkspaceId,
+            canUseMidtrans = data.canUseMidtrans,
             linkedCustomer = linkedCustomer,
             payments = creditPayments,
             storeProfile = data.profile,
@@ -699,7 +979,15 @@ private fun CreditContractCard(
         DueUrgency.UPCOMING -> Triple(MaterialTheme.colorScheme.primaryContainer, MaterialTheme.colorScheme.onPrimaryContainer, row.frequencyLabel)
     }
 
+    val statusPillLabel = if (statusText.equals(row.frequencyLabel, ignoreCase = true) || isPaidOff) {
+        statusText
+    } else {
+        "$statusText • ${row.frequencyLabel}"
+    }
+    val hasRegionBadge = RegionCatalog.isAssigned(credit.regionCode)
+
     Card(
+        onClick = { if (isPaidOff) onDetailClick() else onPayClick() },
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
         shape = MaterialTheme.shapes.medium,
         border = if (isVoiceHighlighted) {
@@ -710,119 +998,126 @@ private fun CreditContractCard(
         elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onDetailClick)
+            .testTag("credit_card_${credit.id}")
     ) {
-        Column(modifier = Modifier.padding(appearance.layoutDensity.cardPaddingDp.dp)) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = appearance.layoutDensity.cardPaddingDp.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            // Row 1: Clickable Customer Name (left) + Status/Frequency pill (right)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.Top
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Text(
-                            text = credit.customerName,
-                            style = MaterialTheme.typography.titleMedium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false)
-                        )
-                        if (credit.isHutang()) {
-                            Surface(
-                                color = MaterialTheme.colorScheme.tertiaryContainer,
-                                shape = RoundedCornerShape(6.dp)
-                            ) {
-                                Text(
-                                    text = "HUTANG",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.onTertiaryContainer,
-                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                )
-                            }
-                        }
-                    }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable(onClick = onDetailClick)
+                        .padding(vertical = 4.dp, horizontal = 4.dp)
+                        .testTag("credit_customer_name_${credit.id}")
+                ) {
                     Text(
-                        text = credit.productName,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        text = credit.customerName,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.primary,
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
                     )
-                    val hasRegionBadge = RegionCatalog.isAssigned(credit.regionCode)
-                    if (hasRegionBadge || !row.ownerLabel.isNullOrBlank() || !row.assignedCollectorLabel.isNullOrBlank()) {
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                    if (credit.isHutang()) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.tertiaryContainer,
+                            shape = RoundedCornerShape(6.dp)
                         ) {
-                            if (hasRegionBadge) {
-                                RegionBadgeChip(
-                                    regionCode = credit.regionCode,
-                                    regions = availableRegions,
-                                    compact = true
-                                )
-                            }
-                            if (!row.ownerLabel.isNullOrBlank()) {
-                                Surface(
-                                    color = MaterialTheme.colorScheme.secondaryContainer,
-                                    shape = RoundedCornerShape(6.dp)
-                                ) {
-                                    Text(
-                                        text = "Milik: ${row.ownerLabel}",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSecondaryContainer,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                    )
-                                }
-                            }
-                            if (!row.assignedCollectorLabel.isNullOrBlank()) {
-                                Surface(
-                                    color = MaterialTheme.colorScheme.tertiaryContainer,
-                                    shape = RoundedCornerShape(6.dp)
-                                ) {
-                                    Text(
-                                        text = "Kolektor: ${row.assignedCollectorLabel}",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onTertiaryContainer,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                    )
-                                }
-                            }
+                            Text(
+                                text = "HUTANG",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onTertiaryContainer,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
                         }
                     }
                 }
                 Spacer(modifier = Modifier.width(8.dp))
-                Surface(color = statusBg, shape = RoundedCornerShape(10.dp)) {
+                Surface(color = statusBg, shape = RoundedCornerShape(8.dp)) {
                     Text(
-                        text = "$statusText • ${row.frequencyLabel}",
+                        text = statusPillLabel,
                         style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
                         color = statusFg,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                        maxLines = 1,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                     )
                 }
             }
 
-            Spacer(modifier = Modifier.height(10.dp))
+            // Row 2: Product Name + Region + Owner/Collector inline horizontally
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = credit.productName,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
+                )
+                if (hasRegionBadge) {
+                    RegionBadgeChip(
+                        regionCode = credit.regionCode,
+                        regions = availableRegions,
+                        compact = true
+                    )
+                }
+                if (!row.ownerLabel.isNullOrBlank()) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.secondaryContainer,
+                        shape = RoundedCornerShape(6.dp)
+                    ) {
+                        Text(
+                            text = "Milik: ${row.ownerLabel}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
+                }
+                if (!row.assignedCollectorLabel.isNullOrBlank()) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.tertiaryContainer,
+                        shape = RoundedCornerShape(6.dp)
+                    ) {
+                        Text(
+                            text = "Kolektor: ${row.assignedCollectorLabel}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onTertiaryContainer,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
+                }
+            }
 
-            LinearProgressIndicator(
-                progress = { row.progress },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(7.dp),
-                color = if (isPaidOff) LedgerTokens.InflowGreen else MaterialTheme.colorScheme.primary,
-                trackColor = MaterialTheme.colorScheme.surfaceContainerHigh
+            HorizontalDivider(
+                thickness = 0.75.dp,
+                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
             )
 
-            Spacer(modifier = Modifier.height(8.dp))
-
+            // Row 3: Horizontal 2-column financial summary (Left: Sisa | Right: Cicilan & Harus Lunas)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -830,58 +1125,47 @@ private fun CreditContractCard(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "Sisa: ${row.remainingFormatted}",
-                        fontFamily = JetBrainsMonoFontFamily,
-                        fontWeight = FontWeight.Bold,
-                        style = MaterialTheme.typography.bodyMedium
+                        text = if (credit.isHutang()) "Sisa Hutang" else "Sisa Tagihan",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Text(
+                        text = row.remainingFormatted,
+                        fontFamily = JetBrainsMonoFontFamily,
+                        fontWeight = FontWeight.Bold,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Spacer(modifier = Modifier.width(12.dp))
+                Column(horizontalAlignment = Alignment.End) {
+                    Text(
                         text = row.subtitleText,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (isPaidOff) LedgerTokens.InflowGreen else MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                     if (!isPaidOff && row.finalDueFormatted.isNotBlank()) {
                         Text(
-                            text = "Harus Lunas: ${row.finalDueFormatted}",
+                            text = "Lunas: ${row.finalDueFormatted}",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.primary,
                             fontWeight = FontWeight.SemiBold,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
-                    }
-                }
-                Spacer(modifier = Modifier.width(8.dp))
-
-                if (!isPaidOff) {
-                    Button(
-                        onClick = onPayClick,
-                        shape = MaterialTheme.shapes.small,
-                        modifier = Modifier.height(appearance.buttonSize.heightDp.dp)
-                    ) {
-                        PackButtonIcon(
-                            action = ButtonActionIcon.PAY_INSTALLMENT,
-                            isHutangMode = credit.isHutang(),
-                            iconSize = 16.dp
+                    } else if (isPaidOff) {
+                        Text(
+                            text = row.frequencyLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Bayar")
-                    }
-                } else {
-                    OutlinedButton(
-                        onClick = onDetailClick,
-                        shape = MaterialTheme.shapes.small,
-                        modifier = Modifier.height(appearance.buttonSize.heightDp.dp)
-                    ) {
-                        PackButtonIcon(
-                            action = ButtonActionIcon.HISTORY,
-                            isHutangMode = credit.isHutang(),
-                            iconSize = 16.dp
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Riwayat")
                     }
                 }
             }
@@ -898,6 +1182,11 @@ private fun CreditFilterInlineDropdown(
     weeklyCount: Int,
     monthlyCount: Int,
     paidOffCount: Int,
+    canUseMidtrans: Boolean,
+    midtransAllCount: Int,
+    midtransPendingCount: Int,
+    midtransSuccessCount: Int,
+    midtransCancelledCount: Int,
     onSelectFilter: (CreditFilter) -> Unit
 ) {
     var expanded by remember { mutableStateOf(false) }
@@ -917,6 +1206,25 @@ private fun CreditFilterInlineDropdown(
         MaterialTheme.colorScheme.onPrimary
     } else {
         MaterialTheme.colorScheme.onSecondaryContainer
+    }
+
+    val regularFilters = remember {
+        listOf(
+            CreditFilter.ALL,
+            CreditFilter.DUE,
+            CreditFilter.DAILY,
+            CreditFilter.WEEKLY,
+            CreditFilter.MONTHLY,
+            CreditFilter.PAID_OFF
+        )
+    }
+    val midtransFilters = remember {
+        listOf(
+            CreditFilter.MIDTRANS_ALL,
+            CreditFilter.MIDTRANS_PENDING,
+            CreditFilter.MIDTRANS_SUCCESS,
+            CreditFilter.MIDTRANS_CANCELLED
+        )
     }
 
     Box {
@@ -969,7 +1277,7 @@ private fun CreditFilterInlineDropdown(
             containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
             tonalElevation = 6.dp,
             shadowElevation = 8.dp,
-            modifier = Modifier.widthIn(min = 200.dp, max = 250.dp)
+            modifier = Modifier.widthIn(min = 220.dp, max = 270.dp)
         ) {
             Text(
                 text = "Filter Kategori",
@@ -982,7 +1290,7 @@ private fun CreditFilterInlineDropdown(
                 color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
                 modifier = Modifier.padding(bottom = 4.dp)
             )
-            CreditFilter.entries.forEach { filter ->
+            regularFilters.forEach { filter ->
                 val count = when (filter) {
                     CreditFilter.ALL -> totalCount
                     CreditFilter.DUE -> dueCount
@@ -990,72 +1298,141 @@ private fun CreditFilterInlineDropdown(
                     CreditFilter.WEEKLY -> weeklyCount
                     CreditFilter.MONTHLY -> monthlyCount
                     CreditFilter.PAID_OFF -> paidOffCount
+                    else -> 0
                 }
                 val isSelected = selectedFilter == filter
                 val isDueAlert = filter == CreditFilter.DUE && count > 0
-                DropdownMenuItem(
+                CreditFilterDropdownRow(
+                    filter = filter,
+                    count = count,
+                    isSelected = isSelected,
+                    badgeBg = when {
+                        isDueAlert -> LedgerTokens.OutflowBg
+                        isSelected -> MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+                        else -> MaterialTheme.colorScheme.surfaceContainerHighest
+                    },
+                    badgeFg = when {
+                        isDueAlert -> LedgerTokens.OutflowRed
+                        isSelected -> MaterialTheme.colorScheme.primary
+                        else -> MaterialTheme.colorScheme.onSurfaceVariant
+                    },
                     onClick = {
                         expanded = false
                         onSelectFilter(filter)
-                    },
-                    modifier = Modifier
-                        .padding(horizontal = 6.dp, vertical = 2.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(
-                            if (isSelected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
-                            else Color.Transparent
-                        )
-                        .testTag("credit_filter_${filter.name.lowercase()}"),
-                    text = {
-                        Text(
-                            text = filter.label,
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                            color = if (isSelected) {
-                                MaterialTheme.colorScheme.primary
-                            } else {
-                                MaterialTheme.colorScheme.onSurface
-                            }
-                        )
-                    },
-                    trailingIcon = {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Surface(
-                                color = when {
-                                    isDueAlert -> LedgerTokens.OutflowBg
-                                    isSelected -> MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
-                                    else -> MaterialTheme.colorScheme.surfaceContainerHighest
-                                },
-                                shape = RoundedCornerShape(999.dp)
-                            ) {
-                                Text(
-                                    text = count.toString(),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    color = when {
-                                        isDueAlert -> LedgerTokens.OutflowRed
-                                        isSelected -> MaterialTheme.colorScheme.primary
-                                        else -> MaterialTheme.colorScheme.onSurfaceVariant
-                                    },
-                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
-                                )
-                            }
-                            if (isSelected) {
-                                Icon(
-                                    imageVector = Icons.Rounded.CheckCircle,
-                                    contentDescription = "Terpilih",
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(17.dp)
-                                )
-                            }
-                        }
                     }
                 )
             }
+
+            if (canUseMidtrans) {
+                HorizontalDivider(
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
+                    modifier = Modifier.padding(vertical = 6.dp)
+                )
+                Text(
+                    text = "Transaksi Midtrans",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp)
+                )
+                midtransFilters.forEach { filter ->
+                    val count = when (filter) {
+                        CreditFilter.MIDTRANS_ALL -> midtransAllCount
+                        CreditFilter.MIDTRANS_PENDING -> midtransPendingCount
+                        CreditFilter.MIDTRANS_SUCCESS -> midtransSuccessCount
+                        CreditFilter.MIDTRANS_CANCELLED -> midtransCancelledCount
+                        else -> 0
+                    }
+                    val isSelected = selectedFilter == filter
+                    val (badgeBg, badgeFg) = when (filter) {
+                        CreditFilter.MIDTRANS_PENDING ->
+                            if (count > 0) LedgerTokens.DueSoonBg to LedgerTokens.DueSoonAmber
+                            else MaterialTheme.colorScheme.surfaceContainerHighest to MaterialTheme.colorScheme.onSurfaceVariant
+                        CreditFilter.MIDTRANS_SUCCESS ->
+                            if (count > 0) LedgerTokens.InflowBg to LedgerTokens.InflowGreen
+                            else MaterialTheme.colorScheme.surfaceContainerHighest to MaterialTheme.colorScheme.onSurfaceVariant
+                        CreditFilter.MIDTRANS_CANCELLED ->
+                            if (count > 0) LedgerTokens.OutflowBg to LedgerTokens.OutflowRed
+                            else MaterialTheme.colorScheme.surfaceContainerHighest to MaterialTheme.colorScheme.onSurfaceVariant
+                        else ->
+                            if (isSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.16f) to MaterialTheme.colorScheme.primary
+                            else MaterialTheme.colorScheme.surfaceContainerHighest to MaterialTheme.colorScheme.onSurfaceVariant
+                    }
+                    CreditFilterDropdownRow(
+                        filter = filter,
+                        count = count,
+                        isSelected = isSelected,
+                        badgeBg = badgeBg,
+                        badgeFg = badgeFg,
+                        onClick = {
+                            expanded = false
+                            onSelectFilter(filter)
+                        }
+                    )
+                }
+            }
         }
     }
+}
+
+@Composable
+private fun CreditFilterDropdownRow(
+    filter: CreditFilter,
+    count: Int,
+    isSelected: Boolean,
+    badgeBg: Color,
+    badgeFg: Color,
+    onClick: () -> Unit
+) {
+    DropdownMenuItem(
+        onClick = onClick,
+        modifier = Modifier
+            .padding(horizontal = 6.dp, vertical = 2.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(
+                if (isSelected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+                else Color.Transparent
+            )
+            .testTag("credit_filter_${filter.name.lowercase()}"),
+        text = {
+            Text(
+                text = filter.label,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                color = if (isSelected) {
+                    MaterialTheme.colorScheme.primary
+                } else {
+                    MaterialTheme.colorScheme.onSurface
+                }
+            )
+        },
+        trailingIcon = {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Surface(
+                    color = badgeBg,
+                    shape = RoundedCornerShape(999.dp)
+                ) {
+                    Text(
+                        text = count.toString(),
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = badgeFg,
+                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                    )
+                }
+                if (isSelected) {
+                    Icon(
+                        imageVector = Icons.Rounded.CheckCircle,
+                        contentDescription = "Terpilih",
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(17.dp)
+                    )
+                }
+            }
+        }
+    )
 }
 

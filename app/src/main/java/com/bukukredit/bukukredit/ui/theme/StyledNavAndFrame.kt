@@ -1061,6 +1061,7 @@ private fun StyledNavItemsRow(
     val liveRippleOriginX = remember { mutableFloatStateOf(0f) }
     val isDraggingRef = remember { BooleanArray(1) }
     val isDragGlideRunningRef = remember { BooleanArray(1) }
+    val glideTargetIndexRef = remember { IntArray(1) { -1 } }
     val wasLastChangeFromDragRef = remember { BooleanArray(1) }
 
     val slidePresence = remember { Animatable(0f) }
@@ -1082,6 +1083,7 @@ private fun StyledNavItemsRow(
 
         glideJobHolder[0]?.cancel()
         isDragGlideRunningRef[0] = false
+        glideTargetIndexRef[0] = -1
         liveSlideVel.floatValue = 0f
         indicatorSlot.snapTo(clampedIdx.toFloat())
         tapPopAlpha.snapTo(1f)
@@ -1095,13 +1097,16 @@ private fun StyledNavItemsRow(
         }
     }
 
+    val minIntentionalBarDragPx = with(density) { 16.dp.toPx() }
+
     Box(
         modifier = Modifier
             .fillMaxWidth()
             .height(heightDp)
             .padding(horizontal = horizontalPad)
             .onSizeChanged { if (it.width != rowWidthPxState.intValue) rowWidthPxState.intValue = it.width }
-            .pointerInput(Unit) {
+            .pointerInput(minIntentionalBarDragPx) {
+                val intentionalSlopPx = maxOf(viewConfiguration.touchSlop * 1.55f, minIntentionalBarDragPx)
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
                     val currentTabsAtDown = latestTabs
@@ -1109,15 +1114,29 @@ private fun StyledNavItemsRow(
                         return@awaitEachGesture
                     }
 
+                    // Require a clear intentional horizontal drag (>16dp & horizontal-dominant) before
+                    // claiming the gesture from child TactileNavItem clicks so quick taps with slight
+                    // natural thumb roll ALWAYS fire tap navigation cleanly and immediately!
                     var totalDragX = 0f
-                    val drag = awaitHorizontalTouchSlopOrCancellation(down.id) { change, over ->
-                        change.consume()
-                        totalDragX += over
+                    var drag: androidx.compose.ui.input.pointer.PointerInputChange? = null
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                        if (!change.pressed) break
+                        val dx = change.position.x - down.position.x
+                        val dy = change.position.y - down.position.y
+                        if (abs(dx) >= intentionalSlopPx && abs(dx) > abs(dy) * 1.35f) {
+                            change.consume()
+                            totalDragX = dx
+                            drag = change
+                            break
+                        }
                     }
                     if (drag != null) {
                         DisplayRefreshCoordinator.pulseInteractionBoost()
                         isDraggingRef[0] = true
                         isDragGlideRunningRef[0] = false
+                        glideTargetIndexRef[0] = -1
                         glideJobHolder[0]?.cancel()
                         coroutineScope.launch {
                             tapPopScale.snapTo(1f)
@@ -1226,9 +1245,11 @@ private fun StyledNavItemsRow(
 
                         // Dedicated DRAG release spring settle into exact destination slot center
                         if (tabsAtEnd.isNotEmpty()) {
-                            val targetSlot = finalIdx.coerceIn(0, tabsAtEnd.lastIndex).toFloat()
+                            val clampedFinalIdx = finalIdx.coerceIn(0, tabsAtEnd.lastIndex)
+                            val targetSlot = clampedFinalIdx.toFloat()
                             val startSnapVel = liveSlideVel.floatValue
                             glideJobHolder[0]?.cancel()
+                            glideTargetIndexRef[0] = clampedFinalIdx
                             isDragGlideRunningRef[0] = true
                             glideJobHolder[0] = coroutineScope.launch {
                                 try {
@@ -1323,7 +1344,7 @@ private fun StyledNavItemsRow(
                     val isDragActive = !dragSlotOverride.floatValue.isNaN()
                     val rawSlot = when {
                         isDragActive -> dragSlotOverride.floatValue
-                        isDragGlideRunningRef[0] -> indicatorSlot.value
+                        isDragGlideRunningRef[0] && glideTargetIndexRef[0] == latestSelectedIndex -> indicatorSlot.value
                         else -> latestSelectedIndex.toFloat()
                     }
                     val slotPos = rawSlot.coerceIn(0f, (count - 1).coerceAtLeast(0).toFloat())

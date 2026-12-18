@@ -35,11 +35,13 @@
 -keep class androidx.credentials.** { *; }
 -keep class com.google.android.libraries.identity.googleid.** { *; }
 
-# 5. Strip verbose & debug Log calls in Release builds untuk kecepatan runtime & keamanan
+# 5. Strip verbose, debug, info & warning Log calls in Release builds untuk kecepatan runtime & keamanan
 -assumenosideeffects class android.util.Log {
     public static boolean isLoggable(java.lang.String, int);
     public static int v(...);
     public static int d(...);
+    public static int i(...);
+    public static int w(...);
 }
 
 # 6. Tencent MMKV native JNI bridge (memory-mapped key-value storage)

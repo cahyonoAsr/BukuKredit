@@ -1,12 +1,15 @@
 package com.bukukredit.bukukredit.service
 
+import android.app.Activity
 import android.app.Application
 import android.content.Context
 import android.content.Intent
+import android.os.Bundle
 import android.util.Log
 import com.bukukredit.bukukredit.MainActivity
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 data class CrashRecoveryStatus(
     val installed: Boolean = false,
@@ -37,6 +40,7 @@ object GlobalCrashRecoveryManager {
     private const val AUTO_RESTART_COOLDOWN_MS = 35_000L
 
     private val installedFlag = AtomicBoolean(false)
+    private val startedActivitiesCount = AtomicInteger(0)
     @Volatile
     private var installed = false
 
@@ -69,6 +73,19 @@ object GlobalCrashRecoveryManager {
         if (!installedFlag.compareAndSet(false, true)) return
         installed = true
         val appCtx = application.applicationContext
+        application.registerActivityLifecycleCallbacks(object : Application.ActivityLifecycleCallbacks {
+            override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) = Unit
+            override fun onActivityStarted(activity: Activity) {
+                startedActivitiesCount.incrementAndGet()
+            }
+            override fun onActivityResumed(activity: Activity) = Unit
+            override fun onActivityPaused(activity: Activity) = Unit
+            override fun onActivityStopped(activity: Activity) {
+                startedActivitiesCount.updateAndGet { current -> (current - 1).coerceAtLeast(0) }
+            }
+            override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) = Unit
+            override fun onActivityDestroyed(activity: Activity) = Unit
+        })
         val previousHandler = Thread.getDefaultUncaughtExceptionHandler()
 
         Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
@@ -79,7 +96,8 @@ object GlobalCrashRecoveryManager {
                 val prevCrashAt = prefs.getLong(KEY_LAST_CRASH_AT, 0L)
                 val lastRestartAt = prefs.getLong(KEY_LAST_RESTART_AT, 0L)
                 val isCrashLoop = prevCrashAt > 0L && (now - prevCrashAt) <= CRASH_LOOP_WINDOW_MS
-                val summary = "${throwable.javaClass.simpleName}: ${throwable.message?.take(140) ?: "unknown"}"
+                val rawSummary = "${throwable.javaClass.simpleName}: ${throwable.message?.take(140) ?: "unknown"}"
+                val summary = sanitizeCrashSummary(rawSummary)
                 val recoveryEnabled = prefs.getBoolean(KEY_ENABLED, true)
 
                 var clearedCache = false
@@ -101,8 +119,9 @@ object GlobalCrashRecoveryManager {
 
                 Log.e(TAG, "Uncaught exception on ${thread.name} (loop=$isCrashLoop, clearedCache=$clearedCache): $summary", throwable)
 
-                // Rate-limited safe recovery restart (max once per 35 seconds to prevent infinite restart loop)
-                if (recoveryEnabled && !isCrashLoop && (now - lastRestartAt) > AUTO_RESTART_COOLDOWN_MS) {
+                // Rate-limited safe recovery restart (only when app was visible in foreground, max once per 35 seconds)
+                val isForeground = startedActivitiesCount.get() > 0
+                if (recoveryEnabled && isForeground && !isCrashLoop && (now - lastRestartAt) > AUTO_RESTART_COOLDOWN_MS) {
                     editor.putLong(KEY_LAST_RESTART_AT, now)
                     editor.commit()
                     val restartIntent = Intent(appCtx, MainActivity::class.java).apply {
@@ -112,8 +131,10 @@ object GlobalCrashRecoveryManager {
                                 Intent.FLAG_ACTIVITY_CLEAR_TOP
                         )
                     }
-                    appCtx.startActivity(restartIntent)
-                    didSelfRestart = true
+                    didSelfRestart = runCatching {
+                        appCtx.startActivity(restartIntent)
+                        true
+                    }.getOrDefault(false)
                 } else {
                     editor.commit()
                 }
@@ -153,7 +174,7 @@ object GlobalCrashRecoveryManager {
      * Automatically removes stale temporary files older than [maxAgeHours] from cacheDir
      * without touching Firestore offline data or user preferences.
      */
-    fun autoSweepStaleCaches(context: Context, maxAgeHours: Int = 24): Int {
+    fun autoSweepStaleCaches(context: Context, maxAgeHours: Int = 24, maxBudgetBytes: Long = 24L * 1024L * 1024L): Int {
         val cacheDir = context.applicationContext.cacheDir ?: return 0
         val cutoffMillis = System.currentTimeMillis() - maxAgeHours.coerceAtLeast(1) * 3_600_000L
         val turboCutoffMillis = System.currentTimeMillis() - 14L * 24L * 3_600_000L
@@ -166,8 +187,33 @@ object GlobalCrashRecoveryManager {
                     if (deleteRecursivelySafe(child)) removed++
                 }
             }
+            // Enforce total volatile cache budget by evicting oldest temporary entries first
+            val currentSize = computeDirSizeBytes(cacheDir)
+            if (currentSize > maxBudgetBytes) {
+                var remainingBytes = currentSize
+                val candidates = cacheDir.listFiles()
+                    .orEmpty()
+                    .sortedBy { it.lastModified() }
+                for (entry in candidates) {
+                    if (remainingBytes <= maxBudgetBytes) break
+                    val entryBytes = computeDirSizeBytes(entry)
+                    if (deleteRecursivelySafe(entry)) {
+                        removed++
+                        remainingBytes = (remainingBytes - entryBytes).coerceAtLeast(0L)
+                    }
+                }
+            }
         }
         return removed
+    }
+
+    private fun sanitizeCrashSummary(raw: String): String {
+        return raw
+            .replace(Regex("(?i)(basic|bearer)\\s+[A-Za-z0-9._~+/=-]+"), "$1 [REDACTED]")
+            .replace(Regex("(SB-)?Mid-(server|client)-[A-Za-z0-9_-]+"), "[MIDTRANS_KEY_REDACTED]")
+            .replace(Regex("[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}"), "[EMAIL_REDACTED]")
+            .replace(Regex("\\b\\d{12,20}\\b"), "[NUM_REDACTED]")
+            .take(160)
     }
 
     private fun computeDirSizeBytes(file: File, depth: Int = 0): Long {

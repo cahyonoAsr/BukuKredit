@@ -1,9 +1,5 @@
 package com.bukukredit.bukukredit.ui.screens
 
-import android.content.ClipData
-import android.content.ClipboardManager
-import android.content.Context
-import android.widget.Toast
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
@@ -25,10 +21,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AdminPanelSettings
 import androidx.compose.material.icons.rounded.Badge
@@ -37,7 +33,6 @@ import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.CloudOff
-import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Forum
 import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
@@ -131,17 +126,10 @@ fun DashboardScreen(
     onToggleHideBalances: (Boolean) -> Unit = {},
     onOpenSuperAdminMode: () -> Unit = {},
     onOpenRenewalSheet: () -> Unit = {},
-    onOpenSuperUserChat: () -> Unit = {},
     onOpenDailyRemittance: () -> Unit = {},
     onOpenRegionDivisionMode: (RegionDivisionTab) -> Unit = {},
     onOpenRegionAssignment: () -> Unit = {},
     onOpenManageRegions: () -> Unit = {},
-    onOpenAiBusinessHub: (AiBusinessHubTab) -> Unit = {},
-    onOpenUxStudio: (AiUxStudioTab) -> Unit = {},
-    onOpenHeatCalendar: () -> Unit = {},
-    onOpenPasteWaTransaction: () -> Unit = {},
-    pendingOnlineApplicationsCount: Int = 0,
-    onOpenOnlinePortalManager: () -> Unit = {},
     onMessage: (String) -> Unit = {}
 ) {
     val appearance = LocalAppAppearance.current
@@ -178,8 +166,8 @@ fun DashboardScreen(
         }
     }
 
-    val listState = rememberLazyListState()
-    BindScrollPerformanceGate(listState)
+    val scrollState = rememberScrollState()
+    BindScrollPerformanceGate(scrollState)
 
     val bottomClearance = LocalBottomNavOverlayClearance.current
     val liveManualOffline by com.bukukredit.bukukredit.service.OfflineAiConnectivity.manualOfflineFlow.collectAsStateWithLifecycle()
@@ -221,36 +209,67 @@ fun DashboardScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    val isDeviceOfflineNow = !data.syncStatus.isNetworkOnline
+                    val isAnyOfflineNow = liveManualOffline || isDeviceOfflineNow
+                    val isSyncActiveNow = !isAnyOfflineNow && (data.syncStatus.isSyncing || data.syncStatus.pendingWritesCount > 0)
                     FilledTonalButton(
                         onClick = {
-                            onToggleManualOfflineMode(!liveManualOffline)
+                            when {
+                                liveManualOffline -> onToggleManualOfflineMode(false)
+                                isDeviceOfflineNow -> onSyncNow()
+                                isSyncActiveNow -> onSyncNow()
+                                else -> onToggleManualOfflineMode(true)
+                            }
                         },
                         contentPadding = PaddingValues(horizontal = 10.dp),
                         shape = RoundedCornerShape(12.dp),
                         colors = ButtonDefaults.filledTonalButtonColors(
-                            containerColor = if (liveManualOffline) {
-                                MaterialTheme.colorScheme.errorContainer
-                            } else {
-                                MaterialTheme.colorScheme.secondaryContainer
+                            containerColor = when {
+                                isAnyOfflineNow -> MaterialTheme.colorScheme.errorContainer
+                                isSyncActiveNow -> LedgerTokens.DueSoonBg
+                                else -> MaterialTheme.colorScheme.secondaryContainer
                             },
-                            contentColor = if (liveManualOffline) {
-                                MaterialTheme.colorScheme.onErrorContainer
-                            } else {
-                                MaterialTheme.colorScheme.onSecondaryContainer
+                            contentColor = when {
+                                isAnyOfflineNow -> MaterialTheme.colorScheme.onErrorContainer
+                                isSyncActiveNow -> LedgerTokens.DueSoonAmber
+                                else -> MaterialTheme.colorScheme.onSecondaryContainer
                             }
                         ),
                         modifier = Modifier
                             .height(48.dp)
                             .testTag("dashboard_quick_offline_chip")
                     ) {
-                        Icon(
-                            imageVector = if (liveManualOffline) Icons.Rounded.CloudOff else Icons.Rounded.CloudDone,
-                            contentDescription = if (liveManualOffline) "Matikan Mode Offline" else "Aktifkan Mode Offline",
-                            modifier = Modifier.size(18.dp)
-                        )
+                        if (data.syncStatus.isSyncing && !isAnyOfflineNow) {
+                            androidx.compose.material3.CircularProgressIndicator(
+                                strokeWidth = 2.dp,
+                                color = LedgerTokens.DueSoonAmber,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        } else {
+                            Icon(
+                                imageVector = when {
+                                    isAnyOfflineNow -> Icons.Rounded.CloudOff
+                                    isSyncActiveNow -> Icons.Rounded.Sync
+                                    else -> Icons.Rounded.CloudDone
+                                },
+                                contentDescription = when {
+                                    liveManualOffline -> "Matikan Mode Offline"
+                                    isDeviceOfflineNow -> "Perangkat Tanpa Internet"
+                                    isSyncActiveNow -> "Sinkronkan Data ke Cloud"
+                                    else -> "Aktifkan Mode Offline"
+                                },
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
                         Spacer(modifier = Modifier.width(5.dp))
                         Text(
-                            text = if (liveManualOffline) "Offline" else "Online",
+                            text = when {
+                                liveManualOffline -> "Offline"
+                                isDeviceOfflineNow -> "No Net"
+                                data.syncStatus.isSyncing -> "Sinkron..."
+                                data.syncStatus.pendingWritesCount > 0 -> "Sinkron (${data.syncStatus.pendingWritesCount})"
+                                else -> "Online"
+                            },
                             maxLines = 1
                         )
                     }
@@ -274,74 +293,6 @@ fun DashboardScreen(
                             )
                             Spacer(modifier = Modifier.width(6.dp))
                             Text("Kalkulator", maxLines = 1)
-                        }
-                    }
-                    if (data.currentRole == WorkspaceRole.SUPER_USER) {
-                        val hasUnread = unreadChatCount > 0
-                        Box(
-                            modifier = Modifier.size(48.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            FilledTonalIconButton(
-                                onClick = {
-                                    playSound(SoundEvent.NAVIGATION)
-                                    onOpenSuperUserChat()
-                                },
-                                shape = RoundedCornerShape(12.dp),
-                                colors = IconButtonDefaults.filledTonalIconButtonColors(
-                                    containerColor = if (hasUnread) {
-                                        MaterialTheme.colorScheme.primaryContainer
-                                    } else {
-                                        MaterialTheme.colorScheme.secondaryContainer
-                                    },
-                                    contentColor = if (hasUnread) {
-                                        MaterialTheme.colorScheme.primary
-                                    } else {
-                                        MaterialTheme.colorScheme.onSecondaryContainer
-                                    }
-                                ),
-                                modifier = Modifier
-                                    .size(48.dp)
-                                    .tactilePressScale()
-                                    .testTag("dashboard_chat_button")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Forum,
-                                    contentDescription = if (hasUnread) {
-                                        "Chat Super User ($unreadChatCount notifikasi belum dibaca)"
-                                    } else {
-                                        "Chat Super User"
-                                    },
-                                    modifier = Modifier.size(22.dp)
-                                )
-                            }
-                            Surface(
-                                color = if (hasUnread) {
-                                    MaterialTheme.colorScheme.error
-                                } else {
-                                    MaterialTheme.colorScheme.surfaceContainerHighest
-                                },
-                                border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.surface),
-                                shape = RoundedCornerShape(999.dp),
-                                shadowElevation = if (hasUnread) 2.dp else 0.dp,
-                                modifier = Modifier
-                                    .align(Alignment.TopEnd)
-                                    .offset(x = 3.dp, y = (-3).dp)
-                                    .testTag("dashboard_chat_badge")
-                            ) {
-                                Text(
-                                    text = if (unreadChatCount > 99) "99+" else unreadChatCount.toString(),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    color = if (hasUnread) {
-                                        MaterialTheme.colorScheme.onError
-                                    } else {
-                                        MaterialTheme.colorScheme.onSurfaceVariant
-                                    },
-                                    maxLines = 1,
-                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
-                                )
-                            }
                         }
                     }
                 }
@@ -368,31 +319,33 @@ fun DashboardScreen(
             } else {
                 val connState = when {
                     liveManualOffline || !data.syncStatus.isNetworkOnline -> SyncConnectionState.OFFLINE_LOCAL
-                    data.syncStatus.pendingWritesCount > 0 -> SyncConnectionState.SYNCING
+                    data.syncStatus.isSyncing || data.syncStatus.pendingWritesCount > 0 -> SyncConnectionState.SYNCING
                     else -> SyncConnectionState.ONLINE_SYNCED
                 }
                 data.syncStatus.copy(
                     connectionState = connState,
-                    isManualOfflineMode = liveManualOffline
+                    isManualOfflineMode = liveManualOffline,
+                    isSyncing = if (liveManualOffline) false else data.syncStatus.isSyncing
                 )
             }
         }
-        val aiAccess = LocalAiFeatureAccess.current
-
-        LazyColumn(
-            state = listState,
-            flingBehavior = rememberSmoothVerticalFlingBehavior(),
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(
-                start = 16.dp,
-                end = 16.dp,
-                top = 24.dp,
-                bottom = bottomClearance + 16.dp
-            ),
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(
+                    state = scrollState,
+                    flingBehavior = rememberSmoothVerticalFlingBehavior()
+                )
+                .padding(
+                    start = 16.dp,
+                    end = 16.dp,
+                    top = 24.dp,
+                    bottom = bottomClearance + 16.dp
+                ),
             verticalArrangement = Arrangement.spacedBy(appearance.layoutDensity.itemSpacingDp.dp)
         ) {
             // 1. TOPMOST ITEM: Total Piutang Kredit Berjalan / Total Hutang Piutang Berjalan
-            item(key = "dash_hero_banner", contentType = "hero") {
+            run {
                 val heroBorder = cardBorderForAppearance(appearance)
                 Box(
                     modifier = Modifier
@@ -605,260 +558,27 @@ fun DashboardScreen(
                 }
             }
 
-            // 1b. Portal Pengajuan Kredit & Hutang Online (Pelanggan via Akun Google)
-            if (data.currentRole == WorkspaceRole.SUPER_USER || data.currentRole == WorkspaceRole.USER) {
-                item(key = "dash_online_portal_entry", contentType = "online_portal") {
-                    val liveCode = data.activePortalStoreCode
-                    Card(
-                        onClick = {
-                            playSound(SoundEvent.NAVIGATION)
-                            onOpenOnlinePortalManager()
-                        },
-                        colors = CardDefaults.cardColors(
-                            containerColor = if (pendingOnlineApplicationsCount > 0) {
-                                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f)
-                            } else {
-                                MaterialTheme.colorScheme.surfaceContainerLow
-                            }
-                        ),
-                        shape = MaterialTheme.shapes.medium,
-                        border = cardBorderForAppearance(appearance),
-                        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("dashboard_online_portal_card")
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 14.dp, vertical = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            Surface(
-                                color = MaterialTheme.colorScheme.primary,
-                                shape = CircleShape,
-                                modifier = Modifier.size(42.dp)
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Public,
-                                        contentDescription = "Portal Kredit & Hutang Online",
-                                        tint = MaterialTheme.colorScheme.onPrimary,
-                                        modifier = Modifier.size(22.dp)
-                                    )
-                                }
-                            }
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "Pengajuan Kredit & Hutang Online",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    text = if (pendingOnlineApplicationsCount > 0) {
-                                        "$pendingOnlineApplicationsCount pengajuan baru menunggu persetujuan & atur limit pelanggan"
-                                    } else {
-                                        "Bagikan kode toko, atur limit kredit/hutang & review pengajuan pelanggan"
-                                    },
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                if (liveCode.isNotBlank()) {
-                                    Text(
-                                        text = "Kode Toko Aktif: $liveCode",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontFamily = JetBrainsMonoFontFamily,
-                                        fontWeight = FontWeight.Bold,
-                                        color = MaterialTheme.colorScheme.primary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.padding(top = 2.dp)
-                                    )
-                                }
-                            }
-                            Surface(
-                                color = if (pendingOnlineApplicationsCount > 0) {
-                                    MaterialTheme.colorScheme.error
-                                } else {
-                                    MaterialTheme.colorScheme.primaryContainer
-                                },
-                                shape = RoundedCornerShape(999.dp)
-                            ) {
-                                Text(
-                                    text = if (pendingOnlineApplicationsCount > 0) {
-                                        "$pendingOnlineApplicationsCount Baru"
-                                    } else {
-                                        "Kelola"
-                                    },
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    color = if (pendingOnlineApplicationsCount > 0) {
-                                        MaterialTheme.colorScheme.onError
-                                    } else {
-                                        MaterialTheme.colorScheme.onPrimaryContainer
-                                    },
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-                                )
-                            }
-                        }
-                    }
-                }
-            } else if (data.activePortalStoreCode.isNotBlank()) {
-                item(key = "dash_collector_store_code", contentType = "online_portal") {
-                    val ctx = LocalContext.current
-                    val liveCode = data.activePortalStoreCode
-                    Card(
-                        colors = CardDefaults.cardColors(
-                            containerColor = MaterialTheme.colorScheme.surfaceContainerLow
-                        ),
-                        shape = MaterialTheme.shapes.medium,
-                        border = cardBorderForAppearance(appearance),
-                        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("dashboard_collector_store_code_card")
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 14.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Surface(
-                                color = MaterialTheme.colorScheme.primaryContainer,
-                                shape = CircleShape,
-                                modifier = Modifier.size(38.dp)
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Public,
-                                        contentDescription = "Kode Toko Aktif untuk Pelanggan",
-                                        tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(20.dp)
-                                    )
-                                }
-                            }
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "Kode Toko Aktif untuk Pelanggan",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    text = liveCode,
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontFamily = JetBrainsMonoFontFamily,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    color = MaterialTheme.colorScheme.primary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                            IconButton(
-                                onClick = {
-                                    val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                                    cm?.setPrimaryClip(ClipData.newPlainText("Kode Toko BukuKredit", liveCode))
-                                    Toast.makeText(ctx, "Kode toko $liveCode disalin", Toast.LENGTH_SHORT).show()
-                                },
-                                modifier = Modifier.testTag("dashboard_copy_store_code_button")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.ContentCopy,
-                                    contentDescription = "Salin Kode Toko",
-                                    tint = MaterialTheme.colorScheme.primary
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-
             // 2. SIDE-BY-SIDE ATTRACTIVE DROPDOWN FILTERS: Semua Wilayah & Semua Data
-            item(key = "dash_tenant_filters", contentType = "tenant_filters") {
-                DashboardDualFilterSection(
-                    data = data,
-                    userAccountsForFilter = userAccountsForFilter,
-                    collectorAccountsForSuperUser = collectorAccountsForSuperUser,
-                    myCollectorsForUser = myCollectorsForUser,
-                    onSelectFilter = { filterKey ->
-                        playSound(SoundEvent.NAVIGATION)
-                        onSelectSuperUserTenantFilter(filterKey)
-                    }
-                )
-            }
-
-            // 3. Pusat AI Bisnis (Skor Kredit, Pesan WA, Prediksi Kas, Asisten Suara, Fraud & Rute Tagih)
-            if (aiAccess.isEnabled(com.bukukredit.bukukredit.data.model.AiManagedFeature.AI_BUSINESS_HUB)) {
-                item(key = "dash_ai_business_hub", contentType = "ai_hub") {
-                    AiBusinessHubBannerCard(
-                        data = data,
-                        onOpenHubTab = { tab ->
-                            playSound(SoundEvent.NAVIGATION)
-                            onOpenAiBusinessHub(tab)
-                        }
-                    )
+            DashboardDualFilterSection(
+                data = data,
+                userAccountsForFilter = userAccountsForFilter,
+                collectorAccountsForSuperUser = collectorAccountsForSuperUser,
+                myCollectorsForUser = myCollectorsForUser,
+                onSelectFilter = { filterKey ->
+                    playSound(SoundEvent.NAVIGATION)
+                    onSelectSuperUserTenantFilter(filterKey)
                 }
-            }
+            )
 
-            // 3b. Daily Remittance (Setoran Harian) Entry Card
-            item(key = "dash_daily_remittance", contentType = "remittance") {
-                DailyRemittanceEntryCard(
-                    data = data,
-                    onOpenSheet = onOpenDailyRemittance
-                )
-            }
-
-            // 3c. Mode Privasi Cerdas di Depan Pelanggan (#13)
-            if (aiAccess.isEnabled(com.bukukredit.bukukredit.data.model.AiManagedFeature.AI_PRIVACY_SHIELD)) {
-                item(key = "dash_ai_privacy_shield", contentType = "ai_privacy") {
-                    AiSmartPrivacyShieldBar(
-                        isPrivacyShieldActive = appearance.hideBalancesOnDashboard,
-                        onTogglePrivacyShield = { hide ->
-                            playSound(SoundEvent.NAVIGATION)
-                            onToggleHideBalances(hide)
-                        }
-                    )
-                }
-            }
-
-            // 3d. Ringkasan Suara Harian (#8) & Pintasan Kalender Jatuh Tempo (#11), Tempel WA (#12), Studio Tampilan (#1-#4,#6,#14)
-            if (aiAccess.isAnyEnabled(
-                    com.bukukredit.bukukredit.data.model.AiManagedFeature.AI_AUDIO_BRIEFING,
-                    com.bukukredit.bukukredit.data.model.AiManagedFeature.AI_HEAT_CALENDAR,
-                    com.bukukredit.bukukredit.data.model.AiManagedFeature.AI_PASTE_WA_TRANSACTION,
-                    com.bukukredit.bukukredit.data.model.AiManagedFeature.AI_UX_STUDIO_HUB
-                )
-            ) {
-                item(key = "dash_ai_audio_productivity", contentType = "ai_audio") {
-                    AiDailyAudioBriefingBar(
-                        data = data,
-                        onOpenUxStudio = { tab ->
-                            playSound(SoundEvent.NAVIGATION)
-                            onOpenUxStudio(tab)
-                        },
-                        onOpenHeatCalendar = {
-                            playSound(SoundEvent.NAVIGATION)
-                            onOpenHeatCalendar()
-                        },
-                        onOpenPasteWaTransaction = {
-                            playSound(SoundEvent.NAVIGATION)
-                            onOpenPasteWaTransaction()
-                        }
-                    )
-                }
-            }
+            // 3. Daily Remittance (Setoran Harian) Entry Card
+            DailyRemittanceEntryCard(
+                data = data,
+                onOpenSheet = onOpenDailyRemittance
+            )
 
             // 4. Live Offline / Pending Auto-Sync Banner (only when offline or syncing)
-            if (syncInfo.connectionState != SyncConnectionState.ONLINE_SYNCED || syncInfo.pendingWritesCount > 0) {
-                item(key = "dash_offline_sync_banner", contentType = "banner") {
+            if (syncInfo.connectionState != SyncConnectionState.ONLINE_SYNCED || syncInfo.pendingWritesCount > 0 || syncInfo.isSyncing) {
+                run {
                     val isOffline = syncInfo.connectionState == SyncConnectionState.OFFLINE_LOCAL
                     Card(
                         colors = CardDefaults.cardColors(
@@ -886,19 +606,28 @@ fun DashboardScreen(
                                 modifier = Modifier.weight(1f),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Icon(
-                                    imageVector = if (isOffline) Icons.Rounded.CloudOff else Icons.Rounded.Sync,
-                                    contentDescription = null,
-                                    tint = if (isOffline) MaterialTheme.colorScheme.onErrorContainer else LedgerTokens.DueSoonAmber,
-                                    modifier = Modifier.size(22.dp)
-                                )
+                                if (syncInfo.isSyncing && !isOffline) {
+                                    androidx.compose.material3.CircularProgressIndicator(
+                                        strokeWidth = 2.2.dp,
+                                        color = LedgerTokens.DueSoonAmber,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = if (isOffline) Icons.Rounded.CloudOff else Icons.Rounded.Sync,
+                                        contentDescription = null,
+                                        tint = if (isOffline) MaterialTheme.colorScheme.onErrorContainer else LedgerTokens.DueSoonAmber,
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                }
                                 Spacer(modifier = Modifier.width(10.dp))
                                 Column {
                                     Text(
                                         text = when {
                                             syncInfo.isManualOfflineMode -> "Mode Offline Manual Aktif"
-                                            isOffline -> "Mode Offline — Data Disimpan Lokal"
-                                            else -> "Menyinkronkan ${syncInfo.pendingWritesCount} Data ke Cloud..."
+                                            isOffline -> "Tanpa Internet — Data Disimpan Lokal"
+                                            syncInfo.pendingWritesCount > 0 -> "Menyinkronkan ${syncInfo.pendingWritesCount} Data ke Cloud..."
+                                            else -> "Memeriksa Sinkronisasi Cloud..."
                                         },
                                         style = MaterialTheme.typography.titleSmall,
                                         fontWeight = FontWeight.SemiBold,
@@ -933,12 +662,13 @@ fun DashboardScreen(
                             } else if (syncInfo.isNetworkOnline) {
                                 FilledTonalButton(
                                     onClick = onSyncNow,
+                                    enabled = !syncInfo.isSyncing,
                                     contentPadding = PaddingValues(horizontal = 12.dp),
                                     modifier = Modifier
                                         .height(48.dp)
                                         .testTag("dashboard_sync_now_button")
                                 ) {
-                                    Text("Sinkron")
+                                    Text(if (syncInfo.isSyncing) "Proses..." else "Sinkron")
                                 }
                             }
                         }
@@ -947,11 +677,9 @@ fun DashboardScreen(
             }
 
             // 5. Device Permissions Quick Banner (auto-hides once granted)
-            item(key = "dash_permissions_banner", contentType = "banner") {
-                DevicePermissionsQuickBanner(
-                    onPermissionsUpdated = onMessage
-                )
-            }
+            DevicePermissionsQuickBanner(
+                onPermissionsUpdated = onMessage
+            )
 
             // 6. App Update Available Card (non-master Super Users when newer APK exists)
             if (!data.isMasterGoogleOwner &&
@@ -959,27 +687,11 @@ fun DashboardScreen(
                 latestActiveUpdate != null &&
                 latestActiveUpdate.isNewerThan(BuildConfig.VERSION_CODE, BuildConfig.VERSION_NAME)
             ) {
-                item(key = "dash_app_update_card", contentType = "banner") {
-                    SuperUserAppUpdateCard(
-                        releases = data.appUpdateReleases,
-                        showHistoryToggle = false,
-                        onMessage = onMessage
-                    )
-                }
-            }
-
-            // 6b. APK Pengajuan Online Card (non-master Super Users: Download, Kirim APK langsung & Pasang)
-            if (!data.isMasterGoogleOwner &&
-                data.currentRole == WorkspaceRole.SUPER_USER &&
-                data.onlinePortalApkReleases.any { it.active }
-            ) {
-                item(key = "dash_online_portal_apk_card", contentType = "banner") {
-                    SuperUserOnlinePortalApkCard(
-                        releases = data.onlinePortalApkReleases,
-                        showHistoryToggle = false,
-                        onMessage = onMessage
-                    )
-                }
+                SuperUserAppUpdateCard(
+                    releases = data.appUpdateReleases,
+                    showHistoryToggle = false,
+                    onMessage = onMessage
+                )
             }
 
             // 7. Global Cloud Announcement from Super Admin
@@ -987,41 +699,39 @@ fun DashboardScreen(
                 data.currentRole == WorkspaceRole.SUPER_USER &&
                 globalAnnouncement.isNotBlank()
             ) {
-                item(key = "dash_global_announcement", contentType = "banner") {
-                    Surface(
-                        color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.85f),
-                        border = cardBorderForAppearance(appearance),
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("super_user_global_announcement_banner")
+                Surface(
+                    color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.85f),
+                    border = cardBorderForAppearance(appearance),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("super_user_global_announcement_banner")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.Top,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.Top,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Campaign,
-                                contentDescription = "Pengumuman Admin",
-                                tint = MaterialTheme.colorScheme.tertiary,
-                                modifier = Modifier
-                                    .padding(top = 2.dp)
-                                    .size(20.dp)
+                        Icon(
+                            imageVector = Icons.Rounded.Campaign,
+                            contentDescription = "Pengumuman Admin",
+                            tint = MaterialTheme.colorScheme.tertiary,
+                            modifier = Modifier
+                                .padding(top = 2.dp)
+                                .size(20.dp)
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Pengumuman Admin Utama",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onTertiaryContainer
                             )
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "Pengumuman Admin Utama",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.onTertiaryContainer
-                                )
-                                Text(
-                                    text = globalAnnouncement,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onTertiaryContainer
-                                )
-                            }
+                            Text(
+                                text = globalAnnouncement,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onTertiaryContainer
+                            )
                         }
                     }
                 }
@@ -1029,18 +739,14 @@ fun DashboardScreen(
 
             // 8. Masa Aktif Super User Banner (non-master Google accounts)
             if (!data.isMasterGoogleOwner && ownLicense != null) {
-                item(key = "dash_active_period_banner", contentType = "banner") {
-                    SuperUserActivePeriodBanner(
-                        license = ownLicense,
-                        warningDays = (data.superUserBillingConfig?.expiryWarningDays ?: 3).coerceIn(1, 30),
-                        onRenewClick = onOpenRenewalSheet
-                    )
-                }
+                SuperUserActivePeriodBanner(
+                    license = ownLicense,
+                    warningDays = (data.superUserBillingConfig?.expiryWarningDays ?: 3).coerceIn(1, 30),
+                    onRenewClick = onOpenRenewalSheet
+                )
             }
 
-            item(key = "dash_bottom_spacer", contentType = "spacer") {
-                Spacer(modifier = Modifier.height(12.dp))
-            }
+            Spacer(modifier = Modifier.height(12.dp))
         }
     }
 }

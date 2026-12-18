@@ -16,10 +16,11 @@ android {
     applicationId = "com.bukukredit.bukukredit"
     minSdk = 24
     targetSdk = 36
-    versionCode = 41
-    versionName = "2.32.0"
+    versionCode = 48
+    versionName = "2.39.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    buildConfigField("boolean", "MIDTRANS_IS_PRODUCTION", "false")
   }
 
   // Do not remove or modify these signingConfigs. They are necessary for building, installing,
@@ -131,15 +132,15 @@ dependencies {
   // implementation(libs.androidx.room.runtime)
   // implementation(libs.coil.compose)
   // implementation(libs.converter.moshi)
-  implementation(libs.firebase.ai)
+  // implementation(libs.firebase.ai) // Dihapus demi performa ringan di HP RAM 2 GB
   implementation(libs.firebase.firestore)
   implementation(libs.firebase.auth)
-  implementation(libs.firebase.config)
+  // implementation(libs.firebase.config) // Dihapus demi performa ringan di HP RAM 2 GB
   implementation(libs.firebase.messaging)
   implementation(libs.androidx.biometric)
   implementation(libs.androidx.fragment.ktx)
   // implementation(libs.mlkit.text.recognition) // Diganti ke versi Unbundled Play Services (-10 MB APK)
-  implementation(libs.play.services.mlkit.text.recognition)
+  // implementation(libs.play.services.mlkit.text.recognition) // Dihapus (OCR KTP berat di HP RAM 2 GB)
   implementation(libs.androidx.profileinstaller)
   implementation(libs.androidx.credentials)
   implementation(libs.androidx.credentials.play.services)
@@ -149,6 +150,7 @@ dependencies {
   implementation(libs.firebase.appcheck.debug)
   implementation(libs.kotlinx.coroutines.android)
   implementation(libs.kotlinx.coroutines.core)
+  implementation(libs.zxing.core)
   // implementation(libs.logging.interceptor)
   // implementation(libs.moshi.kotlin)
   // implementation(libs.okhttp)

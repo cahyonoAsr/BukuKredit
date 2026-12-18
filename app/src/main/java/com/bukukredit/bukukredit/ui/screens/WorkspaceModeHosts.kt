@@ -71,19 +71,9 @@ fun SuperAdminWorkspaceHost(
     val safeTopDp = WindowInsets.safeDrawing.asPaddingValues().calculateTopPadding()
     val topCurvedClearance = topCurvedBoundaryClearanceFor(safeTopDp)
 
-    var showSaBusinessHub by remember { mutableStateOf(false) }
-    var saBusinessHubTab by remember { mutableStateOf(AiBusinessHubTab.ASSISTANT) }
-    var showSaUxStudio by remember { mutableStateOf(false) }
-    var saUxStudioTab by remember { mutableStateOf(AiUxStudioTab.THEME_COMFORT) }
-    var showSaHeatCalendar by remember { mutableStateOf(false) }
-    var showSaPasteWa by remember { mutableStateOf(false) }
-    var showSaPhotoToForm by remember { mutableStateOf(false) }
-
     CompositionLocalProvider(
         LocalAppSoundPlayer provides playAppSound,
-        LocalTopCurvedBoundaryClearance provides topCurvedClearance,
-        LocalAiFeatureAccess provides AiFeatureAccessPolicy.ALL_ENABLED,
-        LocalNewAiFeaturesVisible provides true
+        LocalTopCurvedBoundaryClearance provides topCurvedClearance
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
             AnimatedAmbientBackdrop(appearance = appearance)
@@ -259,31 +249,6 @@ fun SuperAdminWorkspaceHost(
                         viewModel.deleteAppUpdateRelease(rel)
                     }
                 },
-                onPublishOnlinePortalApk = { verName, verCode, apkName, apkSize, url, notes, active, onDone ->
-                    onRunWithMasterPinGuard("Simpan APK Pengajuan Online v$verName") {
-                        viewModel.publishOnlinePortalApkRelease(
-                            versionName = verName,
-                            versionCode = verCode,
-                            apkFileName = apkName,
-                            apkFileSizeBytes = apkSize,
-                            downloadUrl = url,
-                            releaseNotes = notes,
-                            active = active,
-                            onDone = onDone
-                        )
-                    }
-                },
-                onToggleOnlinePortalApkActive = { rel, active ->
-                    viewModel.updateOnlinePortalApkReleaseActive(rel, active = active)
-                },
-                onResolvedOnlinePortalApkSize = { releaseId, sizeBytes ->
-                    viewModel.updateOnlinePortalApkResolvedSize(releaseId, sizeBytes)
-                },
-                onDeleteOnlinePortalApk = { rel ->
-                    onRunWithMasterPinGuard("Hapus Riwayat APK Pengajuan Online v${rel.versionName}") {
-                        viewModel.deleteOnlinePortalApkRelease(rel)
-                    }
-                },
                 onMessage = { msg -> viewModel.postMessage(msg) },
                 onChangeMasterPassword = { curPass, newPass, onResult ->
                     viewModel.changeMasterPassword(curPass, newPass, onResult)
@@ -295,29 +260,6 @@ fun SuperAdminWorkspaceHost(
                     viewModel.updateMasterSecurityToggles(reqPin, autoLock, flagSecure)
                 },
                 onClearAuditLog = { viewModel.clearMasterAuditLog() },
-                onUpdateSuperUserAiFeatures = { lic, features, onDone ->
-                    viewModel.updateSuperUserAiFeatures(lic, features, onDone)
-                },
-                onBulkUpdateSuperUserAiFeatures = { features, onlyActive, onDone ->
-                    viewModel.bulkUpdateSuperUserAiFeatures(features, onlyActive, onDone)
-                },
-                onUpdateSuperUserFirebaseAppCheckToken = { lic, token, onDone ->
-                    viewModel.updateSuperUserFirebaseAppCheckToken(lic, token, onDone)
-                },
-                onBulkUpdateSuperUserFirebaseAppCheckToken = { token, onlyActive, onDone ->
-                    viewModel.bulkUpdateSuperUserFirebaseAppCheckToken(token, onlyActive, onDone)
-                },
-                onOpenAiBusinessHub = { tab ->
-                    saBusinessHubTab = tab
-                    showSaBusinessHub = true
-                },
-                onOpenAiUxStudio = { tab ->
-                    saUxStudioTab = tab
-                    showSaUxStudio = true
-                },
-                onOpenHeatCalendar = { showSaHeatCalendar = true },
-                onOpenPasteWaTransaction = { showSaPasteWa = true },
-                onOpenPhotoToForm = { showSaPhotoToForm = true },
                 onToggleHideBalances = { hide ->
                     onSaveAppearance(appearance.copy(hideBalancesOnDashboard = hide))
                 },
@@ -335,162 +277,6 @@ fun SuperAdminWorkspaceHost(
                     viewModel.setFullScreenAntiScreenshot(enabled)
                 }
             )
-
-            if (showSaBusinessHub) {
-                AiBusinessSuiteHubDialog(
-                    data = adminData,
-                    initialTab = saBusinessHubTab,
-                    onDismiss = { showSaBusinessHub = false },
-                    onQuickPayCredit = {
-                        showSaBusinessHub = false
-                        viewModel.setSuperAdminMode(false)
-                    },
-                    onDirectRecordPayment = { credit, amount, method, notes ->
-                        viewModel.recordInstallmentPayment(
-                            credit = credit,
-                            amountPaid = amount,
-                            paymentMethod = method,
-                            notes = notes
-                        )
-                    },
-                    onOpenDailyRemittance = {
-                        showSaBusinessHub = false
-                        viewModel.setSuperAdminMode(false)
-                    },
-                    onStartCreditForCustomer = {
-                        showSaBusinessHub = false
-                        viewModel.setSuperAdminMode(false)
-                    },
-                    onMessage = { msg -> viewModel.postMessage(msg) }
-                )
-            }
-
-            if (showSaUxStudio) {
-                AiUxStudioDialog(
-                    data = adminData,
-                    appearancePrefs = appearance,
-                    receiptPrefs = receiptPrefs,
-                    initialTab = saUxStudioTab,
-                    onDismiss = { showSaUxStudio = false },
-                    onSaveAppearance = onSaveAppearance,
-                    onSaveReceiptPrefs = onSaveReceiptPrefs,
-                    onApplyCustomerFix = { orig, fix ->
-                        viewModel.saveCustomer(
-                            customerId = orig.id,
-                            name = fix.cleanedName,
-                            ktpNumber = orig.ktpNumber,
-                            phone = fix.cleanedPhone,
-                            address = fix.cleanedAddress,
-                            notes = orig.notes,
-                            facePhotoBase64 = orig.facePhotoBase64,
-                            ktpPhotoBase64 = orig.ktpPhotoBase64,
-                            signatureBase64 = orig.signatureBase64,
-                            regionCode = orig.regionCode
-                        )
-                    },
-                    onApplyProductFix = { orig, fix ->
-                        viewModel.saveProduct(
-                            productId = orig.id,
-                            name = fix.cleanedName,
-                            category = fix.cleanedCategory,
-                            cashPrice = orig.cashPrice,
-                            creditMarginPercent = orig.creditMarginPercent,
-                            defaultCreditPrice = orig.defaultCreditPrice,
-                            stock = orig.stock,
-                            photoBase64 = orig.photoBase64
-                        )
-                    },
-                    onApplyCreditFix = { orig, fix ->
-                        viewModel.applyCreditCleanup(
-                            credit = orig,
-                            customerName = fix.cleanedCustomerName,
-                            customerPhone = fix.cleanedCustomerPhone,
-                            customerKtpNumber = fix.cleanedCustomerKtp,
-                            productName = fix.cleanedProductName,
-                            witness1Name = fix.cleanedWitness1Name,
-                            witness2Name = fix.cleanedWitness2Name
-                        )
-                    },
-                    onNavigateGuideAction = { actionKey ->
-                        if (actionKey == "RECEIPT_STYLE") {
-                            saUxStudioTab = AiUxStudioTab.RECEIPT_STYLE
-                            showSaUxStudio = true
-                        } else {
-                            showSaUxStudio = false
-                            viewModel.setSuperAdminMode(false)
-                        }
-                    },
-                    onMessage = { msg -> viewModel.postMessage(msg) }
-                )
-            }
-
-            if (showSaHeatCalendar) {
-                AiSmartHeatCalendarDialog(
-                    data = adminData,
-                    onQuickPayCredit = {
-                        showSaHeatCalendar = false
-                        viewModel.setSuperAdminMode(false)
-                    },
-                    onDismiss = { showSaHeatCalendar = false }
-                )
-            }
-
-            if (showSaPasteWa) {
-                AiPasteWhatsAppTransactionDialog(
-                    data = adminData,
-                    onDirectRecordPayment = { credit, amount, method, notes ->
-                        viewModel.recordInstallmentPayment(
-                            credit = credit,
-                            amountPaid = amount,
-                            paymentMethod = method,
-                            notes = notes
-                        )
-                    },
-                    onDismiss = { showSaPasteWa = false }
-                )
-            }
-
-            if (showSaPhotoToForm) {
-                AiPhotoToFormDialog(
-                    isHutangMode = adminData.appMode == com.bukukredit.bukukredit.data.model.AppOperatingMode.HUTANG_PIUTANG,
-                    onDismiss = { showSaPhotoToForm = false },
-                    onSaveCashflow = { entryType, title, amount, method, notes ->
-                        showSaPhotoToForm = false
-                        viewModel.recordGeneralCashflow(
-                            entryType = entryType,
-                            title = title,
-                            amount = amount,
-                            paymentMethod = method,
-                            notes = notes
-                        )
-                    }
-                )
-            }
-
-            if (showSuperUserChatSheet) {
-                SuperUserChatSheet(
-                    data = adminData,
-                    currentGoogleEmail = googleEmail,
-                    initialRecipientEmail = chatInitialRecipientEmail,
-                    onSendMessage = { targetEmail, targetName, text, media, onSent ->
-                        viewModel.sendSuperUserChat(
-                            targetEmail = targetEmail,
-                            targetName = targetName,
-                            messageText = text,
-                            mediaType = media?.mediaType ?: ChatMediaType.NONE,
-                            mediaBase64 = media?.mediaBase64.orEmpty(),
-                            videoThumbBase64 = media?.videoThumbBase64.orEmpty(),
-                            mediaFileName = media?.fileName.orEmpty(),
-                            mediaDurationMs = media?.durationMs ?: 0L,
-                            onSent = onSent
-                        )
-                    },
-                    onMarkMessagesRead = { ids -> viewModel.markSuperUserChatsRead(ids) },
-                    onDeleteMessage = { msgId -> viewModel.deleteSuperUserChat(msgId) },
-                    onMessage = { msg -> viewModel.postMessage(msg) },
-                    onDismiss = onDismissChat
-                )
-            }
 
             if (pendingPinProtectedAction != null) {
                 MasterPinPromptDialog(

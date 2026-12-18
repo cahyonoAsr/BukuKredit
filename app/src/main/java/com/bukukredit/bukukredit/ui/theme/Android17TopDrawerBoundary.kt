@@ -36,7 +36,6 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import com.bukukredit.bukukredit.service.AppIntelligenceGuardian
-import com.bukukredit.bukukredit.service.RemoteConfigSduiEngine
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import androidx.compose.ui.Alignment
@@ -353,9 +352,8 @@ private fun rememberTopBoundaryEffectPhase(
         return staticZero
     }
 
-    val remoteConfigState by RemoteConfigSduiEngine.state.collectAsStateWithLifecycle()
     val guardianSnap by AppIntelligenceGuardian.snapshot.collectAsStateWithLifecycle()
-    val needsLoop = forceAnimateInPreview || !remoteConfigState.hotfixDisableAmbientMotion
+    val needsLoop = forceAnimateInPreview
 
     val phaseState = remember { mutableFloatStateOf(0f) }
     val lifecycleOwner = LocalLifecycleOwner.current

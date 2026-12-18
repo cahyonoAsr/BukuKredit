@@ -78,7 +78,7 @@ object OfflineVoicePayEngine {
         "rp", "rupiah", "ribu", "rb", "k", "juta", "jt", "ratus", "puluh", "belas",
         "satu", "dua", "tiga", "empat", "lima", "enam", "tujuh", "delapan", "sembilan",
         "sepuluh", "sebelas", "seratus", "seribu", "sejuta", "setengah", "stengah",
-        "tunai", "cash", "kes", "transfer", "tf", "bank", "rekening", "qris", "kris", "qr",
+        "tunai", "cash", "kes", "transfer", "tf", "bank", "rekening", "va", "virtual", "account", "qris", "kris", "qr",
         "lunas", "lunasi", "lunaskan", "lunasin", "pelunasan", "semua", "habis", "habiskan", "penuh", "full"
     )
 
@@ -91,6 +91,10 @@ object OfflineVoicePayEngine {
     private val FULL_PAYOFF_KEYWORDS = listOf(
         "lunasi", "lunaskan", "lunasin", "pelunasan", "bayar semua", "bayar penuh",
         "bayar lunas", "lunas semua", "habiskan", "lunas"
+    )
+
+    private val VA_KEYWORDS = listOf(
+        "va", "virtual account", "bca va", "bni va", "bri va", "mandiri va", "permata va"
     )
 
     private val TRANSFER_KEYWORDS = listOf(
@@ -306,6 +310,7 @@ object OfflineVoicePayEngine {
         val lower = raw.lowercase(Locale.ROOT)
         return when {
             QRIS_KEYWORDS.any { kw -> Regex("\\b${Regex.escape(kw)}\\b").containsMatchIn(lower) } -> PaymentMethod.QRIS
+            VA_KEYWORDS.any { kw -> Regex("\\b${Regex.escape(kw)}\\b").containsMatchIn(lower) } -> PaymentMethod.VA
             TRANSFER_KEYWORDS.any { kw -> Regex("\\b${Regex.escape(kw)}\\b").containsMatchIn(lower) } -> PaymentMethod.TRANSFER
             TUNAI_KEYWORDS.any { kw -> Regex("\\b${Regex.escape(kw)}\\b").containsMatchIn(lower) } -> PaymentMethod.TUNAI
             else -> null

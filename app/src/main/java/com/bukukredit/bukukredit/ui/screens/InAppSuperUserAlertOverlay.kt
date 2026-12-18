@@ -150,7 +150,8 @@ fun InAppSuperUserAlertOverlay(
             val current = alert ?: return@AnimatedVisibility
             val icon = when (current.destination) {
                 ReminderNotificationHelper.DEST_SUPER_USER_CHAT -> Icons.Rounded.Forum
-                ReminderNotificationHelper.DEST_SUPER_USER_RENEWALS -> Icons.Rounded.Payments
+                ReminderNotificationHelper.DEST_SUPER_USER_RENEWALS,
+                ReminderNotificationHelper.DEST_MIDTRANS_PAYMENT -> Icons.Rounded.Payments
                 ReminderNotificationHelper.DEST_SUPER_USER_REQUESTS -> Icons.Rounded.HowToReg
                 ReminderNotificationHelper.DEST_SUPER_USER_LICENSES -> Icons.Rounded.TimerOff
                 ReminderNotificationHelper.DEST_APP_UPDATE -> Icons.Rounded.SystemUpdate
@@ -441,6 +442,20 @@ fun InAppSuperUserAlertOverlay(
                                         .testTag("in_app_alert_open_button")
                                 ) {
                                     Text("Detail", style = MaterialTheme.typography.labelMedium)
+                                }
+                            }
+
+                            ReminderNotificationHelper.DEST_MIDTRANS_PAYMENT -> {
+                                FilledTonalButton(
+                                    onClick = { onOpen(current) },
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                    modifier = Modifier
+                                        .height(38.dp)
+                                        .testTag("in_app_alert_open_midtrans_button")
+                                ) {
+                                    Icon(Icons.Rounded.Payments, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Lihat Cicilan", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
                                 }
                             }
 

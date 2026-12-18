@@ -7,7 +7,7 @@ import com.bukukredit.bukukredit.data.model.CashflowEntry
 import com.bukukredit.bukukredit.data.model.CreditContract
 import com.bukukredit.bukukredit.data.model.Customer
 import com.bukukredit.bukukredit.data.model.DailyRemittance
-import com.bukukredit.bukukredit.data.model.OnlineStoreDirectoryEntry
+import com.bukukredit.bukukredit.data.model.MidtransTransaction
 import com.bukukredit.bukukredit.data.model.ProductItem
 import com.bukukredit.bukukredit.data.model.RegionItem
 import com.bukukredit.bukukredit.data.model.StaffAccount
@@ -55,7 +55,6 @@ object LocalFirstDeltaSyncEngine {
     private const val KEY_LAST_WORKSPACE_PREFIX = "last_ws_"
     private const val KEY_WORKSPACE_SYNCED_PREFIX = "ws_synced_"
     private const val KEY_LAST_DELTA_AT_PREFIX = "last_delta_at_"
-    private const val KEY_PORTAL_STORE_CODE_PREFIX = "portal_store_code_"
 
     const val COLLECTION_PROFILE = "profile"
     const val COLLECTION_CUSTOMERS = "customers"
@@ -65,6 +64,7 @@ object LocalFirstDeltaSyncEngine {
     const val COLLECTION_STAFF = "staffAccounts"
     const val COLLECTION_REMITTANCES = "dailyRemittances"
     const val COLLECTION_REGIONS = "regions"
+    const val COLLECTION_MIDTRANS = "midtransTransactions"
 
     @Volatile
     private var kvBucket: MmkvKvBucket? = null
@@ -85,8 +85,7 @@ object LocalFirstDeltaSyncEngine {
     private val staffMirror = ConcurrentHashMap<String, List<StaffAccount>>()
     private val remittancesMirror = ConcurrentHashMap<String, List<DailyRemittance>>()
     private val regionsMirror = ConcurrentHashMap<String, List<RegionItem>>()
-    private val storeDirectoryMirror = ConcurrentHashMap<String, OnlineStoreDirectoryEntry>()
-    private val storeDirectoryFlowByWorkspace = ConcurrentHashMap<String, MutableStateFlow<OnlineStoreDirectoryEntry?>>()
+    private val midtransMirror = ConcurrentHashMap<String, List<MidtransTransaction>>()
 
     private val bootStartedElapsedMs = AtomicLong(SystemClock.elapsedRealtime())
 
@@ -196,26 +195,26 @@ object LocalFirstDeltaSyncEngine {
         }.asStateFlow()
     }
 
-    fun updatePendingCount(workspaceId: String, collection: String, pendingCount: Int) {
-        if (workspaceId.isBlank()) return
-        val safeCount = pendingCount.coerceAtLeast(0)
-        val countsMap = pendingByWorkspace.getOrPut(workspaceId) { ConcurrentHashMap() }
-        val prev = countsMap.put(collection, safeCount)
-        if (prev == safeCount && pendingFlowByWorkspace.containsKey(workspaceId)) return
-
+    private fun publishPendingDetails(workspaceId: String, countsMap: ConcurrentHashMap<String, Int>) {
         val prof = countsMap[COLLECTION_PROFILE] ?: 0
         val cust = countsMap[COLLECTION_CUSTOMERS] ?: 0
         val prod = countsMap[COLLECTION_PRODUCTS] ?: 0
         val cred = countsMap[COLLECTION_CREDITS] ?: 0
         val pay = countsMap[COLLECTION_PAYMENTS] ?: 0
         val staff = countsMap[COLLECTION_STAFF] ?: 0
+        val remit = countsMap[COLLECTION_REMITTANCES] ?: 0
+        val reg = countsMap[COLLECTION_REGIONS] ?: 0
+        val mid = countsMap[COLLECTION_MIDTRANS] ?: 0
 
-        val total = prof + cust + prod + cred + pay + staff
+        val total = prof + cust + prod + cred + pay + staff + remit + reg + mid
         val parts = buildList {
             if (pay > 0) add("$pay pembayaran")
+            if (mid > 0) add("$mid midtrans")
             if (cred > 0) add("$cred kredit")
             if (cust > 0) add("$cust pelanggan")
             if (prod > 0) add("$prod barang")
+            if (remit > 0) add("$remit setoran")
+            if (reg > 0) add("$reg wilayah")
             if (staff > 0) add("$staff akun")
             if (prof > 0) add("profil")
         }
@@ -226,6 +225,32 @@ object LocalFirstDeltaSyncEngine {
         pendingFlowByWorkspace.getOrPut(workspaceId) {
             MutableStateFlow(details)
         }.value = details
+    }
+
+    fun updatePendingCount(workspaceId: String, collection: String, pendingCount: Int) {
+        if (workspaceId.isBlank()) return
+        val safeCount = pendingCount.coerceAtLeast(0)
+        val countsMap = pendingByWorkspace.getOrPut(workspaceId) { ConcurrentHashMap() }
+        val prev = countsMap.put(collection, safeCount)
+        if (prev == safeCount && pendingFlowByWorkspace.containsKey(workspaceId)) return
+        publishPendingDetails(workspaceId, countsMap)
+    }
+
+    /**
+     * Atomically reconciles all tracked collection pending counts (e.g. immediately after
+     * `db.waitForPendingWrites()` finishes) so the UI never displays stale pending badges.
+     */
+    fun replaceAllPendingCounts(workspaceId: String, freshCounts: Map<String, Int>) {
+        if (workspaceId.isBlank()) return
+        val countsMap = pendingByWorkspace.getOrPut(workspaceId) { ConcurrentHashMap() }
+        countsMap.clear()
+        freshCounts.forEach { (collection, count) ->
+            val safe = count.coerceAtLeast(0)
+            if (safe > 0) {
+                countsMap[collection] = safe
+            }
+        }
+        publishPendingDetails(workspaceId, countsMap)
     }
 
     // --- Fast in-memory Local-First mirror getters/setters ---
@@ -269,42 +294,9 @@ object LocalFirstDeltaSyncEngine {
         regionsMirror[workspaceId] = list
     }
 
-    fun getCachedPortalStoreCode(workspaceId: String): String {
-        if (workspaceId.isBlank()) return ""
-        val ramCode = storeDirectoryMirror[workspaceId]?.storeCode?.trim().orEmpty()
-        if (ramCode.isNotEmpty()) return ramCode
-        return kvBucket?.getString("$KEY_PORTAL_STORE_CODE_PREFIX$workspaceId", "").orEmpty().trim()
-    }
-
-    fun putCachedPortalStoreCode(workspaceId: String, storeCode: String) {
-        if (workspaceId.isBlank()) return
-        val clean = storeCode.trim()
-        if (clean.isEmpty()) return
-        kvBucket?.write {
-            putString("$KEY_PORTAL_STORE_CODE_PREFIX$workspaceId", clean)
-        }
-    }
-
-    fun getCachedStoreDirectory(workspaceId: String): OnlineStoreDirectoryEntry? =
-        storeDirectoryMirror[workspaceId]
-
-    fun observeCachedStoreDirectory(workspaceId: String): StateFlow<OnlineStoreDirectoryEntry?> {
-        return storeDirectoryFlowByWorkspace.getOrPut(workspaceId) {
-            MutableStateFlow(storeDirectoryMirror[workspaceId])
-        }.asStateFlow()
-    }
-
-    fun putCachedStoreDirectory(workspaceId: String, entry: OnlineStoreDirectoryEntry?) {
-        if (workspaceId.isBlank()) return
-        if (entry != null) {
-            storeDirectoryMirror[workspaceId] = entry
-            if (entry.storeCode.isNotBlank()) {
-                putCachedPortalStoreCode(workspaceId, entry.storeCode)
-            }
-            storeDirectoryFlowByWorkspace.getOrPut(workspaceId) {
-                MutableStateFlow(entry)
-            }.value = entry
-        }
+    fun getCachedMidtransTransactions(workspaceId: String): List<MidtransTransaction>? = midtransMirror[workspaceId]
+    fun putCachedMidtransTransactions(workspaceId: String, list: List<MidtransTransaction>) {
+        midtransMirror[workspaceId] = list
     }
 
     fun clearSessionCaches() {
@@ -316,8 +308,7 @@ object LocalFirstDeltaSyncEngine {
         staffMirror.clear()
         remittancesMirror.clear()
         regionsMirror.clear()
-        storeDirectoryMirror.clear()
-        storeDirectoryFlowByWorkspace.values.forEach { it.value = null }
+        midtransMirror.clear()
         pendingByWorkspace.clear()
         pendingFlowByWorkspace.values.forEach { it.value = PendingSyncDetails() }
     }

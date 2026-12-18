@@ -71,8 +71,10 @@ data class MasterSecurityPreferences(
  * - Capped JSON security audit log manager
  */
 object MasterSecurityManager {
-    private const val PBKDF2_PREFIX = "pbkdf2_v1$"
-    private const val PBKDF2_ITERATIONS = 12_000
+    private const val PBKDF2_PREFIX_V1 = "pbkdf2_v1$"
+    private const val PBKDF2_PREFIX_V2 = "pbkdf2_v2$"
+    private const val PBKDF2_ITERATIONS_V1 = 12_000
+    private const val PBKDF2_ITERATIONS_V2 = 60_000
     private const val PBKDF2_KEY_BITS = 256
     private const val SALT_BYTES = 16
     const val MAX_FAILED_ATTEMPTS = 5
@@ -83,24 +85,34 @@ object MasterSecurityManager {
     fun hashSecretPbkdf2(secretPlain: String): String {
         val salt = ByteArray(SALT_BYTES)
         secureRandom.nextBytes(salt)
-        val derived = derivePbkdf2(secretPlain.toCharArray(), salt, PBKDF2_ITERATIONS, PBKDF2_KEY_BITS)
-        return "$PBKDF2_PREFIX${bytesToHex(salt)}$${bytesToHex(derived)}"
+        val derived = derivePbkdf2(secretPlain.toCharArray(), salt, PBKDF2_ITERATIONS_V2, PBKDF2_KEY_BITS)
+        return "$PBKDF2_PREFIX_V2${bytesToHex(salt)}$${bytesToHex(derived)}"
     }
 
     fun verifySecret(secretPlain: String, storedHash: String?): Boolean {
         if (secretPlain.isEmpty() || storedHash.isNullOrBlank()) return false
-        return if (storedHash.startsWith(PBKDF2_PREFIX)) {
-            val parts = storedHash.removePrefix(PBKDF2_PREFIX).split("$")
-            if (parts.size != 2) return false
-            val salt = hexToBytes(parts[0]) ?: return false
-            val expected = hexToBytes(parts[1]) ?: return false
-            val actual = derivePbkdf2(secretPlain.toCharArray(), salt, PBKDF2_ITERATIONS, expected.size * 8)
-            constantTimeEquals(actual, expected)
-        } else {
-            // Backward compatibility with legacy SHA-256 hashes
-            val legacy = StaffAuthConstants.sha256(secretPlain)
-            constantTimeEquals(legacy.toByteArray(Charsets.UTF_8), storedHash.toByteArray(Charsets.UTF_8))
+        return when {
+            storedHash.startsWith(PBKDF2_PREFIX_V2) -> {
+                verifyPbkdf2Format(secretPlain, storedHash.removePrefix(PBKDF2_PREFIX_V2), PBKDF2_ITERATIONS_V2)
+            }
+            storedHash.startsWith(PBKDF2_PREFIX_V1) -> {
+                verifyPbkdf2Format(secretPlain, storedHash.removePrefix(PBKDF2_PREFIX_V1), PBKDF2_ITERATIONS_V1)
+            }
+            else -> {
+                // Backward compatibility with legacy SHA-256 hashes
+                val legacy = StaffAuthConstants.sha256(secretPlain)
+                constantTimeEquals(legacy.toByteArray(Charsets.UTF_8), storedHash.toByteArray(Charsets.UTF_8))
+            }
         }
+    }
+
+    private fun verifyPbkdf2Format(secretPlain: String, payload: String, iterations: Int): Boolean {
+        val parts = payload.split("$")
+        if (parts.size != 2) return false
+        val salt = hexToBytes(parts[0]) ?: return false
+        val expected = hexToBytes(parts[1]) ?: return false
+        val actual = derivePbkdf2(secretPlain.toCharArray(), salt, iterations, expected.size * 8)
+        return constantTimeEquals(actual, expected)
     }
 
     fun verifyMasterPassword(

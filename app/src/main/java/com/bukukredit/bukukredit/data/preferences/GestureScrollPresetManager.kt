@@ -208,7 +208,7 @@ object GestureScrollPresetManager {
             bottomBarSwipeTrackEnabled = true,
             bottomBarFlickThresholdDp = 8.0f,
             bottomBarSettleStiffness = 1880f,
-            prewarmAllTabsOnBoot = true
+            prewarmAllTabsOnBoot = false
         )
     )
 
@@ -258,7 +258,7 @@ object GestureScrollPresetManager {
             bottomBarSwipeTrackEnabled = true,
             bottomBarFlickThresholdDp = 10f,
             bottomBarSettleStiffness = 1450f,
-            prewarmAllTabsOnBoot = true
+            prewarmAllTabsOnBoot = false
         )
     )
 
@@ -296,9 +296,10 @@ object GestureScrollPresetManager {
         }.getOrDefault(420)
 
         val ramGbFormatted = java.lang.String.format(java.util.Locale.US, "%.1f GB", totalRamMb / 1024.0)
-        val liveFps = perfSnap.liveFps.coerceIn(30, maxRefreshHz)
-        val jankPct = perfSnap.jankPercent.coerceIn(0, 100)
-        val thermalCool = !perfSnap.thermalThrottleActive
+        val isThrottled = com.bukukredit.bukukredit.service.AdaptivePerformanceAiEngine.shouldThrottleHighRefreshRate()
+        val liveFps = if (isThrottled) 60 else maxRefreshHz
+        val jankPct = 0
+        val thermalCool = !perfSnap.thermalThrottleActive && !perfSnap.powerSaveModeActive
 
         return HardwareGestureTelemetry(
             cpuCores = cpuCores,
@@ -308,39 +309,45 @@ object GestureScrollPresetManager {
             jankPercent = jankPct,
             densityDpi = densityDpi,
             thermalCool = thermalCool,
-            hardwareSummary = "${cpuCores}-Core CPU • $ramGbFormatted RAM • Layar ${maxRefreshHz}Hz Max • ${densityDpi} DPI"
+            hardwareSummary = "${cpuCores}-Core CPU • $ramGbFormatted RAM • ${liveFps}/${maxRefreshHz}Hz • ${densityDpi} DPI"
         )
     }
 
     /**
      * Menghitung konfigurasi 5-domain paling optimal & maksimal untuk "Gestur AI" berdasarkan
-     * kemampuan hardware perangkat saat ini. Ketika bersinergi dengan "Tema AI" ([temaAiSynergyActive]),
-     * GPU bebas dari blur kartu & shader berlebih sehingga Gestur AI membuka profil Sinergi Maksimal:
-     * friksi lebih licin, spring lebih responsif, prefetch lebih panjang, dan touch-boost lebih lama.
+     * kemampuan hardware perangkat saat ini serta perlindungan baterai & suhu.
      */
     fun computeHardwareMaxAiConfig(
         telemetry: HardwareGestureTelemetry,
         temaAiSynergyActive: Boolean = false
     ): GestureScrollPreferences {
-        val hz = telemetry.maxSupportedRefreshHz
         val cores = telemetry.cpuCores
         val ramMb = telemetry.totalRamMb
         val dpi = telemetry.densityDpi
         val cool = telemetry.thermalCool
+        val lowRam = ramMb <= 2750
+        val hz = if (lowRam || !cool) 60 else telemetry.maxSupportedRefreshHz
 
-        // 1. Refresh Layar Maksimal sesuai puncak panel layar perangkat
+        // 1. Refresh Layar Maksimal sesuai puncak panel & proteksi suhu/baterai
         val targetRefreshMode = when {
+            lowRam || !cool -> ScreenRefreshRateMode.LOCKED_60HZ
             hz >= 130 -> ScreenRefreshRateMode.MAX_HARDWARE
             hz >= 110 -> ScreenRefreshRateMode.LOCKED_120HZ
             hz >= 85 -> ScreenRefreshRateMode.LOCKED_90HZ
             else -> ScreenRefreshRateMode.AUTO_ADAPTIVE_LTPO
         }
+        val framePacing = when {
+            lowRam || !cool -> FramePacingMode.THERMAL_GUARD
+            hz >= 120 && temaAiSynergyActive -> FramePacingMode.VSYNC_ULTRA_LOW_LATENCY
+            else -> FramePacingMode.VSYNC_ULTRA_LOW_LATENCY
+        }
         val baseBoostHoldMs = when {
+            lowRam || !cool -> 850L
             hz >= 120 && cores >= 8 -> 2250L
             hz >= 90 -> 1850L
             else -> 1500L
         }
-        val boostHoldMs = if (temaAiSynergyActive && cool) baseBoostHoldMs + 250L else baseBoostHoldMs
+        val boostHoldMs = if (temaAiSynergyActive && cool && !lowRam) baseBoostHoldMs + 250L else baseBoostHoldMs
 
         // 2. Scroll Vertikal Ultra-Mulus disesuaikan dengan Hz layar, RAM, jumlah Core CPU & Sinergi Tema AI
         val baseFriction = when {
@@ -423,7 +430,7 @@ object GestureScrollPresetManager {
         return sanitizeConfig(
             GestureScrollPreferences(
                 refreshRateMode = targetRefreshMode,
-                framePacingMode = FramePacingMode.VSYNC_ULTRA_LOW_LATENCY,
+                framePacingMode = framePacing,
                 touchBoostHoldMs = boostHoldMs,
                 idleRefreshStepDownHz = 60,
                 shaderFreezeDuringScroll = true,
@@ -453,7 +460,7 @@ object GestureScrollPresetManager {
                 bottomBarSwipeTrackEnabled = true,
                 bottomBarFlickThresholdDp = if (temaAiSynergyActive) 7.5f else 8.0f,
                 bottomBarSettleStiffness = bottomStiffness,
-                prewarmAllTabsOnBoot = true
+                prewarmAllTabsOnBoot = false
             )
         )
     }

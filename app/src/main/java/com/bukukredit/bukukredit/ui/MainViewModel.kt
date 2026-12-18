@@ -30,9 +30,9 @@ import com.bukukredit.bukukredit.data.model.FormatUtils
 import com.bukukredit.bukukredit.data.model.InstallmentFrequency
 import com.bukukredit.bukukredit.data.model.InviteStatus
 import com.bukukredit.bukukredit.data.model.JoinedWorkspace
-import com.bukukredit.bukukredit.data.model.OnlinePortalApkRelease
-import com.bukukredit.bukukredit.data.model.OnlineStoreCodeUtils
-import com.bukukredit.bukukredit.data.model.OnlineStoreDirectoryEntry
+import com.bukukredit.bukukredit.data.model.MidtransChannel
+import com.bukukredit.bukukredit.data.model.MidtransTransaction
+import com.bukukredit.bukukredit.data.model.MidtransTransactionStatus
 import com.bukukredit.bukukredit.data.model.PaymentMethod
 import com.bukukredit.bukukredit.data.model.ProductItem
 import com.bukukredit.bukukredit.data.model.RegionCatalog
@@ -58,17 +58,22 @@ import com.bukukredit.bukukredit.data.model.startOfDayMillis
 import com.bukukredit.bukukredit.data.preferences.AppCustomizationStore
 import com.bukukredit.bukukredit.data.preferences.StaffSessionPreferences
 import com.bukukredit.bukukredit.service.AppIntelligenceGuardian
-import com.bukukredit.bukukredit.service.BackupBundle
-import com.bukukredit.bukukredit.service.ExcelBackupGenerator
+import com.bukukredit.bukukredit.service.MidtransChargeRequest
+import com.bukukredit.bukukredit.service.MidtransPaymentService
 import com.bukukredit.bukukredit.service.SelfHealCheckResult
 import com.bukukredit.bukukredit.service.SoundEvent
+import com.bukukredit.bukukredit.util.CustomerPaymentCodeUtils
+import com.bukukredit.bukukredit.util.MidtransFeeCalculator
 import com.bukukredit.bukukredit.util.InputSanitizer
 import com.bukukredit.bukukredit.util.MasterSecurityManager
 import com.bukukredit.bukukredit.util.MasterSecurityPreferences
 import com.google.firebase.firestore.FirebaseFirestoreException
+import java.util.Collections
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -80,6 +85,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
@@ -89,6 +95,7 @@ import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.onStart
+import kotlinx.coroutines.flow.shareIn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -131,7 +138,6 @@ data class LedgerWorkspaceData(
     val allSuperUserRenewals: List<SuperUserRenewalRequest> = emptyList(),
     val ownSuperUserRenewals: List<SuperUserRenewalRequest>,
     val appUpdateReleases: List<AppUpdateRelease> = emptyList(),
-    val onlinePortalApkReleases: List<OnlinePortalApkRelease> = emptyList(),
     val permissions: EffectivePermissions,
     val allStaffAccounts: List<StaffAccount>,
     val visibleStaffAccounts: List<StaffAccount>,
@@ -152,6 +158,8 @@ data class LedgerWorkspaceData(
     val credits: List<CreditContract>,
     val payments: List<CashflowEntry>,
     val dailyRemittances: List<DailyRemittance> = emptyList(),
+    val midtransTransactions: List<MidtransTransaction> = emptyList(),
+    val canUseMidtrans: Boolean = false,
     val availableRegions: List<RegionItem> = RegionCatalog.defaultRegions,
     val activeRegionCode: String = RegionCatalog.UNASSIGNED_CODE,
     val activeAllowedRegionCodes: List<String> = emptyList(),
@@ -189,15 +197,10 @@ data class LedgerWorkspaceData(
     val registeredLoginRole: WorkspaceRole = WorkspaceRole.SUPER_USER,
     val linkedStaffUsernameHint: String = "",
     val isLinkingGoogleInvite: Boolean = false,
-    val registeredIdentities: List<RegisteredIdentityEntry> = emptyList(),
-    val onlineStoreDirectory: OnlineStoreDirectoryEntry? = null,
-    val activePortalStoreCode: String = ""
+    val registeredIdentities: List<RegisteredIdentityEntry> = emptyList()
 ) {
     val latestActiveAppUpdate: AppUpdateRelease?
         get() = appUpdateReleases.firstOrNull { it.active }
-
-    val latestActiveOnlinePortalApk: OnlinePortalApkRelease?
-        get() = onlinePortalApkReleases.firstOrNull { it.active }
 }
 
 private data class LedgerCoreStreams(
@@ -208,7 +211,7 @@ private data class LedgerCoreStreams(
     val payments: List<CashflowEntry>,
     val dailyRemittances: List<DailyRemittance> = emptyList(),
     val regions: List<RegionItem> = emptyList(),
-    val onlineStoreDirectory: OnlineStoreDirectoryEntry? = null
+    val midtransTransactions: List<MidtransTransaction> = emptyList()
 )
 
 private data class TeamMetaStreams(
@@ -229,11 +232,17 @@ private data class TeamMetaStreams(
     val allSuperUserRenewals: List<SuperUserRenewalRequest> = emptyList(),
     val ownSuperUserRenewals: List<SuperUserRenewalRequest> = emptyList(),
     val appUpdateReleases: List<AppUpdateRelease> = emptyList(),
-    val onlinePortalApkReleases: List<OnlinePortalApkRelease> = emptyList(),
     val isOwnLicenseExpiredNow: Boolean = false
 )
 
-@OptIn(ExperimentalCoroutinesApi::class)
+data class MidtransPaymentAlertEvent(
+    val orderId: String,
+    val title: String,
+    val body: String,
+    val subText: String = "Pembayaran Midtrans"
+)
+
+@OptIn(ExperimentalCoroutinesApi::class, FlowPreview::class)
 class MainViewModel(
     private val repository: BukuKreditRepository,
     private val accessRepository: WorkspaceAccessRepository,
@@ -270,8 +279,13 @@ class MainViewModel(
         com.bukukredit.bukukredit.service.OfflineAiConnectivity.isManualOffline()
     )
     val manualOfflineMode: StateFlow<Boolean> = _manualOfflineMode.asStateFlow()
+    private val _isSyncingNow = MutableStateFlow(false)
     private val _lastSyncedAtMillis = MutableStateFlow(0L)
     private val _expiryRefreshTrigger = MutableStateFlow(0L)
+    private var networkToggleJob: kotlinx.coroutines.Job? = null
+    private var syncJob: kotlinx.coroutines.Job? = null
+    private val midtransSettleInFlight = Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>())
+    private val lastNotifiedMidtransState = ConcurrentHashMap<String, String>()
 
     fun refreshExpiryCheck() {
         if (!isMasterGoogleOwner) {
@@ -304,6 +318,9 @@ class MainViewModel(
     private val _soundEvents = MutableSharedFlow<SoundEvent>(extraBufferCapacity = 16)
     val soundEvents: SharedFlow<SoundEvent> = _soundEvents.asSharedFlow()
 
+    private val _midtransPaymentAlerts = MutableSharedFlow<MidtransPaymentAlertEvent>(extraBufferCapacity = 16)
+    val midtransPaymentAlerts: SharedFlow<MidtransPaymentAlertEvent> = _midtransPaymentAlerts.asSharedFlow()
+
     fun emitSound(event: SoundEvent) {
         _soundEvents.tryEmit(event)
     }
@@ -311,7 +328,7 @@ class MainViewModel(
     val masterSecurityState: StateFlow<MasterSecurityPreferences> = customizationStore.masterSecurityFlow
         .stateIn(
             scope = viewModelScope,
-            started = SharingStarted.Eagerly,
+            started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
             initialValue = MasterSecurityPreferences()
         )
 
@@ -322,11 +339,15 @@ class MainViewModel(
             initialValue = StaffSessionPreferences()
         )
 
+    // Shared upstream listeners: avoid opening duplicate Firestore snapshot listeners when collected in multiple flows
     private val personalProfileFlow = repository.observeProfile(currentUserId)
+        .shareIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), replay = 1)
     // Secondary streams emit non-blocking empty defaults via onStart so initial dashboard load
     // renders immediately from core local cache while cloud streams sync asynchronously in background.
     private val joinedWorkspacesFlow = accessRepository.observeJoinedWorkspaces(currentUserId).onStart { emit(emptyList()) }
-    private val pendingInvitesFlow = accessRepository.observePendingInvitesForCurrentUser().onStart { emit(emptyList()) }
+    private val pendingInvitesFlow = accessRepository.observePendingInvitesForCurrentUser()
+        .onStart { emit(emptyList()) }
+        .shareIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), replay = 1)
     private val allSuperUserLicensesFlow = accessRepository.observeAllSuperUserLicenses(isMasterGoogleOwner).onStart { emit(emptyList()) }
     private val ownSuperUserLicenseFlow = accessRepository.observeOwnSuperUserLicense(currentUserEmail).onStart { emit(null) }
     private val allSuperUserRequestsFlow = accessRepository.observeAllSuperUserRequests(isMasterGoogleOwner).onStart { emit(emptyList()) }
@@ -336,7 +357,6 @@ class MainViewModel(
     private val allSuperUserRenewalsFlow = accessRepository.observeAllSuperUserRenewals(isMasterGoogleOwner).onStart { emit(emptyList()) }
     private val ownSuperUserRenewalsFlow = accessRepository.observeOwnSuperUserRenewals(currentUserId, isMasterGoogleOwner).onStart { emit(emptyList()) }
     private val appUpdateReleasesFlow = accessRepository.observeAppUpdateReleases().onStart { emit(emptyList()) }
-    private val onlinePortalApkReleasesFlow = accessRepository.observeOnlinePortalApkReleases().onStart { emit(emptyList()) }
 
     @Volatile
     private var lastObservedOnlineState: Boolean = networkMonitor.checkCurrentlyOnline()
@@ -346,13 +366,22 @@ class MainViewModel(
         .onEach { isOnlineNow ->
             val wasOffline = !lastObservedOnlineState
             lastObservedOnlineState = isOnlineNow
-            if (isOnlineNow && wasOffline && !_manualOfflineMode.value) {
-                viewModelScope.launch {
-                    val hadPending = (currentSuccessData()?.syncStatus?.pendingWritesCount ?: 0) > 0
-                    repository.syncPendingWritesNow().onSuccess {
-                        _lastSyncedAtMillis.value = System.currentTimeMillis()
-                        if (hadPending) {
-                            _snackbarMessage.value = "Koneksi kembali online — data offline otomatis tersinkron ke cloud!"
+            val pendingNow = currentSuccessData()?.syncStatus?.pendingWritesCount ?: 0
+            if (isOnlineNow && !_manualOfflineMode.value && (wasOffline || pendingNow > 0)) {
+                if (!_isSyncingNow.value) {
+                    syncJob?.cancel()
+                    syncJob = viewModelScope.launch(Dispatchers.IO) {
+                        _isSyncingNow.value = true
+                        try {
+                            val hadPending = (currentSuccessData()?.syncStatus?.pendingWritesCount ?: 0) > 0
+                            repository.syncPendingWritesNow(activeWorkspaceId()).onSuccess {
+                                _lastSyncedAtMillis.value = System.currentTimeMillis()
+                                if (hadPending) {
+                                    _snackbarMessage.value = "Koneksi kembali online — data offline otomatis tersinkron ke cloud!"
+                                }
+                            }
+                        } finally {
+                            _isSyncingNow.value = false
                         }
                     }
                 }
@@ -366,7 +395,8 @@ class MainViewModel(
             initialValue = lastObservedOnlineState
         )
 
-    private val autoAcceptedInviteIds = mutableSetOf<String>()
+    private val autoAcceptedInviteIds: MutableSet<String> =
+        Collections.newSetFromMap(ConcurrentHashMap())
 
     init {
         viewModelScope.launch {
@@ -445,8 +475,22 @@ class MainViewModel(
 
     val workspaceState: StateFlow<UiState<LedgerWorkspaceData>> = resolvedWorkspaceAndRoleFlow
         .flatMapLatest { (workspaceId, googleWorkspaceRole) ->
+            val workspaceProfileFlow = repository.observeProfile(workspaceId)
+            val midtransTxFlow = workspaceProfileFlow
+                .map { prof ->
+                    (isMasterGoogleOwner && workspaceId == currentUserId) ||
+                        StaffAuthConstants.isMasterGoogleAccount(prof?.email)
+                }
+                .distinctUntilChanged()
+                .flatMapLatest { isMasterWs ->
+                    if (isMasterWs) {
+                        repository.observeMidtransTransactions(workspaceId).onStart { emit(emptyList()) }
+                    } else {
+                        flowOf(emptyList())
+                    }
+                }
             val coreFlow = combine(
-                repository.observeProfile(workspaceId),
+                workspaceProfileFlow,
                 repository.observeCustomers(workspaceId),
                 repository.observeProducts(workspaceId),
                 repository.observeCredits(workspaceId),
@@ -457,11 +501,8 @@ class MainViewModel(
                 core.copy(dailyRemittances = remittances)
             }.combine(repository.observeRegions(workspaceId).onStart { emit(emptyList()) }) { core, regions ->
                 core.copy(regions = regions)
-            }.combine(
-                repository.observeOwnStoreDirectory(workspaceId)
-                    .onStart { emit(LocalFirstDeltaSyncEngine.getCachedStoreDirectory(workspaceId)) }
-            ) { core, storeDirectory ->
-                core.copy(onlineStoreDirectory = storeDirectory)
+            }.combine(midtransTxFlow) { core, midtrans ->
+                core.copy(midtransTransactions = midtrans)
             }.distinctUntilChanged()
 
             // Smart deadline-based expiry check: sleeps until exact license expiry deadline
@@ -492,6 +533,15 @@ class MainViewModel(
                 }
                 .distinctUntilChanged()
 
+            // Super User Chat (#7) dihapus untuk HP 2 GB — nonaktifkan listener Firestore superUserChats sepenuhnya
+            val canObserveSuperUserStreams = isMasterGoogleOwner || googleWorkspaceRole == WorkspaceRole.SUPER_USER
+            val activeSuperUserChatsFlow = flowOf(emptyList<SuperUserChatMessage>())
+            val activeBillingConfigFlow = if (canObserveSuperUserStreams) superUserBillingConfigFlow else flowOf(null)
+            val activeAllRenewalsFlow = if (isMasterGoogleOwner) allSuperUserRenewalsFlow else flowOf(emptyList())
+            val activeOwnRenewalsFlow = if (canObserveSuperUserStreams) ownSuperUserRenewalsFlow else flowOf(emptyList())
+            val activeAllLicensesFlow = if (isMasterGoogleOwner) allSuperUserLicensesFlow else flowOf(emptyList())
+            val activeAllRequestsFlow = if (isMasterGoogleOwner) allSuperUserRequestsFlow else flowOf(emptyList())
+
             val teamFlow = combine(
                 personalProfileFlow,
                 joinedWorkspacesFlow,
@@ -504,9 +554,9 @@ class MainViewModel(
                 teamMeta.copy(staffAccounts = staffAccounts)
             }.combine(
                 combine(
-                    allSuperUserLicensesFlow,
+                    activeAllLicensesFlow,
                     ownLicenseWithExpiryFlow,
-                    allSuperUserRequestsFlow,
+                    activeAllRequestsFlow,
                     ownSuperUserRequestsFlow
                 ) { allLic, (ownLic, expiredNow), allReqs, ownReqs ->
                     val pendingReqs = allReqs.filter { it.statusEnum() == SuperUserRequestStatus.PENDING }
@@ -521,13 +571,13 @@ class MainViewModel(
                     ownLatestSuperUserRequest = bundle.ownLatestRequest,
                     isOwnLicenseExpiredNow = bundle.isOwnLicenseExpiredNow
                 )
-            }.combine(superUserChatsFlow) { teamMeta, chats ->
+            }.combine(activeSuperUserChatsFlow) { teamMeta, chats ->
                 teamMeta.copy(superUserChats = chats)
             }.combine(
                 combine(
-                    superUserBillingConfigFlow,
-                    allSuperUserRenewalsFlow,
-                    ownSuperUserRenewalsFlow
+                    activeBillingConfigFlow,
+                    activeAllRenewalsFlow,
+                    activeOwnRenewalsFlow
                 ) { billingConfig, allRenewals, ownRenewals ->
                     SuperUserBillingBundle(
                         billingConfig = billingConfig,
@@ -545,32 +595,38 @@ class MainViewModel(
                 )
             }.combine(appUpdateReleasesFlow) { teamMeta, releases ->
                 teamMeta.copy(appUpdateReleases = releases)
-            }.combine(onlinePortalApkReleasesFlow) { teamMeta, portalApks ->
-                teamMeta.copy(onlinePortalApkReleases = portalApks)
-            }.distinctUntilChanged()
+            }.conflate().distinctUntilChanged()
 
+            var previousPendingCount = 0
             val syncStatusFlow = combine(
                 onlineFlow,
                 _manualOfflineMode,
                 repository.observePendingSyncDetails(workspaceId),
-                _lastSyncedAtMillis
-            ) { isNetworkOnline, manualOffline, pending, lastSynced ->
+                _lastSyncedAtMillis,
+                _isSyncingNow
+            ) { isNetworkOnline, manualOffline, pending, lastSynced, isSyncing ->
                 val effectivelyOffline = manualOffline || !isNetworkOnline
                 val connState = when {
                     effectivelyOffline -> SyncConnectionState.OFFLINE_LOCAL
-                    pending.totalPending > 0 -> SyncConnectionState.SYNCING
+                    isSyncing || pending.totalPending > 0 -> SyncConnectionState.SYNCING
                     else -> SyncConnectionState.ONLINE_SYNCED
                 }
-                if (!effectivelyOffline && pending.totalPending == 0 && lastSynced == 0L) {
-                    _lastSyncedAtMillis.value = System.currentTimeMillis()
+                val resolvedLastSynced = if (!effectivelyOffline && pending.totalPending == 0 && (lastSynced == 0L || previousPendingCount > 0)) {
+                    val now = System.currentTimeMillis()
+                    _lastSyncedAtMillis.value = now
+                    now
+                } else {
+                    lastSynced
                 }
+                previousPendingCount = pending.totalPending
                 SyncStatusInfo(
                     connectionState = connState,
                     isNetworkOnline = isNetworkOnline,
                     isManualOfflineMode = manualOffline,
+                    isSyncing = isSyncing && !effectivelyOffline,
                     pendingWritesCount = pending.totalPending,
                     pendingSummary = pending.summary,
-                    lastSyncedAtMillis = lastSynced
+                    lastSyncedAtMillis = resolvedLastSynced
                 )
             }.distinctUntilChanged()
 
@@ -615,11 +671,9 @@ class MainViewModel(
             Log.w(TAG, "Recovering workspace state from local cache after error", rootError)
             if (com.bukukredit.bukukredit.service.OfflineAiConnectivity.isQuotaExhaustedError(rootError)) {
                 com.bukukredit.bukukredit.service.OfflineAiConnectivity.onFirestoreQuotaExhausted()
-            } else {
-                com.bukukredit.bukukredit.service.OfflineAiConnectivity.setManualOffline(true)
+                _manualOfflineMode.value = true
+                runCatching { repository.setManualOfflineMode(true) }
             }
-            _manualOfflineMode.value = true
-            runCatching { repository.setManualOfflineMode(true) }
             val fallbackWsId = LocalFirstDeltaSyncEngine.getLastResolvedWorkspaceId(currentUserId)
                 .ifBlank { currentUserId }
             val fallbackCore = LedgerCoreStreams(
@@ -630,7 +684,7 @@ class MainViewModel(
                 payments = LocalFirstDeltaSyncEngine.getCachedPayments(fallbackWsId).orEmpty(),
                 dailyRemittances = LocalFirstDeltaSyncEngine.getCachedRemittances(fallbackWsId).orEmpty(),
                 regions = LocalFirstDeltaSyncEngine.getCachedRegions(fallbackWsId).orEmpty(),
-                onlineStoreDirectory = LocalFirstDeltaSyncEngine.getCachedStoreDirectory(fallbackWsId)
+                midtransTransactions = LocalFirstDeltaSyncEngine.getCachedMidtransTransactions(fallbackWsId).orEmpty()
             )
             val fallbackTeam = TeamMetaStreams(
                 personalProfile = LocalFirstDeltaSyncEngine.getCachedProfile(currentUserId),
@@ -664,7 +718,7 @@ class MainViewModel(
         }
         .stateIn(
             scope = viewModelScope,
-            started = SharingStarted.Lazily,
+            started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
             initialValue = UiState.Loading
         )
 
@@ -935,11 +989,23 @@ class MainViewModel(
             allowSharedUnassignedProducts = sharedUnassignedProducts
         )
 
+        val isWorkspaceOwnedByMaster = (isMasterGoogleOwner && workspaceId == currentUserId) ||
+            StaffAuthConstants.isMasterGoogleAccount(core.profile?.email)
+        val canUseMidtrans = isWorkspaceOwnedByMaster &&
+            (isMasterGoogleOwner || effectiveRole == WorkspaceRole.USER || effectiveRole == WorkspaceRole.COLEKTOR)
         val scopedCustomers = scoped.customers
         val scopedProducts = scoped.products
         val scopedCredits = scoped.credits
         val scopedPayments = scoped.payments
         val scopedRemittances = scoped.dailyRemittances
+        val scopedCreditIds = scopedCredits.mapTo(HashSet(scopedCredits.size)) { it.id }
+        val scopedMidtrans = if (canUseMidtrans) {
+            core.midtransTransactions.filter { tx ->
+                tx.appModeEnum() == activeAppMode && tx.creditId in scopedCreditIds
+            }
+        } else {
+            emptyList()
+        }
         val visibleStaff = scoped.visibleStaffAccounts
 
         // Expose ONLY normalized KTP strings scoped per mode/contractType without cross-tenant leakage
@@ -1133,24 +1199,6 @@ class MainViewModel(
         )
         latestRegisteredIdentities = registeredIdentities
 
-        val liveDirectoryCode = core.onlineStoreDirectory?.storeCode?.trim().orEmpty()
-        val liveProfileCode = core.profile?.activePortalStoreCode?.trim().orEmpty()
-        val resolvedPortalStoreCode = when {
-            liveDirectoryCode.isNotBlank() -> {
-                LocalFirstDeltaSyncEngine.putCachedPortalStoreCode(workspaceId, liveDirectoryCode)
-                liveDirectoryCode
-            }
-            liveProfileCode.isNotBlank() -> {
-                LocalFirstDeltaSyncEngine.putCachedPortalStoreCode(workspaceId, liveProfileCode)
-                liveProfileCode
-            }
-            else -> {
-                LocalFirstDeltaSyncEngine.getCachedPortalStoreCode(workspaceId).ifBlank {
-                    OnlineStoreCodeUtils.generateDefaultCode(core.profile?.storeName.orEmpty(), workspaceId)
-                }
-            }
-        }
-
         return LedgerWorkspaceData(
             profile = core.profile,
             personalProfile = team.personalProfile,
@@ -1172,7 +1220,6 @@ class MainViewModel(
             allSuperUserRenewals = if (isMasterGoogleOwner) team.allSuperUserRenewals else emptyList(),
             ownSuperUserRenewals = if (!isMasterGoogleOwner) team.ownSuperUserRenewals else emptyList(),
             appUpdateReleases = team.appUpdateReleases,
-            onlinePortalApkReleases = team.onlinePortalApkReleases,
             permissions = permissions,
             allStaffAccounts = scoped.exposedAllStaffAccounts,
             visibleStaffAccounts = visibleStaff,
@@ -1193,6 +1240,8 @@ class MainViewModel(
             credits = scopedCredits,
             payments = scopedPayments,
             dailyRemittances = scopedRemittances,
+            midtransTransactions = scopedMidtrans,
+            canUseMidtrans = canUseMidtrans,
             availableRegions = availableRegions,
             activeRegionCode = scoped.activeRegionCode,
             activeAllowedRegionCodes = scoped.activeAllowedRegionCodes,
@@ -1230,9 +1279,7 @@ class MainViewModel(
             registeredLoginRole = registeredLoginRole,
             linkedStaffUsernameHint = linkedStaffUsernameHint,
             isLinkingGoogleInvite = isLinkingGoogleInvite,
-            registeredIdentities = registeredIdentities,
-            onlineStoreDirectory = core.onlineStoreDirectory,
-            activePortalStoreCode = resolvedPortalStoreCode
+            registeredIdentities = registeredIdentities
         )
     }
 
@@ -1508,46 +1555,84 @@ class MainViewModel(
         _manualOfflineMode.value = offline
         com.bukukredit.bukukredit.service.OfflineAiConnectivity.setManualOffline(offline)
         emitSound(SoundEvent.MODE_SWITCH)
-        _snackbarMessage.value = if (offline) {
-            "Mode Offline diaktifkan — data & fitur AI berjalan lokal di HP dan otomatis sinkron saat kembali online."
-        } else {
-            "Mode Online aktif — menyinkronkan data lokal ke cloud..."
+        syncJob?.cancel()
+        networkToggleJob?.cancel()
+        _isSyncingNow.value = false
+
+        val hasInternet = networkMonitor.checkCurrentlyOnline()
+        val pendingBefore = currentSuccessData()?.syncStatus?.pendingWritesCount ?: 0
+        _snackbarMessage.value = when {
+            offline -> "Mode Offline diaktifkan — data & fitur AI berjalan lokal di HP dan otomatis sinkron saat kembali online."
+            !hasInternet -> "Mode Offline Manual dimatikan — menunggu koneksi internet untuk menyinkronkan ke cloud."
+            pendingBefore > 0 -> "Mode Online aktif — menyinkronkan $pendingBefore data lokal ke cloud..."
+            else -> "Mode Online aktif — memeriksa sinkronisasi cloud..."
         }
-        viewModelScope.launch(Dispatchers.IO) {
+
+        networkToggleJob = viewModelScope.launch(Dispatchers.IO) {
             repository.setManualOfflineMode(offline)
             if (!offline) {
-                repository.syncPendingWritesNow().onSuccess {
-                    _lastSyncedAtMillis.value = System.currentTimeMillis()
-                    _snackbarMessage.value = "Semua data offline berhasil tersinkron ke cloud!"
+                if (!networkMonitor.checkCurrentlyOnline()) {
+                    return@launch
+                }
+                _isSyncingNow.value = true
+                try {
+                    repository.syncPendingWritesNow(activeWorkspaceId())
+                        .onSuccess {
+                            _lastSyncedAtMillis.value = System.currentTimeMillis()
+                            _snackbarMessage.value = if (pendingBefore > 0) {
+                                "$pendingBefore data offline berhasil tersinkron ke cloud!"
+                            } else {
+                                "Mode Online aktif — semua data tersinkron dengan cloud!"
+                            }
+                        }
+                        .onFailure { err ->
+                            if (!_manualOfflineMode.value) {
+                                _snackbarMessage.value = err.localizedMessage
+                                    ?: "Sinkronisasi akan dilanjutkan otomatis saat koneksi stabil."
+                            }
+                        }
+                } finally {
+                    _isSyncingNow.value = false
                 }
             }
         }
     }
 
     fun syncNow() {
-        viewModelScope.launch {
-            if (_manualOfflineMode.value) {
-                _snackbarMessage.value = "Matikan Mode Offline Manual untuk menyinkronkan ke cloud."
-                return@launch
-            }
-            if (!networkMonitor.checkCurrentlyOnline()) {
-                _snackbarMessage.value = "Belum ada koneksi internet. Data lokal aman & akan otomatis sinkron saat online."
-                return@launch
-            }
+        if (_isSyncingNow.value) {
+            _snackbarMessage.value = "Sinkronisasi sedang berjalan, mohon tunggu sebentar..."
+            return
+        }
+        if (_manualOfflineMode.value) {
+            _snackbarMessage.value = "Matikan Mode Offline Manual untuk menyinkronkan ke cloud."
+            return
+        }
+        if (!networkMonitor.checkCurrentlyOnline()) {
+            _snackbarMessage.value = "Belum ada koneksi internet. Data lokal aman & akan otomatis sinkron saat online."
+            return
+        }
+        syncJob?.cancel()
+        syncJob = viewModelScope.launch(Dispatchers.IO) {
             val pending = currentSuccessData()?.syncStatus?.pendingWritesCount ?: 0
-            repository.syncPendingWritesNow()
-                .onSuccess {
-                    _lastSyncedAtMillis.value = System.currentTimeMillis()
-                    triggerAutoBackupIfEnabled()
-                    _snackbarMessage.value = if (pending > 0) {
-                        "$pending data offline berhasil disinkronkan ke cloud!"
-                    } else {
-                        "Semua data sudah tersinkron dengan cloud"
+            _isSyncingNow.value = true
+            try {
+                repository.syncPendingWritesNow(activeWorkspaceId())
+                    .onSuccess {
+                        _lastSyncedAtMillis.value = System.currentTimeMillis()
+                        triggerAutoBackupIfEnabled()
+                        _snackbarMessage.value = if (pending > 0) {
+                            "$pending data offline berhasil disinkronkan ke cloud!"
+                        } else {
+                            "Semua data sudah tersinkron dengan cloud"
+                        }
                     }
-                }
-                .onFailure { err ->
-                    _snackbarMessage.value = err.localizedMessage ?: "Sinkronisasi akan dilanjutkan otomatis saat koneksi stabil"
-                }
+                    .onFailure { err ->
+                        _snackbarMessage.value = err.localizedMessage
+                            ?: "Sinkronisasi akan dilanjutkan otomatis saat koneksi stabil"
+                    }
+            } finally {
+                _isSyncingNow.value = false
+            }
         }
     }
 
@@ -1560,22 +1645,22 @@ class MainViewModel(
     }
 
     fun runLocalSelfHealPass(): SelfHealCheckResult {
-        val current = currentSuccessData()
-        return AppIntelligenceGuardian.runSelfHealingDiagnostics(
-            data = current,
-            isMutating = _isMutating.value,
-            onForceUnstickMutating = {
-                _isMutating.value = false
-            },
-            onTriggerSyncRecovery = {
-                if (!_manualOfflineMode.value && networkMonitor.checkCurrentlyOnline()) {
-                    viewModelScope.launch {
-                        repository.syncPendingWritesNow().onSuccess {
-                            _lastSyncedAtMillis.value = System.currentTimeMillis()
-                        }
-                    }
-                }
+        val stuckCleared = _isMutating.value || _isSyncingNow.value
+        if (_isMutating.value) _isMutating.value = false
+        if (_isSyncingNow.value) {
+            syncJob?.cancel()
+            _isSyncingNow.value = false
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                repository.setManualOfflineMode(_manualOfflineMode.value)
+                repository.reconcilePendingWritesFromCache(activeWorkspaceId())
             }
+        }
+        return SelfHealCheckResult(
+            repairedIssuesCount = if (stuckCleared) 1 else 0,
+            stuckStateCleared = stuckCleared,
+            summary = if (stuckCleared) "Proses macet dipulihkan." else "Aplikasi dalam kondisi ringan & sehat."
         )
     }
 
@@ -2080,10 +2165,6 @@ class MainViewModel(
         ktpPhotoBase64: String = "",
         signatureBase64: String = "",
         regionCode: String? = null,
-        googleEmail: String = "",
-        creditLimitRupiah: Long = 0L,
-        onlinePortalEnabled: Boolean = true,
-        updatePortalFields: Boolean = false,
         onSaved: (String) -> Unit = {}
     ) {
         val activeMode = currentAppMode()
@@ -2109,8 +2190,6 @@ class MainViewModel(
         val safePhone = if (strictSanitize) InputSanitizer.sanitizePhone(phone) else phone.trim()
         val safeAddress = if (strictSanitize) InputSanitizer.sanitizeText(address, maxLength = 300, allowNewlines = true) else address.trim()
         val safeNotes = if (strictSanitize) InputSanitizer.sanitizeText(notes, maxLength = 500, allowNewlines = true) else notes.trim()
-        val safeEmail = googleEmail.trim().lowercase().take(120)
-        val safeLimit = creditLimitRupiah.coerceAtLeast(0L)
         if (safeName.isBlank()) {
             _snackbarMessage.value = "Nama $personWord tidak boleh kosong."
             return
@@ -2119,7 +2198,7 @@ class MainViewModel(
             name = safeName,
             ktpNumber = safeKtp,
             phone = safePhone,
-            email = safeEmail,
+            email = "",
             registeredIdentities = latestRegisteredIdentities,
             editingCustomer = existingCustomer
         )
@@ -2144,23 +2223,14 @@ class MainViewModel(
                 signatureBase64 = signatureBase64,
                 appMode = activeMode,
                 regionCode = resolvedRegionCode,
-                updateRegionCode = regionCode != null,
-                googleEmail = safeEmail,
-                creditLimitRupiah = safeLimit,
-                onlinePortalEnabled = onlinePortalEnabled,
-                updatePortalFields = updatePortalFields
+                updateRegionCode = regionCode != null
             )
             _isMutating.value = false
             res.onSuccess { id ->
-                _snackbarMessage.value = when {
-                    customerId == null && safeEmail.isNotBlank() ->
-                        "Data Pelanggan (Kredit) & Debitur (Hutang Piutang) otomatis tersinkron!"
-                    customerId == null ->
-                        if (activeMode == AppOperatingMode.HUTANG_PIUTANG) "Debitur ditambahkan" else "Pelanggan ditambahkan"
-                    safeEmail.isNotBlank() ->
-                        "Data & limit tersinkron di Kredit, Hutang Piutang & Portal Online"
-                    else ->
-                        if (activeMode == AppOperatingMode.HUTANG_PIUTANG) "Data debitur diperbarui" else "Data pelanggan diperbarui"
+                _snackbarMessage.value = if (customerId == null) {
+                    if (activeMode == AppOperatingMode.HUTANG_PIUTANG) "Debitur ditambahkan" else "Pelanggan ditambahkan"
+                } else {
+                    if (activeMode == AppOperatingMode.HUTANG_PIUTANG) "Data debitur diperbarui" else "Data pelanggan diperbarui"
                 }
                 emitSound(SoundEvent.RECORD_SAVED)
                 triggerAutoBackupIfEnabled()
@@ -2183,7 +2253,7 @@ class MainViewModel(
             val res = repository.deleteCustomer(wsId, customerId)
             _isMutating.value = false
             res.onSuccess {
-                _snackbarMessage.value = "Data pelanggan beserta seluruh riwayat kredit, pembayaran & pengajuan online dihapus"
+                _snackbarMessage.value = "Data pelanggan beserta seluruh riwayat kredit & pembayaran dihapus"
                 triggerAutoBackupIfEnabled()
             }.onFailure { err ->
                 _snackbarMessage.value = err.localizedMessage ?: "Gagal menghapus pelanggan"
@@ -2482,11 +2552,25 @@ class MainViewModel(
         }
     }
 
+    fun resolveCustomerPaymentCodeFor(
+        customerId: String,
+        mode: AppOperatingMode = currentAppMode()
+    ): String {
+        val cust = latestAllCustomers.firstOrNull { it.id == customerId }
+        return CustomerPaymentCodeUtils.resolveCustomerPaymentCode(
+            workspaceId = activeWorkspaceId(),
+            customerId = customerId,
+            appMode = mode,
+            existingCode = cust?.paymentCode.orEmpty()
+        )
+    }
+
     fun recordInstallmentPayment(
         credit: CreditContract,
         amountPaid: Long,
         paymentMethod: PaymentMethod,
         notes: String,
+        midtransOrderId: String = "",
         onPaid: (CashflowEntry) -> Unit = {}
     ) {
         AppIntelligenceGuardian.validateTransactionAmount(
@@ -2512,6 +2596,11 @@ class MainViewModel(
         val ownerId = credit.ownerAccountId.ifBlank { currentTenantOwnerId() }
         val actorId = currentActorAccountId()
         val actorName = currentActorDisplayName()
+        val customerPayCode = if (currentSuccessData()?.canUseMidtrans == true) {
+            resolveCustomerPaymentCodeFor(credit.customerId, credit.appModeEnum())
+        } else {
+            ""
+        }
         viewModelScope.launch {
             _isMutating.value = true
             val res = repository.recordInstallmentPayment(
@@ -2522,7 +2611,9 @@ class MainViewModel(
                 amountPaid = amountPaid,
                 paymentMethod = paymentMethod,
                 notes = safeNotes,
-                actorNameOverride = actorName
+                actorNameOverride = actorName,
+                customerPaymentCode = customerPayCode,
+                midtransOrderId = midtransOrderId
             )
             _isMutating.value = false
             res.onSuccess { receipt ->
@@ -2544,6 +2635,800 @@ class MainViewModel(
                 _snackbarMessage.value = err.localizedMessage ?: "Gagal mencatat pembayaran"
             }
         }
+    }
+
+    fun createMidtransInstallmentCharge(
+        credit: CreditContract,
+        amountPaid: Long,
+        paymentMethod: PaymentMethod,
+        channel: MidtransChannel,
+        notes: String,
+        onCreated: (MidtransTransaction) -> Unit = {},
+        onError: (String) -> Unit = {}
+    ) {
+        val data = currentSuccessData()
+        if (data?.canUseMidtrans != true) {
+            val msg = "Fitur Midtrans hanya aktif untuk akun Super User Utama serta User dan Kolektor terkait."
+            emitSound(SoundEvent.WARNING_ERROR)
+            _snackbarMessage.value = msg
+            onError(msg)
+            return
+        }
+        if (paymentMethod == PaymentMethod.TUNAI) {
+            onError("Pilih metode Transfer, VA, atau QR / QRIS untuk pembayaran Midtrans.")
+            return
+        }
+        AppIntelligenceGuardian.validateTransactionAmount(
+            actionLabel = "tagihan Midtrans",
+            amount = amountPaid,
+            maxReferenceAmount = credit.remainingBalance.takeIf { it > 0L }
+        )?.let { errMsg ->
+            emitSound(SoundEvent.WARNING_ERROR)
+            _snackbarMessage.value = errMsg
+            onError(errMsg)
+            return
+        }
+        if (amountPaid < 1000L) {
+            val msg = "Nominal pembayaran Midtrans minimal Rp 1.000."
+            emitSound(SoundEvent.WARNING_ERROR)
+            _snackbarMessage.value = msg
+            onError(msg)
+            return
+        }
+        val isOnlineNow = (data?.syncStatus?.let { !it.isManualOfflineMode && it.isNetworkOnline } != false) &&
+            networkMonitor.checkCurrentlyOnline()
+        if (!isOnlineNow) {
+            val msg = "Sedang offline — hubungkan internet untuk membuat kode bayar Midtrans, atau klik 'Catat Manual & Cetak Struk'."
+            emitSound(SoundEvent.WARNING_ERROR)
+            _snackbarMessage.value = msg
+            onError(msg)
+            return
+        }
+        MidtransPaymentService.configurationWarningMessage()?.let { msg ->
+            emitSound(SoundEvent.WARNING_ERROR)
+            _snackbarMessage.value = msg
+            onError(msg)
+            return
+        }
+
+        val wsId = activeWorkspaceId()
+        val creditMode = credit.appModeEnum()
+        val customer = latestAllCustomers.firstOrNull { it.id == credit.customerId }
+        val isolatedPayCode = CustomerPaymentCodeUtils.resolveCustomerPaymentCode(
+            workspaceId = wsId,
+            customerId = credit.customerId,
+            appMode = creditMode,
+            existingCode = customer?.paymentCode.orEmpty()
+        )
+        val ownerId = credit.ownerAccountId.ifBlank { currentTenantOwnerId() }
+        val actorId = currentActorAccountId()
+        val actorName = currentActorDisplayName()
+        val strictSanitize = AppIntelligenceGuardian.snapshot.value.settings.strictInputSanitizationEnabled
+        val safeNotes = if (strictSanitize) InputSanitizer.sanitizeText(notes, maxLength = 200, allowNewlines = false) else notes.trim()
+        val effectiveChannel = if (paymentMethod == PaymentMethod.QRIS) MidtransChannel.QRIS else channel
+        val grossUpBreakdown = MidtransFeeCalculator.calculate(
+            netAmount = amountPaid,
+            paymentMethod = paymentMethod,
+            channel = effectiveChannel
+        )
+
+        viewModelScope.launch {
+            _isMutating.value = true
+            if (customer != null && currentRole() != WorkspaceRole.COLEKTOR) {
+                repository.ensureCustomerFixedPaymentCodesIfMissing(wsId, customer)
+            }
+            val chargeRes = MidtransPaymentService.createCharge(
+                MidtransChargeRequest(
+                    workspaceId = wsId,
+                    ownerAccountId = ownerId,
+                    appMode = creditMode,
+                    regionCode = credit.regionCode,
+                    customerId = credit.customerId,
+                    customerName = credit.customerName,
+                    customerPhone = credit.customerPhone.ifBlank { customer?.phone.orEmpty() },
+                    customerPaymentCode = isolatedPayCode,
+                    creditId = credit.id,
+                    productName = credit.productName,
+                    paymentMethod = paymentMethod,
+                    channel = effectiveChannel,
+                    grossAmount = grossUpBreakdown.grossAmount,
+                    netAmount = amountPaid,
+                    notes = safeNotes,
+                    createdByUid = currentUserId,
+                    createdByAccountId = actorId,
+                    createdByName = actorName
+                )
+            )
+            chargeRes.onSuccess { tx ->
+                val saveRes = repository.saveMidtransTransaction(tx)
+                if (saveRes.isSuccess &&
+                    customer != null &&
+                    currentRole() != WorkspaceRole.COLEKTOR &&
+                    CustomerPaymentCodeUtils.hasRealMidtransVa(tx.vaNumber)
+                ) {
+                    repository.lockCustomerRealMidtransVaIfPlaceholder(
+                        workspaceId = wsId,
+                        customer = customer,
+                        realVaNumber = tx.vaNumber,
+                        channelCode = tx.channel
+                    )
+                }
+                _isMutating.value = false
+                if (saveRes.isSuccess) {
+                    emitSound(SoundEvent.RECORD_SAVED)
+                    val envTag = if (MidtransPaymentService.isProduction()) "Midtrans Live" else "Midtrans Sandbox"
+                    val actualChannel = tx.channelEnum()
+                    val fallbackNote = if (actualChannel != effectiveChannel) " (auto ${actualChannel.label})" else ""
+                    val netVal = tx.resolvedNetAmount()
+                    val feeVal = tx.resolvedAdminFeeAmount()
+                    _snackbarMessage.value = if (feeVal > 0L) {
+                        "${actualChannel.label}$fallbackNote ($envTag) • Total bayar ${FormatUtils.formatRupiah(tx.grossAmount)} (Terima bersih ${FormatUtils.formatRupiah(netVal)})"
+                    } else {
+                        "${actualChannel.label}$fallbackNote ($envTag) dibuat untuk ${credit.customerName} ($isolatedPayCode)"
+                    }
+                    onCreated(tx)
+                } else {
+                    val err = saveRes.exceptionOrNull()?.localizedMessage ?: "Gagal menyimpan transaksi Midtrans"
+                    _snackbarMessage.value = err
+                    onError(err)
+                }
+            }.onFailure { err ->
+                _isMutating.value = false
+                emitSound(SoundEvent.WARNING_ERROR)
+                val msg = err.localizedMessage ?: "Gagal terhubung ke Midtrans"
+                _snackbarMessage.value = msg
+                onError(msg)
+            }
+        }
+    }
+
+    fun refreshMidtransPaymentStatus(
+        tx: MidtransTransaction,
+        credit: CreditContract,
+        silentIfPending: Boolean = false,
+        forceNotification: Boolean = false,
+        onSettled: (CashflowEntry) -> Unit = {},
+        onUpdated: (MidtransTransactionStatus, String) -> Unit = { _, _ -> }
+    ) {
+        if (tx.orderId.isBlank()) return
+        val data = currentSuccessData()
+        if (data?.canUseMidtrans != true) {
+            if (!silentIfPending) {
+                _snackbarMessage.value = "Fitur Midtrans hanya aktif untuk akun Super User Utama serta User dan Kolektor terkait."
+            }
+            onUpdated(tx.statusEnum(), "Tidak diizinkan")
+            return
+        }
+        val isOnlineNow = (data?.syncStatus?.let { !it.isManualOfflineMode && it.isNetworkOnline } != false) &&
+            networkMonitor.checkCurrentlyOnline()
+        if (!isOnlineNow) {
+            if (!silentIfPending) {
+                _snackbarMessage.value = "Perangkat sedang offline — tidak dapat memeriksa status Midtrans."
+            }
+            onUpdated(tx.statusEnum(), "Offline")
+            return
+        }
+        if (!MidtransPaymentService.isConfigured()) {
+            if (!silentIfPending) {
+                _snackbarMessage.value = "Kunci Midtrans belum diatur di panel Secrets AI Studio."
+            }
+            onUpdated(tx.statusEnum(), "Kunci belum diatur")
+            return
+        }
+        val wsId = activeWorkspaceId()
+        val ownerId = credit.ownerAccountId.ifBlank { currentTenantOwnerId() }
+        val actorId = currentActorAccountId()
+        val actorName = currentActorDisplayName()
+
+        viewModelScope.launch {
+            if (!silentIfPending) _isMutating.value = true
+            val statusRes = MidtransPaymentService.checkTransactionStatus(tx.orderId)
+            statusRes.onSuccess { check ->
+                if (check.orderId.isNotBlank() && check.orderId != tx.orderId) {
+                    if (!silentIfPending) _isMutating.value = false
+                    onUpdated(tx.statusEnum(), "Order ID tidak cocok")
+                    return@onSuccess
+                }
+                if (check.grossAmount > 0L && check.grossAmount != tx.grossAmount) {
+                    if (!silentIfPending) _isMutating.value = false
+                    onUpdated(tx.statusEnum(), "Nominal transaksi tidak cocok")
+                    return@onSuccess
+                }
+
+                if (check.status.isPaid()) {
+                    if (!midtransSettleInFlight.add(tx.orderId)) {
+                        if (!silentIfPending) _isMutating.value = false
+                        return@onSuccess
+                    }
+                    try {
+                        val settleRes = repository.markMidtransSettledAndRecordInstallment(
+                            userId = wsId,
+                            ownerAccountId = ownerId,
+                            tx = tx,
+                            credit = credit,
+                            finalStatus = check.status,
+                            midtransTransactionId = check.transactionId,
+                            recordedByAccountId = actorId,
+                            actorNameOverride = actorName
+                        )
+                        if (!silentIfPending) _isMutating.value = false
+                        settleRes.onSuccess { receipt ->
+                            val isLunas = receipt.remainingAfterPayment == 0L
+                            _snackbarMessage.value = when {
+                                isLunas && credit.isHutang() ->
+                                    "Pembayaran Midtrans masuk — Hutang LUNAS!"
+                                isLunas ->
+                                    "Pembayaran Midtrans masuk — Kredit LUNAS!"
+                                else ->
+                                    "Pembayaran Midtrans diterima (${tx.customerPaymentCode})"
+                            }
+                            emitMidtransNotificationOnce(
+                                orderId = tx.orderId,
+                                statusKey = check.status.name,
+                                force = forceNotification,
+                                title = if (isLunas) {
+                                    "Pembayaran Midtrans Berhasil • LUNAS!"
+                                } else {
+                                    "Pembayaran Midtrans Berhasil!"
+                                },
+                                body = if (tx.resolvedAdminFeeAmount() > 0L) {
+                                    "${tx.customerName} (${tx.customerPaymentCode}) membayar ${FormatUtils.formatRupiah(tx.grossAmount)} • Anda menerima bersih ${FormatUtils.formatRupiah(tx.resolvedNetAmount())} (${credit.productName})."
+                                } else {
+                                    "${tx.customerName} (${tx.customerPaymentCode}) membayar ${FormatUtils.formatRupiah(tx.grossAmount)} • ${credit.productName} (${tx.orderId})."
+                                },
+                                subText = "Midtrans Berhasil"
+                            )
+                            _selectedReceipt.value = receipt
+                            emitSound(
+                                if (isLunas) SoundEvent.PAID_OFF_LUNAS
+                                else SoundEvent.PAYMENT_SUCCESS
+                            )
+                            triggerAutoBackupIfEnabled()
+                            onUpdated(check.status, "Lunas tercatat")
+                            onSettled(receipt)
+                        }.onFailure { err ->
+                            emitSound(SoundEvent.WARNING_ERROR)
+                            val msg = err.localizedMessage ?: "Gagal mencatat pelunasan Midtrans"
+                            _snackbarMessage.value = msg
+                            onUpdated(check.status, msg)
+                        }
+                    } finally {
+                        midtransSettleInFlight.remove(tx.orderId)
+                    }
+                } else {
+                    repository.updateMidtransTransactionStatus(
+                        workspaceId = wsId,
+                        orderId = tx.orderId,
+                        status = check.status,
+                        midtransTransactionId = check.transactionId,
+                        vaNumber = check.vaNumber,
+                        billerCode = check.billerCode,
+                        billKey = check.billKey,
+                        qrString = check.qrString,
+                        qrUrl = check.qrUrl,
+                        expiryMillis = check.expiryMillis
+                    )
+                    if (currentRole() != WorkspaceRole.COLEKTOR &&
+                        CustomerPaymentCodeUtils.hasRealMidtransVa(check.vaNumber)
+                    ) {
+                        val linkedCust = latestAllCustomers.firstOrNull { it.id == credit.customerId }
+                        if (linkedCust != null) {
+                            repository.lockCustomerRealMidtransVaIfPlaceholder(
+                                workspaceId = wsId,
+                                customer = linkedCust,
+                                realVaNumber = check.vaNumber,
+                                channelCode = check.actualChannel?.code ?: tx.channel
+                            )
+                        }
+                    }
+                    if (!silentIfPending) _isMutating.value = false
+                    val statusMsg = when (check.status) {
+                        MidtransTransactionStatus.PENDING -> "Masih menunggu pembayaran dari pelanggan."
+                        MidtransTransactionStatus.EXPIRE -> "Kode bayar telah kedaluwarsa. Silakan buat ulang."
+                        MidtransTransactionStatus.CANCEL -> "Transaksi Midtrans dibatalkan."
+                        MidtransTransactionStatus.DENY,
+                        MidtransTransactionStatus.FAILURE -> "Pembayaran ditolak / gagal."
+                        else -> check.status.labelId
+                    }
+                    if (!silentIfPending || check.status.isTerminalFailure()) {
+                        _snackbarMessage.value = statusMsg
+                    }
+                    if (check.status.isTerminalFailure()) {
+                        emitSound(SoundEvent.WARNING_ERROR)
+                        emitMidtransNotificationOnce(
+                            orderId = tx.orderId,
+                            statusKey = check.status.name,
+                            force = forceNotification,
+                            title = "Pembayaran Midtrans ${check.status.labelId}",
+                            body = "${tx.customerName} (${tx.customerPaymentCode}) • ${FormatUtils.formatRupiah(tx.grossAmount)}: $statusMsg (${tx.orderId}).",
+                            subText = "Midtrans Gagal"
+                        )
+                    } else if (forceNotification) {
+                        emitMidtransNotificationOnce(
+                            orderId = tx.orderId,
+                            statusKey = check.status.name,
+                            force = true,
+                            title = "Pembayaran Midtrans Menunggu",
+                            body = "${tx.customerName} (${tx.customerPaymentCode}) • ${FormatUtils.formatRupiah(tx.grossAmount)}: $statusMsg (${tx.orderId}).",
+                            subText = "Midtrans Menunggu"
+                        )
+                    }
+                    onUpdated(check.status, statusMsg)
+                }
+            }.onFailure { err ->
+                if (!silentIfPending) _isMutating.value = false
+                val msg = err.localizedMessage ?: "Gagal mengecek status Midtrans"
+                if (!silentIfPending) {
+                    emitSound(SoundEvent.WARNING_ERROR)
+                    _snackbarMessage.value = msg
+                }
+                if (forceNotification) {
+                    emitMidtransNotificationOnce(
+                        orderId = tx.orderId,
+                        statusKey = "CHECK_ERR",
+                        force = true,
+                        title = "Status Midtrans Perlu Dicek",
+                        body = "${tx.customerName} (${tx.customerPaymentCode}): $msg",
+                        subText = "Midtrans"
+                    )
+                }
+                onUpdated(tx.statusEnum(), msg)
+            }
+        }
+    }
+
+    fun cancelMidtransInstallmentCharge(
+        tx: MidtransTransaction,
+        onDone: () -> Unit = {}
+    ) {
+        if (tx.orderId.isBlank()) {
+            onDone()
+            return
+        }
+        if (currentSuccessData()?.canUseMidtrans != true) {
+            onDone()
+            return
+        }
+        val wsId = activeWorkspaceId()
+        viewModelScope.launch {
+            _isMutating.value = true
+            runCatching { MidtransPaymentService.cancelTransaction(tx.orderId) }
+            repository.updateMidtransTransactionStatus(
+                workspaceId = wsId,
+                orderId = tx.orderId,
+                status = MidtransTransactionStatus.CANCEL
+            )
+            _isMutating.value = false
+            _snackbarMessage.value = "Tagihan Midtrans ${tx.orderId} dibatalkan."
+            onDone()
+        }
+    }
+
+    fun testMidtransConnection(
+        onResult: (Boolean, String) -> Unit = { _, _ -> }
+    ) {
+        val data = currentSuccessData()
+        if (data?.canUseMidtrans != true) {
+            val msg = "Fitur Midtrans hanya aktif untuk akun Super User Utama serta User dan Kolektor terkait."
+            _snackbarMessage.value = msg
+            onResult(false, msg)
+            return
+        }
+        val isOnlineNow = (data.syncStatus.let { !it.isManualOfflineMode && it.isNetworkOnline }) &&
+            networkMonitor.checkCurrentlyOnline()
+        if (!isOnlineNow) {
+            val msg = "Perangkat sedang offline — hubungkan internet untuk menguji koneksi Midtrans."
+            emitSound(SoundEvent.WARNING_ERROR)
+            _snackbarMessage.value = msg
+            onResult(false, msg)
+            return
+        }
+        viewModelScope.launch {
+            _isMutating.value = true
+            val res = MidtransPaymentService.testConnection()
+            _isMutating.value = false
+            res.onSuccess { okMsg ->
+                emitSound(SoundEvent.RECORD_SAVED)
+                _snackbarMessage.value = okMsg
+                onResult(true, okMsg)
+            }.onFailure { err ->
+                emitSound(SoundEvent.WARNING_ERROR)
+                val errMsg = err.localizedMessage ?: "Gagal menguji koneksi Midtrans"
+                _snackbarMessage.value = errMsg
+                onResult(false, errMsg)
+            }
+        }
+    }
+
+    private val lastMidtransBatchPollByOrder = mutableMapOf<String, Long>()
+    private var midtransBatchSyncRunning = false
+
+    /**
+     * Checks all active pending Midtrans VA / Transfer / QRIS transactions in the workspace
+     * so real incoming payments automatically settle and trigger notifications even after
+     * the payment dialog has been closed.
+     */
+    fun syncAllPendingMidtransTransactions(silent: Boolean = true) {
+        if (midtransBatchSyncRunning) return
+        val data = currentSuccessData() ?: return
+        if (!data.canUseMidtrans || !MidtransPaymentService.isConfigured()) return
+        val isOnlineNow = !data.syncStatus.isManualOfflineMode &&
+            data.syncStatus.isNetworkOnline &&
+            networkMonitor.checkCurrentlyOnline()
+        if (!isOnlineNow) {
+            if (!silent) {
+                _snackbarMessage.value = "Perangkat sedang offline — tidak dapat memeriksa status Midtrans."
+            }
+            return
+        }
+        val now = System.currentTimeMillis()
+        val creditById = data.credits.associateBy { it.id }
+        val pendingList = data.midtransTransactions
+            .filter { tx ->
+                tx.isValidRealPending(now) &&
+                    creditById[tx.creditId]?.statusEnum() != CreditStatus.PAID_OFF
+            }
+            .sortedByDescending { it.createdAtMillis }
+            .take(8)
+        if (pendingList.isEmpty()) {
+            if (!silent) {
+                _snackbarMessage.value = "Tidak ada tagihan Midtrans yang sedang menunggu pembayaran."
+            }
+            return
+        }
+        val minIntervalMs = if (silent) 12_000L else 2_000L
+        val pruneCutoff = now - 3_600_000L
+        lastMidtransBatchPollByOrder.entries.removeAll { it.value < pruneCutoff }
+        val toCheck = pendingList.filter { tx ->
+            val last = lastMidtransBatchPollByOrder[tx.orderId] ?: 0L
+            (now - last) >= minIntervalMs
+        }
+        if (toCheck.isEmpty()) return
+
+        midtransBatchSyncRunning = true
+        viewModelScope.launch {
+            if (!silent) _isMutating.value = true
+            var settledCount = 0
+            var expiredOrFailedCount = 0
+            try {
+                val wsId = activeWorkspaceId()
+                val actorId = currentActorAccountId()
+                val actorName = currentActorDisplayName()
+                for (tx in toCheck) {
+                    val credit = creditById[tx.creditId] ?: continue
+                    lastMidtransBatchPollByOrder[tx.orderId] = System.currentTimeMillis()
+                    val statusRes = MidtransPaymentService.checkTransactionStatus(tx.orderId)
+                    statusRes.onSuccess { check ->
+                        if (check.orderId.isNotBlank() && check.orderId != tx.orderId) return@onSuccess
+                        if (check.grossAmount > 0L && check.grossAmount != tx.grossAmount) return@onSuccess
+                        if (check.status.isPaid()) {
+                            if (midtransSettleInFlight.add(tx.orderId)) {
+                                try {
+                                    val ownerId = credit.ownerAccountId.ifBlank { currentTenantOwnerId() }
+                                    val settleRes = repository.markMidtransSettledAndRecordInstallment(
+                                        userId = wsId,
+                                        ownerAccountId = ownerId,
+                                        tx = tx,
+                                        credit = credit,
+                                        finalStatus = check.status,
+                                        midtransTransactionId = check.transactionId,
+                                        recordedByAccountId = actorId,
+                                        actorNameOverride = actorName
+                                    )
+                                    settleRes.onSuccess { receipt ->
+                                        settledCount++
+                                        val isLunas = receipt.remainingAfterPayment == 0L
+                                        emitMidtransNotificationOnce(
+                                            orderId = tx.orderId,
+                                            statusKey = check.status.name,
+                                            force = false,
+                                            title = if (isLunas) {
+                                                "Pembayaran Midtrans Berhasil • LUNAS!"
+                                            } else {
+                                                "Pembayaran Midtrans Berhasil!"
+                                            },
+                                            body = "${tx.customerName} (${tx.customerPaymentCode}) membayar ${FormatUtils.formatRupiah(tx.grossAmount)} • ${credit.productName} (${tx.orderId}).",
+                                            subText = "Midtrans Berhasil"
+                                        )
+                                        _selectedReceipt.value = receipt
+                                        emitSound(if (isLunas) SoundEvent.PAID_OFF_LUNAS else SoundEvent.PAYMENT_SUCCESS)
+                                        triggerAutoBackupIfEnabled()
+                                    }
+                                } finally {
+                                    midtransSettleInFlight.remove(tx.orderId)
+                                }
+                            }
+                        } else if (check.status.isTerminalFailure()) {
+                            expiredOrFailedCount++
+                            repository.updateMidtransTransactionStatus(
+                                workspaceId = wsId,
+                                orderId = tx.orderId,
+                                status = check.status,
+                                midtransTransactionId = check.transactionId,
+                                vaNumber = check.vaNumber,
+                                billerCode = check.billerCode,
+                                billKey = check.billKey,
+                                qrString = check.qrString,
+                                qrUrl = check.qrUrl,
+                                expiryMillis = check.expiryMillis
+                            )
+                            emitMidtransNotificationOnce(
+                                orderId = tx.orderId,
+                                statusKey = check.status.name,
+                                force = false,
+                                title = "Pembayaran Midtrans ${check.status.labelId}",
+                                body = "${tx.customerName} (${tx.customerPaymentCode}) • ${FormatUtils.formatRupiah(tx.grossAmount)} (${tx.orderId}).",
+                                subText = "Midtrans Gagal"
+                            )
+                        } else if (check.vaNumber.isNotBlank() || check.qrString.isNotBlank() || check.billKey.isNotBlank()) {
+                            // Hydrate VA / QR fields if customer selected a channel on Snap checkout
+                            if (tx.vaNumber.isBlank() && check.vaNumber.isNotBlank() ||
+                                tx.qrString.isBlank() && check.qrString.isNotBlank() ||
+                                tx.billKey.isBlank() && check.billKey.isNotBlank()
+                            ) {
+                                repository.updateMidtransTransactionStatus(
+                                    workspaceId = wsId,
+                                    orderId = tx.orderId,
+                                    status = check.status,
+                                    midtransTransactionId = check.transactionId,
+                                    vaNumber = check.vaNumber,
+                                    billerCode = check.billerCode,
+                                    billKey = check.billKey,
+                                    qrString = check.qrString,
+                                    qrUrl = check.qrUrl,
+                                    expiryMillis = check.expiryMillis
+                                )
+                            }
+                        }
+                    }
+                }
+                if (!silent) {
+                    _snackbarMessage.value = when {
+                        settledCount > 0 -> "$settledCount pembayaran Midtrans masuk & tercatat otomatis!"
+                        expiredOrFailedCount > 0 -> "$expiredOrFailedCount tagihan Midtrans kedaluwarsa/gagal."
+                        else -> "${toCheck.size} tagihan Midtrans masih menunggu pembayaran pelanggan."
+                    }
+                }
+            } finally {
+                if (!silent) _isMutating.value = false
+                midtransBatchSyncRunning = false
+            }
+        }
+    }
+
+    fun handleMidtransRedirectCallback(
+        pathSegment: String,
+        orderId: String,
+        transactionStatus: String
+    ) {
+        val cleanOrderId = orderId.trim()
+        val data = currentSuccessData()
+        if (data?.canUseMidtrans != true) {
+            _snackbarMessage.value = "Fitur Midtrans hanya aktif untuk akun Super User Utama serta User dan Kolektor terkait."
+            return
+        }
+        val tx = if (cleanOrderId.isNotBlank()) {
+            data.midtransTransactions.firstOrNull { it.orderId == cleanOrderId }
+        } else null
+        val credit = tx?.let { t -> data.credits.firstOrNull { it.id == t.creditId } }
+        val normalizedPath = pathSegment.trim().lowercase()
+        val normalizedStatus = transactionStatus.trim().lowercase()
+
+        when (normalizedPath) {
+            "finish" -> {
+                if (tx != null && credit != null) {
+                    refreshMidtransPaymentStatus(
+                        tx = tx,
+                        credit = credit,
+                        silentIfPending = false,
+                        forceNotification = true
+                    )
+                } else if (cleanOrderId.isNotBlank() &&
+                    MidtransPaymentService.isConfigured() &&
+                    networkMonitor.checkCurrentlyOnline()
+                ) {
+                    viewModelScope.launch {
+                        val remoteRes = MidtransPaymentService.checkTransactionStatus(cleanOrderId)
+                        remoteRes.onSuccess { check ->
+                            val nominalText = if (check.grossAmount > 0L) " • ${FormatUtils.formatRupiah(check.grossAmount)}" else ""
+                            val (title, body, sub) = when {
+                                check.status.isPaid() -> Triple(
+                                    "Pembayaran Midtrans Berhasil!",
+                                    "Order $cleanOrderId$nominalText telah dibayar (${check.status.labelId}).",
+                                    "Midtrans Berhasil"
+                                )
+                                check.status.isTerminalFailure() -> {
+                                    emitSound(SoundEvent.WARNING_ERROR)
+                                    Triple(
+                                        "Pembayaran Midtrans Gagal",
+                                        "Order $cleanOrderId$nominalText berstatus ${check.status.labelId}.",
+                                        "Midtrans Gagal"
+                                    )
+                                }
+                                else -> Triple(
+                                    "Pembayaran Midtrans Menunggu",
+                                    "Order $cleanOrderId$nominalText berstatus ${check.status.labelId}.",
+                                    "Midtrans Menunggu"
+                                )
+                            }
+                            _snackbarMessage.value = "$title — $body"
+                            emitMidtransNotificationOnce(
+                                orderId = cleanOrderId,
+                                statusKey = check.status.name,
+                                force = true,
+                                title = title,
+                                body = body,
+                                subText = sub
+                            )
+                        }.onFailure {
+                            emitFallbackRedirectNotification(
+                                pathSegment = normalizedPath,
+                                orderId = cleanOrderId,
+                                rawStatus = normalizedStatus
+                            )
+                        }
+                    }
+                } else {
+                    emitFallbackRedirectNotification(
+                        pathSegment = normalizedPath,
+                        orderId = cleanOrderId,
+                        rawStatus = normalizedStatus
+                    )
+                }
+            }
+            "unfinish" -> {
+                val targetLabel = if (tx != null) {
+                    "${tx.customerName} (${tx.customerPaymentCode}) • ${FormatUtils.formatRupiah(tx.grossAmount)}"
+                } else {
+                    cleanOrderId.ifBlank { "Transaksi Midtrans" }
+                }
+                val msg = "$targetLabel belum diselesaikan. Silakan lanjutkan atau cek status pembayaran."
+                _snackbarMessage.value = msg
+                emitMidtransNotificationOnce(
+                    orderId = cleanOrderId.ifBlank { "unfinish" },
+                    statusKey = "UNFINISH",
+                    force = true,
+                    title = "Pembayaran Midtrans Belum Selesai",
+                    body = msg,
+                    subText = "Midtrans Menunggu"
+                )
+            }
+            "error" -> {
+                emitSound(SoundEvent.WARNING_ERROR)
+                val targetLabel = if (tx != null) {
+                    "${tx.customerName} (${tx.customerPaymentCode}) • ${FormatUtils.formatRupiah(tx.grossAmount)}"
+                } else {
+                    cleanOrderId.ifBlank { "Transaksi Midtrans" }
+                }
+                val detail = normalizedStatus.takeIf { it.isNotBlank() }?.let { " ($it)" }.orEmpty()
+                val msg = "$targetLabel gagal atau dibatalkan$detail. Anda dapat membuat kode bayar baru."
+                _snackbarMessage.value = msg
+                emitMidtransNotificationOnce(
+                    orderId = cleanOrderId.ifBlank { "error" },
+                    statusKey = "ERROR_$normalizedStatus",
+                    force = true,
+                    title = "Pembayaran Midtrans Gagal",
+                    body = msg,
+                    subText = "Midtrans Gagal"
+                )
+            }
+            else -> {
+                if (tx != null && credit != null) {
+                    refreshMidtransPaymentStatus(
+                        tx = tx,
+                        credit = credit,
+                        silentIfPending = false,
+                        forceNotification = true
+                    )
+                } else {
+                    emitFallbackRedirectNotification(
+                        pathSegment = normalizedPath,
+                        orderId = cleanOrderId,
+                        rawStatus = normalizedStatus
+                    )
+                }
+            }
+        }
+    }
+
+    fun triggerTestMidtransRedirectNotification(isSuccessTest: Boolean) {
+        val data = currentSuccessData()
+        if (data?.canUseMidtrans != true) {
+            _snackbarMessage.value = "Fitur Midtrans hanya aktif untuk akun Super User Utama serta User dan Kolektor terkait."
+            return
+        }
+        val testOrderId = if (isSuccessTest) "BK-TEST-SUCCESS" else "BK-TEST-FAILED"
+        if (isSuccessTest) {
+            emitSound(SoundEvent.PAYMENT_SUCCESS)
+            emitMidtransNotificationOnce(
+                orderId = testOrderId,
+                statusKey = "TEST_OK_${System.currentTimeMillis()}",
+                force = true,
+                title = "Pembayaran Midtrans Berhasil! (Tes)",
+                body = "Simulasi redirect URL Finish berhasil muncul langsung di notifikasi aplikasi.",
+                subText = "Midtrans Berhasil"
+            )
+            _snackbarMessage.value = "Notifikasi tes Midtrans Berhasil dikirim."
+        } else {
+            emitSound(SoundEvent.WARNING_ERROR)
+            emitMidtransNotificationOnce(
+                orderId = testOrderId,
+                statusKey = "TEST_ERR_${System.currentTimeMillis()}",
+                force = true,
+                title = "Pembayaran Midtrans Gagal (Tes)",
+                body = "Simulasi redirect URL Error berhasil muncul langsung di notifikasi aplikasi.",
+                subText = "Midtrans Gagal"
+            )
+            _snackbarMessage.value = "Notifikasi tes Midtrans Gagal dikirim."
+        }
+    }
+
+    private fun emitFallbackRedirectNotification(
+        pathSegment: String,
+        orderId: String,
+        rawStatus: String
+    ) {
+        val orderLabel = if (orderId.isNotBlank()) "Order $orderId" else "Transaksi Midtrans"
+        val (title, body, sub, isFailure) = when {
+            rawStatus in setOf("deny", "cancel", "expire", "failure", "failed") || pathSegment == "error" -> {
+                listOf(
+                    "Pembayaran Midtrans Gagal",
+                    "$orderLabel gagal atau dibatalkan (${rawStatus.ifBlank { "error" }}). Silakan buat ulang kode bayar.",
+                    "Midtrans Gagal",
+                    "true"
+                )
+            }
+            rawStatus == "pending" || pathSegment == "unfinish" -> {
+                listOf(
+                    "Pembayaran Midtrans Menunggu",
+                    "$orderLabel belum selesai (${rawStatus.ifBlank { "pending" }}). Cek status bayar di menu Kredit.",
+                    "Midtrans Menunggu",
+                    "false"
+                )
+            }
+            else -> {
+                emitSound(SoundEvent.PAYMENT_SUCCESS)
+                listOf(
+                    "Pembayaran Midtrans Berhasil!",
+                    "$orderLabel berhasil diproses (${rawStatus.ifBlank { "selesai" }}).",
+                    "Midtrans Berhasil",
+                    "false"
+                )
+            }
+        }
+        if (isFailure == "true") {
+            emitSound(SoundEvent.WARNING_ERROR)
+        }
+        _snackbarMessage.value = "$title — $body"
+        emitMidtransNotificationOnce(
+            orderId = orderId.ifBlank { pathSegment.ifBlank { "midtrans" } },
+            statusKey = "REDIRECT_${pathSegment}_${rawStatus}",
+            force = true,
+            title = title,
+            body = body,
+            subText = sub
+        )
+    }
+
+    private fun emitMidtransNotificationOnce(
+        orderId: String,
+        statusKey: String,
+        force: Boolean,
+        title: String,
+        body: String,
+        subText: String
+    ) {
+        val prev = lastNotifiedMidtransState[orderId]
+        if (!force && prev == statusKey) return
+        lastNotifiedMidtransState[orderId] = statusKey
+        _midtransPaymentAlerts.tryEmit(
+            MidtransPaymentAlertEvent(
+                orderId = orderId,
+                title = title,
+                body = body,
+                subText = subText
+            )
+        )
     }
 
     fun cancelInstallmentPayment(
@@ -3433,41 +4318,7 @@ class MainViewModel(
         }
     }
 
-    fun buildBackupBundle(photoFolderHint: String = "Folder Foto Buku Kredit terpisah"): BackupBundle? {
-        val data = currentSuccessData() ?: return null
-        val staffToInclude = if (data.currentRole == WorkspaceRole.SUPER_USER) {
-            data.allStaffAccounts
-        } else {
-            emptyList()
-        }
-        val json = repository.serializeBackupJson(
-            profile = data.profile,
-            customers = data.customers,
-            products = data.products,
-            credits = data.credits,
-            payments = data.payments,
-            staffAccounts = staffToInclude,
-            workspaceId = data.activeWorkspaceId
-        )
-        val excelBytes = ExcelBackupGenerator.buildWorkbookBytes(
-            profile = data.profile,
-            customers = data.customers,
-            products = data.products,
-            credits = data.credits,
-            payments = data.payments,
-            photoFolderHint = photoFolderHint
-        )
-        val photos = ExcelBackupGenerator.extractPhotoAssets(
-            customers = data.customers,
-            credits = data.credits,
-            products = data.products
-        )
-        return BackupBundle(
-            jsonContent = json,
-            excelBytes = excelBytes,
-            photos = photos
-        )
-    }
+    // Excel & SD Card backup (#6) dihapus untuk mengurangi beban memori & APK pada HP 2 GB
 
     fun restoreFromJson(jsonText: String) {
         if (!currentPermissions().canManageStoreSettings) {
@@ -4676,120 +5527,6 @@ class MainViewModel(
             }.onFailure { err ->
                 emitSound(SoundEvent.WARNING_ERROR)
                 _snackbarMessage.value = err.localizedMessage ?: "Gagal menghapus riwayat update APK"
-            }
-        }
-    }
-
-    // --- Exclusive Master Super User Online Portal APK Distribution, In-App Download & History ---
-
-    fun publishOnlinePortalApkRelease(
-        versionName: String,
-        versionCode: Int,
-        apkFileName: String,
-        apkFileSizeBytes: Long,
-        downloadUrl: String,
-        releaseNotes: String,
-        active: Boolean,
-        onDone: (OnlinePortalApkRelease) -> Unit = {}
-    ) {
-        if (!isMasterGoogleOwner || currentRole() != WorkspaceRole.SUPER_USER) {
-            _snackbarMessage.value = "Hanya Super User Utama yang dapat mengelola APK Pengajuan Online."
-            return
-        }
-        val safeUrl = InputSanitizer.sanitizeHttpsUrl(downloadUrl) ?: run {
-            emitSound(SoundEvent.WARNING_ERROR)
-            _snackbarMessage.value = "Tautan Google Drive / APK harus menggunakan alamat HTTPS yang valid."
-            return
-        }
-        val safeVersionName = InputSanitizer.sanitizeText(versionName, maxLength = 40)
-        val safeApkName = InputSanitizer.sanitizeFileName(apkFileName, maxLength = 120)
-        val safeReleaseNotes = InputSanitizer.sanitizeText(releaseNotes, maxLength = 1_500, allowNewlines = true)
-        viewModelScope.launch {
-            _isMutating.value = true
-            val res = accessRepository.publishOnlinePortalApkRelease(
-                versionName = safeVersionName,
-                versionCode = versionCode,
-                apkFileName = safeApkName,
-                apkFileSizeBytes = apkFileSizeBytes,
-                downloadUrl = safeUrl,
-                releaseNotes = safeReleaseNotes,
-                active = active
-            )
-            _isMutating.value = false
-            res.onSuccess { created ->
-                emitSound(SoundEvent.RECORD_SAVED)
-                customizationStore.appendMasterAuditEvent(
-                    action = "Simpan APK Pengajuan Online",
-                    detail = "v${created.versionName} (kode ${created.versionCode}) • ${created.apkFileName}"
-                )
-                _snackbarMessage.value = "Link APK Pengajuan Online v${created.versionName} berhasil dikirim ke Super User lain!"
-                onDone(created)
-            }.onFailure { err ->
-                emitSound(SoundEvent.WARNING_ERROR)
-                _snackbarMessage.value = err.localizedMessage ?: "Gagal menyimpan APK Pengajuan Online"
-            }
-        }
-    }
-
-    fun updateOnlinePortalApkReleaseActive(
-        release: OnlinePortalApkRelease,
-        active: Boolean
-    ) {
-        if (!isMasterGoogleOwner || currentRole() != WorkspaceRole.SUPER_USER) {
-            _snackbarMessage.value = "Hanya Super User Utama yang dapat mengubah status APK Pengajuan Online."
-            return
-        }
-        viewModelScope.launch {
-            _isMutating.value = true
-            val res = accessRepository.updateOnlinePortalApkRelease(
-                releaseId = release.id,
-                active = active
-            )
-            _isMutating.value = false
-            res.onSuccess {
-                emitSound(SoundEvent.RECORD_SAVED)
-                customizationStore.appendMasterAuditEvent(
-                    action = "Ubah Status APK Pengajuan Online",
-                    detail = "v${release.versionName} • Aktif=${if (active) "Ya" else "Tidak"}"
-                )
-                _snackbarMessage.value = "Status APK Pengajuan Online v${release.versionName} diperbarui"
-            }.onFailure { err ->
-                emitSound(SoundEvent.WARNING_ERROR)
-                _snackbarMessage.value = err.localizedMessage ?: "Gagal mengubah status APK Pengajuan Online"
-            }
-        }
-    }
-
-    fun updateOnlinePortalApkResolvedSize(releaseId: String, resolvedSizeBytes: Long) {
-        if (!isMasterGoogleOwner || currentRole() != WorkspaceRole.SUPER_USER) return
-        if (releaseId.isBlank() || resolvedSizeBytes <= 0L) return
-        viewModelScope.launch {
-            accessRepository.updateOnlinePortalApkRelease(
-                releaseId = releaseId,
-                apkFileSizeBytes = resolvedSizeBytes
-            )
-        }
-    }
-
-    fun deleteOnlinePortalApkRelease(release: OnlinePortalApkRelease) {
-        if (!isMasterGoogleOwner || currentRole() != WorkspaceRole.SUPER_USER) {
-            _snackbarMessage.value = "Hanya Super User Utama yang dapat menghapus riwayat APK Pengajuan Online."
-            return
-        }
-        viewModelScope.launch {
-            _isMutating.value = true
-            val res = accessRepository.deleteOnlinePortalApkRelease(release.id)
-            _isMutating.value = false
-            res.onSuccess {
-                emitSound(SoundEvent.RECORD_SAVED)
-                customizationStore.appendMasterAuditEvent(
-                    action = "Hapus Riwayat APK Pengajuan Online",
-                    detail = "v${release.versionName} (${release.apkFileName})"
-                )
-                _snackbarMessage.value = "Riwayat APK Pengajuan Online v${release.versionName} berhasil dihapus"
-            }.onFailure { err ->
-                emitSound(SoundEvent.WARNING_ERROR)
-                _snackbarMessage.value = err.localizedMessage ?: "Gagal menghapus riwayat APK Pengajuan Online"
             }
         }
     }

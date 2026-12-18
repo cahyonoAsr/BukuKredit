@@ -85,6 +85,8 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import com.bukukredit.bukukredit.ui.theme.MonetAlertDialog as AlertDialog
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.runtime.Composable
@@ -117,7 +119,6 @@ import androidx.lifecycle.viewmodel.viewModelFactory
 import com.bukukredit.bukukredit.data.cache.StartupSnapshotCache
 import com.bukukredit.bukukredit.data.firebase.AuthManager
 import com.bukukredit.bukukredit.data.firebase.BukuKreditRepository
-import com.bukukredit.bukukredit.data.firebase.CustomerPortalRepository
 import com.bukukredit.bukukredit.data.firebase.SyncConnectionState
 import com.bukukredit.bukukredit.data.firebase.FirestoreProvider
 import com.bukukredit.bukukredit.data.firebase.NetworkSyncMonitor
@@ -127,12 +128,9 @@ import com.bukukredit.bukukredit.data.model.AppOperatingMode
 import com.bukukredit.bukukredit.data.model.ContractType
 import com.bukukredit.bukukredit.data.model.CreditContract
 import com.bukukredit.bukukredit.data.model.Customer
-import com.bukukredit.bukukredit.data.model.CustomerPortalStatus
 import com.bukukredit.bukukredit.data.model.EntryType
 import com.bukukredit.bukukredit.data.model.FormatUtils
-import com.bukukredit.bukukredit.data.model.OnlineApplicationStatus
 import com.bukukredit.bukukredit.data.model.ProductItem
-import com.bukukredit.bukukredit.data.model.SuperUserRequestStatus
 import com.bukukredit.bukukredit.data.model.WorkspaceRole
 import com.bukukredit.bukukredit.data.preferences.AmbientMotionStyle
 import com.bukukredit.bukukredit.data.preferences.AppAppearancePreferences
@@ -142,19 +140,7 @@ import com.bukukredit.bukukredit.data.preferences.CalculatorRatePreferences
 import com.bukukredit.bukukredit.data.preferences.CardStylePreset
 import com.bukukredit.bukukredit.data.preferences.NavBarStylePreset
 import com.bukukredit.bukukredit.data.preferences.ReceiptDisplayPreferences
-import com.bukukredit.bukukredit.data.preferences.ThemePackageLibraryState
-import com.bukukredit.bukukredit.ui.screens.AiPasteWhatsAppTransactionDialog
-import com.bukukredit.bukukredit.ui.screens.AiSmartHeatCalendarDialog
-import com.bukukredit.bukukredit.data.model.AiFeatureAccessPolicy
-import com.bukukredit.bukukredit.data.model.AiManagedFeature
-import com.bukukredit.bukukredit.ui.screens.AiUxStudioDialog
-import com.bukukredit.bukukredit.ui.screens.AiUxStudioTab
-import com.bukukredit.bukukredit.data.model.OnlineStoreCodeUtils
-import com.bukukredit.bukukredit.ui.screens.LocalActivePortalStoreCode
 import com.bukukredit.bukukredit.ui.screens.LocalRegisteredIdentities
-import com.bukukredit.bukukredit.ui.screens.LocalWorkspacePortalAccounts
-import com.bukukredit.bukukredit.ui.screens.LocalAiFeatureAccess
-import com.bukukredit.bukukredit.ui.screens.LocalNewAiFeaturesVisible
 import android.os.Build
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -175,40 +161,26 @@ import com.bukukredit.bukukredit.service.AppUpdateDownloader
 import com.bukukredit.bukukredit.service.BiometricAuthHelper
 import com.bukukredit.bukukredit.service.BiometricAvailability
 import com.bukukredit.bukukredit.service.BluetoothPrinterManager
-import com.bukukredit.bukukredit.service.CreditAgreementPdfGenerator
 import com.bukukredit.bukukredit.service.GlobalCrashRecoveryManager
 import com.bukukredit.bukukredit.service.InAppSuperUserAlert
+import com.bukukredit.bukukredit.service.MidtransPaymentService
 import com.bukukredit.bukukredit.service.InternalMemoryCacheEngine
 import com.bukukredit.bukukredit.service.LocalAppSoundPlayer
 import com.bukukredit.bukukredit.service.PrinterSettings
 import com.bukukredit.bukukredit.service.ReminderNotificationHelper
-import com.bukukredit.bukukredit.service.RemoteConfigSduiEngine
-import com.bukukredit.bukukredit.service.SdCardBackupManager
-import com.bukukredit.bukukredit.service.SdCardBackupPreferences
 import com.bukukredit.bukukredit.service.SoundEvent
 import com.bukukredit.bukukredit.service.SuperUserBackgroundNotificationEngine
 import com.bukukredit.bukukredit.service.SuperUserNotificationStateStore
-import com.bukukredit.bukukredit.ui.CustomerPortalViewModel
 import com.bukukredit.bukukredit.ui.MainViewModel
 import com.bukukredit.bukukredit.ui.UiState
 import com.bukukredit.bukukredit.ui.components.WorkspaceLoadingSkeleton
-import com.bukukredit.bukukredit.ui.screens.AiBusinessHubTab
-import com.bukukredit.bukukredit.ui.screens.AiBusinessSuiteHubDialog
 import com.bukukredit.bukukredit.ui.screens.AppUpdatePromptDialog
 import com.bukukredit.bukukredit.ui.screens.AuthScreen
 import com.bukukredit.bukukredit.ui.screens.CatalogScreen
-import com.bukukredit.bukukredit.ui.screens.CreditAgreementHelper
 import com.bukukredit.bukukredit.ui.screens.CreditCalculatorSheet
 import com.bukukredit.bukukredit.ui.screens.CreditDraftPrefill
 import com.bukukredit.bukukredit.ui.screens.CreditsScreen
-import com.bukukredit.bukukredit.ui.screens.CustomerAccountRemovedNoticeScreen
-import com.bukukredit.bukukredit.ui.screens.CustomerPortalAuthScreen
-import com.bukukredit.bukukredit.ui.screens.CustomerPortalScreen
-import com.bukukredit.bukukredit.ui.screens.CustomerPortalTab
-import com.bukukredit.bukukredit.ui.screens.PortalCustomerPreviewOption
-import com.bukukredit.bukukredit.ui.screens.RemovedCustomerPortalNotice
 import com.bukukredit.bukukredit.ui.screens.DashboardScreen
-import com.bukukredit.bukukredit.data.model.ChatMediaType
 import com.bukukredit.bukukredit.ui.screens.DailyRemittanceDialog
 import com.bukukredit.bukukredit.ui.screens.InAppAlertQuickAction
 import com.bukukredit.bukukredit.ui.screens.InAppSuperUserAlertOverlay
@@ -221,10 +193,8 @@ import com.bukukredit.bukukredit.ui.screens.RegionDivisionWorkspaceHost
 import com.bukukredit.bukukredit.ui.screens.ReportsScreen
 import com.bukukredit.bukukredit.ui.screens.RoleLoginScreen
 import com.bukukredit.bukukredit.ui.screens.SettingsScreen
-import com.bukukredit.bukukredit.ui.screens.StoreOnlinePortalManagementDialog
 import com.bukukredit.bukukredit.ui.screens.SuperAdminTab
 import com.bukukredit.bukukredit.ui.screens.SuperAdminWorkspaceHost
-import com.bukukredit.bukukredit.ui.screens.SuperUserChatSheet
 import com.bukukredit.bukukredit.ui.screens.SuperUserRenewalSheet
 import com.bukukredit.bukukredit.ui.screens.FloatingVoicePayOverlay
 import com.bukukredit.bukukredit.ui.screens.VoicePayLaunchRequest
@@ -242,7 +212,9 @@ import com.bukukredit.bukukredit.ui.theme.StyledBottomNavBar
 import com.bukukredit.bukukredit.ui.theme.StyledNavTabSpec
 import com.bukukredit.bukukredit.ui.theme.TactileNavItem
 import com.bukukredit.bukukredit.ui.theme.bottomBarOverlayClearanceFor
+import com.bukukredit.bukukredit.util.CreditAgreementPdfGenerator
 import com.bukukredit.bukukredit.util.CustomerMediaUtils
+import com.bukukredit.bukukredit.util.GeneratedAgreementPdf
 import com.bukukredit.bukukredit.util.MasterSecurityPreferences
 import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
@@ -271,18 +243,68 @@ enum class AppTab(
     }
 }
 
+data class MidtransRedirectPayload(
+    val pathSegment: String,
+    val orderId: String,
+    val transactionStatus: String
+)
+
 class MainActivity : FragmentActivity() {
     private var pendingNotificationDestination by mutableStateOf<String?>(null)
     private var pendingNotificationChatSender by mutableStateOf<String?>(null)
     private var pendingAutoStartUpdateDownload by mutableStateOf(false)
+    private var pendingMidtransRedirect by mutableStateOf<MidtransRedirectPayload?>(null)
     private var lastAppliedScreenSecure: Boolean = false
     private var lastAppliedPrivacyCurtain: Boolean = true
     private var lastAppliedRecentsEnabled: Boolean? = null
     private var hasAppliedScreenSecureOnce: Boolean = false
 
+    private fun extractMidtransRedirect(intent: Intent?): MidtransRedirectPayload? {
+        val data: Uri = intent?.data ?: return null
+        val scheme = data.scheme?.lowercase().orEmpty()
+        val host = data.host?.lowercase().orEmpty()
+        val pathSeg = when {
+            scheme == "bukukredit" && host == "payment" -> {
+                data.pathSegments.firstOrNull().orEmpty()
+            }
+            scheme == "https" && host == "bukukredit.app" -> {
+                val segs = data.pathSegments
+                if (segs.firstOrNull()?.equals("midtrans", ignoreCase = true) == true) {
+                    segs.getOrNull(1).orEmpty()
+                } else {
+                    ""
+                }
+            }
+            else -> ""
+        }
+        if (pathSeg !in setOf("finish", "unfinish", "error")) return null
+        val safeOrderId = data.getQueryParameter("order_id")
+            .orEmpty()
+            .filter { it.isLetterOrDigit() || it == '-' || it == '_' }
+            .take(80)
+        val safeStatus = data.getQueryParameter("transaction_status")
+            .orEmpty()
+            .lowercase()
+            .filter { it in 'a'..'z' || it == '_' }
+            .take(32)
+        return MidtransRedirectPayload(
+            pathSegment = pathSeg,
+            orderId = safeOrderId,
+            transactionStatus = safeStatus
+        )
+    }
+
     private var initialSystemBarsBehavior: Int? = null
     private var isSystemNavBarHiddenByApp: Boolean = false
     private var lastNavBarHideUptimeMs: Long = 0L
+    private var lastTouchBoostUptimeMs: Long = 0L
+
+    private fun isDevicePowerSaveMode(): Boolean {
+        return runCatching {
+            val pm = getSystemService(POWER_SERVICE) as? android.os.PowerManager
+            pm?.isPowerSaveMode == true
+        }.getOrDefault(false)
+    }
 
     private fun hideSystemNavigationBarAutomatically(force: Boolean = false) {
         if (isFinishing || isDestroyed) return
@@ -364,6 +386,7 @@ class MainActivity : FragmentActivity() {
             ReminderNotificationHelper.EXTRA_AUTO_START_UPDATE_DOWNLOAD,
             false
         ) ?: false
+        pendingMidtransRedirect = extractMidtransRedirect(intent)
         volumeControlStream = AudioManager.STREAM_MUSIC
         val initialSyncAppearance = InternalMemoryCacheEngine.readSyncAppearance(applicationContext)
         val initialSyncSound = InternalMemoryCacheEngine.readSyncSoundPrefs(applicationContext)
@@ -386,21 +409,20 @@ class MainActivity : FragmentActivity() {
             window.isNavigationBarContrastEnforced = false
             window.isStatusBarContrastEnforced = false
         }
-        hideSystemNavigationBarAutomatically(force = true)
+        // Defer system navigation bar hiding until the window is attached & focused
+        // (avoids colliding with Android 14-16 initial SurfaceSyncGroup before first frame).
+        window.decorView.post {
+            if (!isFinishing && !isDestroyed && hasWindowFocus()) {
+                hideSystemNavigationBarAutomatically()
+            }
+        }
         // Warm internal memory & turbo image cache immediately on IO thread while deferring
         // non-critical network monitors past the first Compose frame for instant cold-start response.
         val appCtx = applicationContext
         lifecycleScope.launch(Dispatchers.IO) {
-            InternalMemoryCacheEngine.prewarmColdStartAsync(appCtx)
             AppIntelligenceGuardian.init(appCtx)
             AdaptivePerformanceAiEngine.initialize(appCtx)
             delay(320L)
-            val snap = AppIntelligenceGuardian.snapshot.value
-            val allowRemoteConfigFetch = snap.settings.remoteConfigSduiEnabled &&
-                !(snap.settings.smartNetworkThrottleEnabled && snap.activeBatteryProfile == AdaptiveBatteryProfile.DEEP_ECO)
-            if (allowRemoteConfigFetch) {
-                RemoteConfigSduiEngine.initAndFetchAsync()
-            }
             ReminderNotificationHelper.ensureChannel(appCtx)
             SuperUserBackgroundNotificationEngine.startRealtimeMonitor(appCtx)
         }
@@ -444,9 +466,9 @@ class MainActivity : FragmentActivity() {
             val isMasterAccountLoggedIn = StaffAuthConstants.isMasterGoogleAccount(authUser?.email)
             var isSuperUserScreenAwake by remember { mutableStateOf(false) }
 
-            // Keep screen awake automatically for all Super Users (including Super User Utama)
-            // whenever the app is open, plus when manually enabled in appearance settings.
-            val shouldKeepScreenOn = appearance.keepScreenOn || isMasterAccountLoggedIn || isSuperUserScreenAwake
+            // Keep screen awake ONLY when manually enabled by the user in appearance settings
+            // (prevents unnecessary battery drain and device heating for Super Users).
+            val shouldKeepScreenOn = appearance.keepScreenOn
             LaunchedEffect(shouldKeepScreenOn) {
                 if (shouldKeepScreenOn) {
                     window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -473,28 +495,37 @@ class MainActivity : FragmentActivity() {
                 (isCreditScreenActive && guardianSnapshot.settings.creditScreenAntiScreenshot)
             val privacyCurtainEnabled = guardianSnapshot.settings.autoPrivacyCurtainEnabled
             LaunchedEffect(shouldSecureScreen, privacyCurtainEnabled) {
-                // Defer clearing FLAG_SECURE past the tab-exit slide animation so WindowManager
-                // surface sync never drops frames when tapping/swiping away from Kredit.
+                // Defer clearing FLAG_SECURE past the tab-exit slide animation and wait for
+                // the current frame to commit before mutating Window flags so SurfaceSyncGroup
+                // never stalls mid-composition when switching tabs.
                 if (!shouldSecureScreen && hasAppliedScreenSecureOnce) {
                     delay(210L)
                 }
-                applyWindowScreenSecurity(shouldSecureScreen, privacyCurtainEnabled)
+                androidx.compose.runtime.withFrameNanos { }
+                window.decorView.post {
+                    if (!isFinishing && !isDestroyed) {
+                        applyWindowScreenSecurity(shouldSecureScreen, privacyCurtainEnabled)
+                    }
+                }
             }
 
-            // Automatic real-time hardware max calibration & synergy whenever "Tema AI" or "Gestur AI" is active
+            // Automatic real-time hardware calibration (adapts dynamically to RAM, Hz, battery & thermal state)
             val perfAiSnap by com.bukukredit.bukukredit.service.AdaptivePerformanceAiEngine.snapshot.collectAsStateWithLifecycle()
             LaunchedEffect(
                 themePackageLibraryRoot.activePackageId,
                 gestureScrollLibrary.activePresetId,
                 perfAiSnap.displayRefreshRateHz,
                 perfAiSnap.totalRamMb,
+                perfAiSnap.thermalThrottleActive,
+                perfAiSnap.powerSaveModeActive,
                 perfAiSnap.hardwareTier
             ) {
+                val batteryConstrained = AdaptivePerformanceAiEngine.shouldThrottleHighRefreshRate() || isDevicePowerSaveMode()
                 val isTemaAiActive = themePackageLibraryRoot.activePackageId == com.bukukredit.bukukredit.data.preferences.ThemePackageManager.ID_TEMA_AI
                 val isGesturAiActive = gestureScrollLibrary.activePresetId == com.bukukredit.bukukredit.data.preferences.GestureScrollPresetManager.ID_GESTUR_AI
                 if (isTemaAiActive || isGesturAiActive) {
                     customizationStore.syncAiPerformanceSynergy()
-                    if (isGesturAiActive && !isTemaAiActive &&
+                    if (!batteryConstrained && isGesturAiActive && !isTemaAiActive &&
                         (!appearance.highFrameRateEnabled ||
                             appearance.smoothnessPreset != com.bukukredit.bukukredit.data.preferences.AnimationSmoothnessPreset.ULTRA_SILK)
                     ) {
@@ -508,13 +539,19 @@ class MainActivity : FragmentActivity() {
                 }
             }
 
-            // Stable refresh rate preference honoring both appearance.highFrameRateEnabled
-            // and deep gestureScrollLibrary.activeConfig.refreshRateMode without SurfaceSyncGroup stalls
+            // Stable refresh rate preference honoring battery saver, thermal guard & Low-RAM 60Hz cap
             val activeRefreshMode = gestureScrollLibrary.activeConfig.refreshRateMode
-            LaunchedEffect(appearance.highFrameRateEnabled, activeRefreshMode) {
+            LaunchedEffect(
+                appearance.highFrameRateEnabled,
+                activeRefreshMode,
+                perfAiSnap.thermalThrottleActive,
+                perfAiSnap.powerSaveModeActive
+            ) {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                    val batteryConstrained = AdaptivePerformanceAiEngine.shouldThrottleHighRefreshRate() || isDevicePowerSaveMode()
+                    val effectiveHighRefresh = appearance.highFrameRateEnabled && !batteryConstrained
                     val currentLp = window.attributes
-                    if (appearance.highFrameRateEnabled &&
+                    if (effectiveHighRefresh &&
                         activeRefreshMode == com.bukukredit.bukukredit.data.preferences.ScreenRefreshRateMode.AUTO_ADAPTIVE_LTPO &&
                         currentLp.preferredDisplayModeId == 0 &&
                         currentLp.preferredRefreshRate == 0f
@@ -533,8 +570,14 @@ class MainActivity : FragmentActivity() {
                             }
                         } else emptyList()
 
+                        // Skip window.attributes relayout completely on single-mode displays (e.g., 60Hz/emulators)
+                        // to prevent redundant SurfaceSyncGroup transactions with zero refresh-rate benefit.
+                        if (sameResModes.size <= 1) {
+                            return@runCatching
+                        }
+
                         val targetModeId = when {
-                            !appearance.highFrameRateEnabled ||
+                            !effectiveHighRefresh ||
                                 activeRefreshMode == com.bukukredit.bukukredit.data.preferences.ScreenRefreshRateMode.LOCKED_60HZ -> {
                                 sameResModes.minByOrNull { kotlin.math.abs(it.refreshRate - 60f) }?.modeId ?: 0
                             }
@@ -550,7 +593,11 @@ class MainActivity : FragmentActivity() {
                             else -> 0
                         }
                         val lp = window.attributes
-                        if (lp.preferredDisplayModeId != targetModeId || lp.preferredRefreshRate != 0f) {
+                        val alreadyMatchingCurrentMode = lp.preferredDisplayModeId == 0 &&
+                            targetModeId != 0 &&
+                            currentMode != null &&
+                            targetModeId == currentMode.modeId
+                        if (!alreadyMatchingCurrentMode && (lp.preferredDisplayModeId != targetModeId || lp.preferredRefreshRate != 0f)) {
                             lp.preferredDisplayModeId = targetModeId
                             lp.preferredRefreshRate = 0f
                             window.attributes = lp
@@ -559,27 +606,18 @@ class MainActivity : FragmentActivity() {
                 }
             }
 
-            val remoteConfigState by RemoteConfigSduiEngine.state.collectAsStateWithLifecycle()
-            val sduiEnabled = guardianSnapshot.settings.remoteConfigSduiEnabled
-            val effectiveAppearance = remember(appearance, remoteConfigState, sduiEnabled) {
-                if (!sduiEnabled) {
+            val isLowRamMode = perfAiSnap.isLowRamDevice
+            val effectiveAppearance = remember(appearance, isLowRamMode) {
+                if (!isLowRamMode) {
                     appearance
                 } else {
-                    var tuned = appearance
-                    if (remoteConfigState.hotfixDisableHeavyBlur) {
-                        tuned = tuned.copy(
-                            blurBackdropEnabled = false,
-                            blurNavBarEnabled = false,
-                            blurRadiusDp = 0f
-                        )
-                    }
-                    if (remoteConfigState.hotfixDisableAmbientMotion) {
-                        tuned = tuned.copy(
-                            ambientMotion = AmbientMotionStyle.OFF,
-                            heroShimmerEnabled = false
-                        )
-                    }
-                    tuned
+                    appearance.copy(
+                        blurBackdropEnabled = false,
+                        blurNavBarEnabled = false,
+                        blurRadiusDp = 0f,
+                        ambientMotion = AmbientMotionStyle.OFF,
+                        heroShimmerEnabled = false
+                    )
                 }
             }
 
@@ -619,12 +657,16 @@ class MainActivity : FragmentActivity() {
                         pendingNotificationDestination = pendingNotificationDestination,
                         pendingNotificationChatSender = pendingNotificationChatSender,
                         pendingAutoStartUpdateDownload = pendingAutoStartUpdateDownload,
+                        pendingMidtransRedirect = pendingMidtransRedirect,
                         onSuperUserScreenAwakeChanged = { isSuperUserScreenAwake = it },
                         onCreditScreenVisibilityChanged = { isCreditScreenActive = it },
                         onConsumeNotificationDestination = {
                             pendingNotificationDestination = null
                             pendingNotificationChatSender = null
                             pendingAutoStartUpdateDownload = false
+                        },
+                        onConsumeMidtransRedirect = {
+                            pendingMidtransRedirect = null
                         }
                     )
                 }
@@ -649,13 +691,23 @@ class MainActivity : FragmentActivity() {
             pendingNotificationChatSender = sender
             pendingAutoStartUpdateDownload = autoStartDownload
         }
+        extractMidtransRedirect(intent)?.let { redirectPayload ->
+            pendingMidtransRedirect = redirectPayload
+        }
     }
 
     override fun dispatchTouchEvent(ev: MotionEvent?): Boolean {
-        if (ev != null) {
+        if (ev != null && !AdaptivePerformanceAiEngine.isLowRamModeActive && !isDevicePowerSaveMode()) {
             val action = ev.actionMasked
-            if (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_MOVE || action == MotionEvent.ACTION_UP) {
+            if (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_UP) {
+                lastTouchBoostUptimeMs = SystemClock.uptimeMillis()
                 DisplayRefreshCoordinator.pulseInteractionBoost()
+            } else if (action == MotionEvent.ACTION_MOVE) {
+                val now = SystemClock.uptimeMillis()
+                if (now - lastTouchBoostUptimeMs >= 300L) {
+                    lastTouchBoostUptimeMs = now
+                    DisplayRefreshCoordinator.pulseInteractionBoost()
+                }
             }
         }
         return super.dispatchTouchEvent(ev)
@@ -663,7 +715,9 @@ class MainActivity : FragmentActivity() {
 
     override fun onStart() {
         super.onStart()
-        applyWindowScreenSecurity(lastAppliedScreenSecure)
+        if (hasAppliedScreenSecureOnce) {
+            applyWindowScreenSecurity(lastAppliedScreenSecure)
+        }
         AdaptivePerformanceAiEngine.startFrameMonitor(this)
         val appCtx = applicationContext
         lifecycleScope.launch(Dispatchers.IO) {
@@ -675,33 +729,41 @@ class MainActivity : FragmentActivity() {
 
     override fun onResume() {
         super.onResume()
-        AdaptivePerformanceAiEngine.startFrameMonitor(this)
-        AppIntelligenceGuardian.attachForegroundWatchdog()
+        val appCtx = applicationContext
+        lifecycleScope.launch(Dispatchers.IO) {
+            AdaptivePerformanceAiEngine.sampleDeviceTelemetry(appCtx)
+        }
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         if (hasFocus) {
-            hideSystemNavigationBarAutomatically()
+            window.decorView.post {
+                if (!isFinishing && !isDestroyed && hasWindowFocus()) {
+                    hideSystemNavigationBarAutomatically()
+                }
+            }
         }
     }
 
     override fun onPause() {
         AdaptivePerformanceAiEngine.stopFrameMonitor()
-        AppIntelligenceGuardian.detachForegroundWatchdog()
         super.onPause()
     }
 
     override fun onStop() {
         AdaptivePerformanceAiEngine.stopFrameMonitor()
-        AppIntelligenceGuardian.detachForegroundWatchdog()
+        ReminderNotificationHelper.stopActiveSystemNotificationSound()
+        runCatching {
+            CustomerMediaUtils.trimRamImageCache(android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN)
+        }
         super.onStop()
         SuperUserBackgroundNotificationEngine.onAppBackgrounded(applicationContext)
         val isMasterSignedIn = StaffAuthConstants.isMasterGoogleAccount(Firebase.auth.currentUser?.email)
         val roleEligible = isMasterSignedIn || SuperUserNotificationStateStore.isActiveRoleSuperUser(applicationContext)
         if (roleEligible && SuperUserNotificationStateStore.isBackgroundAlertsEnabled(applicationContext)) {
+            // Rely on Doze-friendly periodic JobScheduler + FCM push (avoid 20s radio wakeups on every minimize)
             ReminderNotificationHelper.scheduleSuperUserBackgroundSync(applicationContext, true)
-            ReminderNotificationHelper.scheduleImmediateSuperUserSync(applicationContext, delayMs = 20_000L)
         }
     }
 
@@ -714,7 +776,6 @@ class MainActivity : FragmentActivity() {
 
     override fun onDestroy() {
         AdaptivePerformanceAiEngine.stopFrameMonitor()
-        AppIntelligenceGuardian.detachForegroundWatchdog()
         super.onDestroy()
     }
 }
@@ -730,40 +791,20 @@ fun AppNavigation(
     pendingNotificationDestination: String? = null,
     pendingNotificationChatSender: String? = null,
     pendingAutoStartUpdateDownload: Boolean = false,
+    pendingMidtransRedirect: MidtransRedirectPayload? = null,
     onSuperUserScreenAwakeChanged: (Boolean) -> Unit = {},
     onCreditScreenVisibilityChanged: (Boolean) -> Unit = {},
-    onConsumeNotificationDestination: () -> Unit = {}
+    onConsumeNotificationDestination: () -> Unit = {},
+    onConsumeMidtransRedirect: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val auth = Firebase.auth
     val authFlow = remember(auth) { AuthManager.authStateFlow(auth) }
     val currentUser by authFlow
         .collectAsStateWithLifecycle(initialValue = auth.currentUser)
-    var removedCustomerNotice by remember { mutableStateOf<RemovedCustomerPortalNotice?>(null) }
 
-    val activeRemovedNotice = removedCustomerNotice
     val user = currentUser
     when {
-        activeRemovedNotice != null -> {
-            LaunchedEffect(Unit) {
-                onSuperUserScreenAwakeChanged(false)
-                onCreditScreenVisibilityChanged(false)
-            }
-            CustomerAccountRemovedNoticeScreen(
-                notice = activeRemovedNotice,
-                onExitApp = {
-                    var ctx = context
-                    while (ctx is ContextWrapper && ctx !is Activity) {
-                        ctx = ctx.baseContext
-                    }
-                    (ctx as? Activity)?.finishAffinity()
-                },
-                onBackToLogin = {
-                    removedCustomerNotice = null
-                }
-            )
-        }
-
         user == null -> {
             LaunchedEffect(Unit) {
                 onSuperUserScreenAwakeChanged(false)
@@ -789,12 +830,11 @@ fun AppNavigation(
                     pendingNotificationDestination = pendingNotificationDestination,
                     pendingNotificationChatSender = pendingNotificationChatSender,
                     pendingAutoStartUpdateDownload = pendingAutoStartUpdateDownload,
+                    pendingMidtransRedirect = pendingMidtransRedirect,
                     onSuperUserScreenAwakeChanged = onSuperUserScreenAwakeChanged,
                     onCreditScreenVisibilityChanged = onCreditScreenVisibilityChanged,
                     onConsumeNotificationDestination = onConsumeNotificationDestination,
-                    onCustomerRemovedFromStoreData = { notice ->
-                        removedCustomerNotice = notice
-                    }
+                    onConsumeMidtransRedirect = onConsumeMidtransRedirect
                 )
             }
         }
@@ -817,7 +857,7 @@ private fun KeepAliveTabHost(
         currentTab = currentTab,
         allTabs = AppTab.entries,
         modifier = modifier,
-        prewarmIdleTabs = true,
+        prewarmIdleTabs = false,
         onTabSelected = onTabSelected,
         tabContent = tabContent
     )
@@ -836,10 +876,11 @@ fun BukuKreditWorkspace(
     pendingNotificationDestination: String? = null,
     pendingNotificationChatSender: String? = null,
     pendingAutoStartUpdateDownload: Boolean = false,
+    pendingMidtransRedirect: MidtransRedirectPayload? = null,
     onSuperUserScreenAwakeChanged: (Boolean) -> Unit = {},
     onCreditScreenVisibilityChanged: (Boolean) -> Unit = {},
     onConsumeNotificationDestination: () -> Unit = {},
-    onCustomerRemovedFromStoreData: (RemovedCustomerPortalNotice) -> Unit = {}
+    onConsumeMidtransRedirect: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val credentialManager = remember(context) { CredentialManager.create(context) }
@@ -869,40 +910,42 @@ fun BukuKreditWorkspace(
     DisposableEffect(printerManager) {
         onDispose { printerManager.release() }
     }
-    val sdCardManager = remember(context) { SdCardBackupManager(context.applicationContext) }
-
     val workspaceState by viewModel.workspaceState.collectAsStateWithLifecycle()
-    val themePackageLibrary by customizationStore.themePackageLibraryFlow.collectAsStateWithLifecycle(
-        initialValue = ThemePackageLibraryState()
-    )
-    val gestureScrollLibrary by customizationStore.gestureScrollLibraryFlow.collectAsStateWithLifecycle()
     val cachedBootSnapshot = remember(currentUserId) {
         StartupSnapshotCache.readDashboardSnapshot(context, currentUserId)
     }
+    var lastSavedBootSnapshotSig by remember(currentUserId) { mutableIntStateOf(0) }
     LaunchedEffect(workspaceState, currentUserId) {
         val loaded = (workspaceState as? UiState.Success)?.data ?: return@LaunchedEffect
+        // Reuse already-synced workspace state for foreground Super User alerts (0 duplicate Firestore listeners)
+        SuperUserBackgroundNotificationEngine.processForegroundWorkspaceUpdate(
+            context = context,
+            uid = currentUserId,
+            email = googleEmail,
+            data = loaded
+        )
+        val bootSig = listOf(
+            loaded.activeWorkspaceId,
+            loaded.appMode.name,
+            loaded.customers.size,
+            loaded.credits.size,
+            loaded.payments.size,
+            loaded.totalOutstandingReceivables,
+            loaded.todayInflow,
+            loaded.todayOutflow,
+            loaded.activeCreditsCount
+        ).hashCode()
         withContext(Dispatchers.IO) {
-            StartupSnapshotCache.saveDashboardSnapshot(context, currentUserId, loaded)
-            InternalMemoryCacheEngine.autoSyncWorkspaceIfEnabled(
-                context = context,
-                userId = currentUserId,
-                data = loaded,
-                appearance = appearance,
-                soundPrefs = soundPrefs,
-                receiptPrefs = receiptPrefs,
-                calculatorRates = calculatorRates
-            )
+            if (bootSig != lastSavedBootSnapshotSig) {
+                lastSavedBootSnapshotSig = bootSig
+                StartupSnapshotCache.saveDashboardSnapshot(context, currentUserId, loaded)
+            }
         }
     }
     val selectedReceipt by viewModel.selectedReceipt.collectAsStateWithLifecycle()
     val snackbarMessage by viewModel.snackbarMessage.collectAsStateWithLifecycle()
     val isMutating by viewModel.isMutating.collectAsStateWithLifecycle()
     val liveManualOffline by viewModel.manualOfflineMode.collectAsStateWithLifecycle()
-    val localBackupCounter by viewModel.localBackupTriggerCount.collectAsStateWithLifecycle()
-    val lastCreatedCreditForPdf by viewModel.lastCreatedCreditForPdf.collectAsStateWithLifecycle()
-    val sdBackupPrefs by sdCardManager.preferencesFlow.collectAsStateWithLifecycle(
-        initialValue = SdCardBackupPreferences()
-    )
     val printerSettings by printerManager.settingsFlow.collectAsStateWithLifecycle(
         initialValue = PrinterSettings()
     )
@@ -918,30 +961,13 @@ fun BukuKreditWorkspace(
     var preselectedProductId by remember { mutableStateOf<String?>(null) }
     var creditDraftPrefill by remember { mutableStateOf<CreditDraftPrefill?>(null) }
     var showCalculatorSheet by remember { mutableStateOf(false) }
-    var showSuperUserChatSheet by remember { mutableStateOf(false) }
-    var chatInitialRecipientEmail by remember { mutableStateOf<String?>(null) }
     var superAdminInitialTab by remember { mutableStateOf(SuperAdminTab.OVERVIEW) }
     var showSuperUserRenewalSheet by remember { mutableStateOf(false) }
     var showDailyRemittanceDialog by remember { mutableStateOf(false) }
-    var showAiBusinessHubDialog by remember { mutableStateOf(false) }
-    var aiBusinessHubInitialTab by remember { mutableStateOf(AiBusinessHubTab.ASSISTANT) }
-    var showAiUxStudioDialog by remember { mutableStateOf(false) }
-    var aiUxStudioInitialTab by remember { mutableStateOf(AiUxStudioTab.THEME_COMFORT) }
-    var showHeatCalendarDialog by remember { mutableStateOf(false) }
-    var showPasteWaDialog by remember { mutableStateOf(false) }
     var showRegionAssignmentDialog by remember { mutableStateOf(false) }
     var showManageRegionsDialog by remember { mutableStateOf(false) }
     var isRegionDivisionModeActive by remember { mutableStateOf(false) }
     var regionDivisionInitialTab by remember { mutableStateOf(RegionDivisionTab.OVERVIEW) }
-    val customerPortalRepository = remember(context) { CustomerPortalRepository(context.applicationContext) }
-    val bukuKreditRepositoryForPortal = remember(context) {
-        BukuKreditRepository(db = FirestoreProvider.getDatabase(context.applicationContext))
-    }
-    var forceSuperUserLoginMode by remember(currentUserId) { mutableStateOf(false) }
-    var isCustomerPortalModeActive by remember(currentUserId) { mutableStateOf(false) }
-    var inspectedPortalCustomer by remember(currentUserId) { mutableStateOf<com.bukukredit.bukukredit.data.model.Customer?>(null) }
-    var showStoreOnlinePortalDialog by remember { mutableStateOf(false) }
-    var pendingOnlineAppsCount by remember { mutableIntStateOf(0) }
 
     // Master Super User PIN Auto-Lock & Sensitive Action Gate
     var isMasterVaultLocked by remember { mutableStateOf(false) }
@@ -961,6 +987,18 @@ fun BukuKreditWorkspace(
         }
     }
 
+    LaunchedEffect(viewModel) {
+        viewModel.midtransPaymentAlerts.collect { alert ->
+            SuperUserBackgroundNotificationEngine.emitMidtransPaymentAlert(
+                context = context.applicationContext,
+                orderId = alert.orderId,
+                title = alert.title,
+                body = alert.body,
+                subText = alert.subText
+            )
+        }
+    }
+
     val latestAppearance by rememberUpdatedState(appearance)
     val latestMasterSecurity by rememberUpdatedState(masterSecurityPrefs)
 
@@ -971,9 +1009,6 @@ fun BukuKreditWorkspace(
         initialPayCredit != null ||
         voicePayRequest != null ||
         showDailyRemittanceDialog ||
-        showAiBusinessHubDialog ||
-        showHeatCalendarDialog ||
-        showPasteWaDialog ||
         isRegionDivisionModeActive
     LaunchedEffect(isCreditInfoVisibleNow) {
         latestOnCreditVisibilityChanged(isCreditInfoVisibleNow)
@@ -981,17 +1016,6 @@ fun BukuKreditWorkspace(
 
     LaunchedEffect(currentTab) {
         DisplayRefreshCoordinator.pulseInteractionBoost()
-        // Wait until the tab slide animation finishes, then record telemetry & run predictive preloader off UI thread
-        delay(240L)
-        withContext(Dispatchers.IO) {
-            AppIntelligenceGuardian.recordUserActivity(currentTab.label)
-            AppIntelligenceGuardian.sampleMemoryAndPeakGuard(context, forceOptimize = false)
-            AdaptivePerformanceAiEngine.recordTabVisit(context, currentTab.label)
-            AdaptivePerformanceAiEngine.sampleDeviceTelemetry(context)
-        }
-        (workspaceState as? UiState.Success)?.data?.let { wsData ->
-            AdaptivePerformanceAiEngine.runPredictivePreloadIfIdle(context, wsData)
-        }
     }
 
     DisposableEffect(Unit) {
@@ -1000,31 +1024,6 @@ fun BukuKreditWorkspace(
 
     val lifecycleOwner = LocalLifecycleOwner.current
     val guardianSnapshot by AppIntelligenceGuardian.snapshot.collectAsStateWithLifecycle()
-    val remoteConfigState by RemoteConfigSduiEngine.state.collectAsStateWithLifecycle()
-    var dismissedSduiBannerId by remember { mutableStateOf<String?>(null) }
-
-    // Page-Visibility equivalent: automatically pause periodic memory/thermal polling when app is in background,
-    // and adapt polling cadence to battery profile & radio power tier to minimize CPU/radio wakeups.
-    LaunchedEffect(context, lifecycleOwner) {
-        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-            while (true) {
-                withContext(Dispatchers.IO) {
-                    AppIntelligenceGuardian.sampleMemoryAndPeakGuard(context, forceOptimize = false)
-                    AdaptivePerformanceAiEngine.sampleDeviceTelemetry(context)
-                }
-                val snap = AppIntelligenceGuardian.snapshot.value
-                val guardianDelayMs = when {
-                    snap.settings.smartNetworkThrottleEnabled &&
-                        (snap.activeBatteryProfile == AdaptiveBatteryProfile.DEEP_ECO ||
-                            snap.activeBatteryProfile == AdaptiveBatteryProfile.SMART_ECO) -> 120_000L
-                    snap.activeBatteryProfile == AdaptiveBatteryProfile.PERFORMANCE -> 45_000L
-                    else -> 60_000L
-                }
-                val radioAwareDelayMs = AdaptivePerformanceAiEngine.recommendedBackgroundPollIntervalMs()
-                delay(maxOf(guardianDelayMs, radioAwareDelayMs))
-            }
-        }
-    }
 
     LaunchedEffect(isMutating) {
         if (isMutating && AppIntelligenceGuardian.snapshot.value.settings.autoAntiLagAndUnstick) {
@@ -1035,65 +1034,10 @@ fun BukuKreditWorkspace(
         }
     }
 
-    DisposableEffect(customizationStore) {
-        AppIntelligenceGuardian.registerOptimizationCallbacks(
-            onAntiLagTune = {
-                val snap = AppIntelligenceGuardian.snapshot.value
-                if (snap.settings.autoAntiLagAndUnstick) {
-                    val cur = latestAppearance
-                    val tuned = AppIntelligenceGuardian.buildOptimizedAppearance(
-                        current = cur,
-                        reduceHeavyEffects = true
-                    )
-                    if (tuned != cur) {
-                        coroutineScope.launch {
-                            customizationStore.saveAppearance(tuned)
-                        }
-                    }
-                }
-            },
-            onBatteryProfileChanged = { profile ->
-                val snap = AppIntelligenceGuardian.snapshot.value
-                if (snap.settings.adaptiveBatteryLearning && profile == AdaptiveBatteryProfile.DEEP_ECO) {
-                    val cur = latestAppearance
-                    val tuned = AppIntelligenceGuardian.buildOptimizedAppearance(
-                        current = cur,
-                        reduceHeavyEffects = false,
-                        batteryProfile = profile
-                    )
-                    if (tuned != cur) {
-                        coroutineScope.launch {
-                            customizationStore.saveAppearance(tuned)
-                        }
-                    }
-                }
-            }
-        )
-        onDispose {
-            AppIntelligenceGuardian.unregisterOptimizationCallbacks()
-        }
-    }
-
     DisposableEffect(lifecycleOwner, masterSecurityPrefs.pinEnabled, masterSecurityPrefs.autoLockMinutes, googleEmail, viewModel) {
         val observer = LifecycleEventObserver { _, event ->
-            when (event) {
-                Lifecycle.Event.ON_START -> {
-                    AppIntelligenceGuardian.attachForegroundWatchdog()
-                }
-                Lifecycle.Event.ON_RESUME -> {
-                    viewModel.refreshExpiryCheck()
-                    coroutineScope.launch(Dispatchers.IO) {
-                        AppIntelligenceGuardian.sampleMemoryAndPeakGuard(context, forceOptimize = false)
-                        AppIntelligenceGuardian.runSecuritySelfAuditAndUpdate(
-                            masterSecurity = latestMasterSecurity,
-                            forcePolicyRefresh = false
-                        )
-                    }
-                }
-                Lifecycle.Event.ON_STOP -> {
-                    AppIntelligenceGuardian.detachForegroundWatchdog()
-                }
-                else -> Unit
+            if (event == Lifecycle.Event.ON_RESUME) {
+                viewModel.refreshExpiryCheck()
             }
             val isMaster = StaffAuthConstants.isMasterGoogleAccount(googleEmail)
             if (!isMaster || !masterSecurityPrefs.pinEnabled || masterSecurityPrefs.autoLockMinutes <= 0) return@LifecycleEventObserver
@@ -1115,7 +1059,6 @@ fun BukuKreditWorkspace(
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
-            AppIntelligenceGuardian.detachForegroundWatchdog()
             lifecycleOwner.lifecycle.removeObserver(observer)
         }
     }
@@ -1222,12 +1165,17 @@ fun BukuKreditWorkspace(
         autoStartUpdateDownload: Boolean = false
     ) {
         val successData = (workspaceState as? UiState.Success)?.data ?: return
+        if (dest == ReminderNotificationHelper.DEST_MIDTRANS_PAYMENT) {
+            if (successData.canUseMidtrans) {
+                viewModel.setSuperAdminMode(false)
+                isRegionDivisionModeActive = false
+                currentTab = AppTab.CREDITS
+            }
+            return
+        }
         if (successData.currentRole != WorkspaceRole.SUPER_USER) return
         when (dest) {
-            ReminderNotificationHelper.DEST_SUPER_USER_CHAT -> {
-                chatInitialRecipientEmail = senderEmail
-                showSuperUserChatSheet = true
-            }
+            ReminderNotificationHelper.DEST_SUPER_USER_CHAT -> Unit
             ReminderNotificationHelper.DEST_SUPER_USER_RENEWALS -> {
                 if (successData.isMasterGoogleOwner) {
                     superAdminInitialTab = SuperAdminTab.BILLING
@@ -1347,9 +1295,7 @@ fun BukuKreditWorkspace(
         }
     }
 
-    LaunchedEffect(showSuperUserChatSheet) {
-        SuperUserBackgroundNotificationEngine.isSuperUserChatSheetOpen = showSuperUserChatSheet
-    }
+    // Chat Super User (#7) dihapus untuk HP 2 GB
 
     // Ensure Super User Utama immediately requests notification permission & schedules periodic sync
     // even while on the Role Login Screen (before entering a role session).
@@ -1372,15 +1318,19 @@ fun BukuKreditWorkspace(
 
     val activeRoleForAlerts = (workspaceState as? UiState.Success)?.data?.currentRole
     val isMasterOwnerForAlerts = (workspaceState as? UiState.Success)?.data?.isMasterGoogleOwner == true
-    LaunchedEffect(activeRoleForAlerts, isMasterOwnerForAlerts) {
+    val canUseMidtransForAlerts = (workspaceState as? UiState.Success)?.data?.canUseMidtrans == true
+    LaunchedEffect(activeRoleForAlerts, isMasterOwnerForAlerts, canUseMidtransForAlerts) {
         val role = activeRoleForAlerts ?: return@LaunchedEffect
         val isSuperUser = role == WorkspaceRole.SUPER_USER
         SuperUserNotificationStateStore.setActiveRoleSuperUser(context, isSuperUser)
         SuperUserBackgroundNotificationEngine.refreshRealtimeListeners(context)
-        val eligible = (isMasterOwnerForAlerts || isSuperUser) &&
-            SuperUserNotificationStateStore.isBackgroundAlertsEnabled(context)
+        val eligible = ((isMasterOwnerForAlerts || isSuperUser) &&
+            SuperUserNotificationStateStore.isBackgroundAlertsEnabled(context)) ||
+            canUseMidtransForAlerts
         if (eligible) {
-            ReminderNotificationHelper.scheduleSuperUserBackgroundSync(context, true)
+            if (isMasterOwnerForAlerts || isSuperUser) {
+                ReminderNotificationHelper.scheduleSuperUserBackgroundSync(context, true)
+            }
             if (
                 Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
                 !ReminderNotificationHelper.hasNotificationPermission(context) &&
@@ -1392,26 +1342,9 @@ fun BukuKreditWorkspace(
         }
     }
 
-    // Keep screen awake automatically for all Super Users (including Super User Utama)
-    val shouldKeepAwakeForSuperUser = remember(workspaceState, googleEmail, currentUserId) {
-        if (StaffAuthConstants.isMasterGoogleAccount(googleEmail)) {
-            true
-        } else {
-            val data = (workspaceState as? UiState.Success)?.data
-            val loggedInSession = data != null &&
-                data.staffSession.isLoggedIn &&
-                data.staffSession.firebaseUid == currentUserId
-            when {
-                data == null -> SuperUserNotificationStateStore.isActiveRoleSuperUser(context)
-                data.isMasterGoogleOwner -> true
-                loggedInSession -> data.currentRole == WorkspaceRole.SUPER_USER
-                else -> data.ownSuperUserLicense != null ||
-                    SuperUserNotificationStateStore.isActiveRoleSuperUser(context)
-            }
-        }
-    }
-    LaunchedEffect(shouldKeepAwakeForSuperUser) {
-        onSuperUserScreenAwakeChanged(shouldKeepAwakeForSuperUser)
+    // Do not force screen wake-lock automatically for Super Users (saves battery & prevents overheating)
+    LaunchedEffect(Unit) {
+        onSuperUserScreenAwakeChanged(false)
     }
     DisposableEffect(Unit) {
         onDispose { onSuperUserScreenAwakeChanged(false) }
@@ -1432,98 +1365,146 @@ fun BukuKreditWorkspace(
         }
     }
 
-    // Automatically generate & store agreement PDF inside backup folder "Buku Kredit" upon credit creation
-    LaunchedEffect(lastCreatedCreditForPdf) {
+    LaunchedEffect(pendingMidtransRedirect, workspaceState) {
+        val payload = pendingMidtransRedirect ?: return@LaunchedEffect
+        val successData = (workspaceState as? UiState.Success)?.data ?: return@LaunchedEffect
+        if (successData.staffSession.isLoggedIn && successData.staffSession.firebaseUid == currentUserId) {
+            currentTab = AppTab.CREDITS
+            viewModel.handleMidtransRedirectCallback(
+                pathSegment = payload.pathSegment,
+                orderId = payload.orderId,
+                transactionStatus = payload.transactionStatus
+            )
+            onConsumeMidtransRedirect()
+        }
+    }
+
+    // Lifecycle-aware real Midtrans settlement sync (runs immediately upon resuming from checkout and polls gently while pending bills exist)
+    val pendingMidtransCountForSync = remember(workspaceState) {
+        val data = (workspaceState as? UiState.Success)?.data ?: return@remember 0
+        if (!data.canUseMidtrans || !data.staffSession.isLoggedIn) return@remember 0
+        val now = System.currentTimeMillis()
+        data.midtransTransactions.count { tx ->
+            tx.isValidRealPending(now)
+        }
+    }
+    LaunchedEffect(canUseMidtransForAlerts, pendingMidtransCountForSync, lifecycleOwner) {
+        if (canUseMidtransForAlerts &&
+            pendingMidtransCountForSync > 0 &&
+            MidtransPaymentService.isConfigured()
+        ) {
+            lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                while (true) {
+                    viewModel.syncAllPendingMidtransTransactions(silent = true)
+                    val isDeepEco = AppIntelligenceGuardian.snapshot.value.activeBatteryProfile == AdaptiveBatteryProfile.DEEP_ECO
+                    kotlinx.coroutines.delay(if (isDeepEco) 45_000L else 25_000L)
+                }
+            }
+        }
+    }
+
+    // Auto-PDF Perjanjian otomatis untuk Mode Kredit Barang & Mode Hutang Piutang (ringan native PdfDocument untuk HP 2 GB)
+    val lastCreatedCreditForPdf by viewModel.lastCreatedCreditForPdf.collectAsStateWithLifecycle()
+    var autoGeneratedPdfDialog by remember { mutableStateOf<Pair<CreditContract, GeneratedAgreementPdf>?>(null) }
+    LaunchedEffect(lastCreatedCreditForPdf?.id) {
         val createdContract = lastCreatedCreditForPdf ?: return@LaunchedEffect
         val successData = (workspaceState as? UiState.Success)?.data
-        val profile = successData?.profile
-        val linkedCustSig = successData?.customers
-            ?.firstOrNull { it.id == createdContract.customerId }
-            ?.signatureBase64
-            .orEmpty()
-        val effectiveContract = createdContract.copy(
-            customerSignatureBase64 = linkedCustSig.ifBlank { createdContract.customerSignatureBase64 },
-            firstPartySignatureBase64 = profile?.firstPartySignatureBase64.orEmpty()
-                .ifBlank { createdContract.firstPartySignatureBase64 },
-            witness1Name = createdContract.witness1Name.ifBlank { profile?.defaultWitness1Name.orEmpty().trim() },
-            witness1SignatureBase64 = createdContract.witness1SignatureBase64
-                .ifBlank { profile?.defaultWitness1SignatureBase64.orEmpty() },
-            witness2Name = createdContract.witness2Name.ifBlank { profile?.defaultWitness2Name.orEmpty().trim() },
-            witness2SignatureBase64 = createdContract.witness2SignatureBase64
-                .ifBlank { profile?.defaultWitness2SignatureBase64.orEmpty() }
-        )
-        withContext(Dispatchers.IO) {
-            runCatching {
-                val resolvedText = CreditAgreementHelper.renderFallbackFromContract(effectiveContract, profile)
-                val pdfBytes = CreditAgreementPdfGenerator.generatePdfBytes(effectiveContract, profile, resolvedText)
-                val fileName = CreditAgreementPdfGenerator.buildSuggestedFileName(effectiveContract)
-                sdCardManager.saveAgreementPdf(fileName, pdfBytes)
-            }
+        val matchedCustomer = successData?.customers?.firstOrNull { it.id == createdContract.customerId }
+        val result = withContext(Dispatchers.IO) {
+            CreditAgreementPdfGenerator.generateAndSavePdf(
+                context = context,
+                credit = createdContract,
+                storeProfile = successData?.profile,
+                customerAddress = matchedCustomer?.address.orEmpty(),
+                customerFallbackSignatureBase64 = matchedCustomer?.signatureBase64.orEmpty(),
+                customerFacePhotoBase64 = matchedCustomer?.facePhotoBase64.orEmpty(),
+                customerKtpPhotoBase64 = matchedCustomer?.ktpPhotoBase64.orEmpty()
+            )
         }
         viewModel.clearLastCreatedCreditForPdf()
-    }
-
-    // Automatic background local SD card / storage backup: JSON + Excel in "Buku Kredit", photos in separate folder
-    LaunchedEffect(localBackupCounter, sdBackupPrefs.autoBackupEnabled) {
-        if (localBackupCounter > 0 && sdBackupPrefs.autoBackupEnabled) {
-            // Debounce rapid consecutive edits so we never stall or trigger duplicate full exports
-            kotlinx.coroutines.delay(900L)
-            val photoHint = when {
-                sdBackupPrefs.customTreeUri.isNotBlank() ->
-                    "${sdBackupPrefs.customFolderLabel.substringBefore(" / ").ifBlank { "SD Card" }} / ${SdCardBackupManager.PHOTO_FOLDER_NAME}"
-                sdCardManager.supportsDirectMediaStoreFolder() ->
-                    "Pictures / ${SdCardBackupManager.PHOTO_FOLDER_NAME}"
-                else -> SdCardBackupManager.PHOTO_FOLDER_NAME
-            }
-            val bundle = withContext(Dispatchers.Default) {
-                viewModel.buildBackupBundle(photoHint)
-            }
-            if (bundle != null) {
-                sdCardManager.saveBackupBundle(bundle, isAutoBackup = true)
-            }
+        result.onSuccess { generated ->
+            autoGeneratedPdfDialog = createdContract to generated
+        }.onFailure { err ->
+            viewModel.postMessage("Kontrak tersimpan, namun gagal membuat PDF otomatis: ${err.localizedMessage ?: "error"}")
         }
     }
 
-    // Gate on Customer Online Portal (for unregistered Google accounts) or Role Login Screen (Super User / User / Kolektor).
+    val readyPdfPair = autoGeneratedPdfDialog
+    if (readyPdfPair != null) {
+        val (readyContract, readyPdf) = readyPdfPair
+        val isHutangDoc = readyContract.isHutang()
+        AlertDialog(
+            onDismissRequest = { autoGeneratedPdfDialog = null },
+            title = {
+                Text(
+                    text = if (isHutangDoc) "PDF Perjanjian Hutang Siap!" else "PDF Perjanjian Kredit Siap!",
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "${readyContract.customerName} • ${readyContract.productName}",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        text = "Total: ${FormatUtils.formatRupiah(readyContract.totalPrice)} • ${readyContract.totalInstallments}x @ ${FormatUtils.formatRupiah(readyContract.installmentAmount)}",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    if (!readyPdf.savedToDownloadsName.isNullOrBlank()) {
+                        Text(
+                            text = "Tersimpan otomatis di folder Downloads/BukuKredit/${readyPdf.savedToDownloadsName}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Button(
+                            onClick = {
+                                CreditAgreementPdfGenerator.openPdfInViewer(context, readyPdf.file)
+                                    .onFailure { viewModel.postMessage(it.localizedMessage ?: "Tidak ada aplikasi pembuka PDF.") }
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("auto_pdf_open_btn")
+                        ) {
+                            Text("Buka PDF")
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                CreditAgreementPdfGenerator.sharePdf(context, readyPdf.file, readyContract)
+                                    .onFailure { viewModel.postMessage(it.localizedMessage ?: "Gagal membagikan PDF.") }
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("auto_pdf_share_btn")
+                        ) {
+                            Text("Bagikan WA")
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = { autoGeneratedPdfDialog = null },
+                    modifier = Modifier.testTag("auto_pdf_close_btn")
+                ) {
+                    Text("Tutup")
+                }
+            }
+        )
+    }
+
+    // Gate on Role Login Screen (Super User / User / Kolektor).
     val successState = workspaceState as? UiState.Success
     val hasValidRoleSession = successState != null &&
         successState.data.staffSession.isLoggedIn &&
         successState.data.staffSession.firebaseUid == currentUserId
     if (successState != null && !hasValidRoleSession) {
-        val isRegisteredWorkspaceAccount = successState.data.isMasterGoogleOwner ||
-            successState.data.ownSuperUserLicense != null ||
-            successState.data.registeredLoginRole != WorkspaceRole.SUPER_USER ||
-            successState.data.ownLatestSuperUserRequest?.statusEnum() == SuperUserRequestStatus.PENDING
-
-        if ((!isRegisteredWorkspaceAccount && !forceSuperUserLoginMode) || isCustomerPortalModeActive) {
-            if (isCustomerPortalModeActive) {
-                BackHandler { isCustomerPortalModeActive = false }
-            }
-            CustomerOnlinePortalHost(
-                currentUserId = currentUserId,
-                googleEmail = googleEmail,
-                appearance = appearance,
-                calculatorRates = calculatorRates,
-                customerPortalRepository = customerPortalRepository,
-                onSwitchToSuperUserLogin = {
-                    isCustomerPortalModeActive = false
-                    forceSuperUserLoginMode = true
-                },
-                onSignOutGoogle = {
-                    isCustomerPortalModeActive = false
-                    viewModel.logoutStaffSession()
-                    AuthManager.signOut(credentialManager, coroutineScope)
-                },
-                onAccountRemovedFromCustomerData = { notice ->
-                    isCustomerPortalModeActive = false
-                    viewModel.logoutStaffSession()
-                    onCustomerRemovedFromStoreData(notice)
-                    AuthManager.signOut(credentialManager, coroutineScope)
-                }
-            )
-            return
-        }
-
         Box(modifier = Modifier.fillMaxSize()) {
             AmbientBlurBackdrop(appearance)
             RoleLoginScreen(
@@ -1558,13 +1539,6 @@ fun BukuKreditWorkspace(
                     )
                 },
                 onOpenRenewalSheet = { showSuperUserRenewalSheet = true },
-                onOpenCustomerOnlinePortal = {
-                    if (!isRegisteredWorkspaceAccount) {
-                        forceSuperUserLoginMode = false
-                    } else {
-                        isCustomerPortalModeActive = true
-                    }
-                },
                 onSwitchGoogleAccount = {
                     viewModel.logoutStaffSession()
                     AuthManager.signOut(credentialManager, coroutineScope)
@@ -1654,16 +1628,10 @@ fun BukuKreditWorkspace(
             initialTab = superAdminInitialTab,
             viewModel = viewModel,
             playAppSound = playAppSound,
-            showSuperUserChatSheet = showSuperUserChatSheet,
-            chatInitialRecipientEmail = chatInitialRecipientEmail,
-            onOpenChat = { recipientEmail ->
-                chatInitialRecipientEmail = recipientEmail
-                showSuperUserChatSheet = true
-            },
-            onDismissChat = {
-                showSuperUserChatSheet = false
-                chatInitialRecipientEmail = null
-            },
+            showSuperUserChatSheet = false,
+            chatInitialRecipientEmail = null,
+            onOpenChat = {},
+            onDismissChat = {},
             pendingPinProtectedAction = pendingPinProtectedAction,
             onRunWithMasterPinGuard = ::runWithMasterPinGuard,
             onClearPendingPinAction = { pendingPinProtectedAction = null },
@@ -1697,242 +1665,6 @@ fun BukuKreditWorkspace(
                     customizationStore.saveReceiptDisplay(updated)
                     playAppSound(SoundEvent.RECORD_SAVED)
                 }
-            }
-        )
-        return
-    }
-
-    var workspacePortalAccounts by remember(currentUserId) {
-        mutableStateOf<List<com.bukukredit.bukukredit.data.model.CustomerPortalAccount>>(emptyList())
-    }
-    var portalActiveTab by remember(currentUserId) {
-        mutableStateOf(CustomerPortalTab.HOME)
-    }
-    LaunchedEffect(
-        currentUserId,
-        successState?.data?.activeWorkspaceId,
-        hasValidRoleSession,
-        successState?.data?.currentRole
-    ) {
-        val wsData = successState?.data
-        val wsId = wsData?.activeWorkspaceId.orEmpty()
-        val canReadPortalAccounts = hasValidRoleSession &&
-            Firebase.auth.currentUser?.uid == currentUserId &&
-            wsId.isNotBlank() &&
-            (wsData?.currentRole == WorkspaceRole.SUPER_USER || wsData?.currentRole == WorkspaceRole.USER)
-        if (!canReadPortalAccounts) {
-            workspacePortalAccounts = emptyList()
-            return@LaunchedEffect
-        }
-        customerPortalRepository.observeWorkspacePortalAccounts(wsId).collectLatest { accounts ->
-            workspacePortalAccounts = accounts
-        }
-    }
-
-    // Dedicated Mode Pengajuan Kredit & Hutang Online (Tampilan Pelanggan) launched from Akun tab OR by clicking a customer name in Data Pelanggan (Tahap 1 & 2)
-    if (successState != null && hasValidRoleSession && (isCustomerPortalModeActive || inspectedPortalCustomer != null)) {
-        val targetPreviewCustomer = inspectedPortalCustomer
-        val previewCustomerOptions = remember(
-            successState.data.allWorkspaceCustomersForSuperUser,
-            successState.data.customers,
-            successState.data.personalProfile?.displayName,
-            workspacePortalAccounts,
-            googleEmail,
-            currentUserId,
-            targetPreviewCustomer == null
-        ) {
-            val rawCustomers = successState.data.allWorkspaceCustomersForSuperUser.ifEmpty {
-                successState.data.customers
-            }
-            val activePortalAccounts = workspacePortalAccounts.filter {
-                it.portalStatusEnum() != CustomerPortalStatus.REMOVED
-            }
-            val dedupMap = linkedMapOf<String, Customer>()
-            rawCustomers.forEach { customer ->
-                val emailNorm = customer.googleEmail.trim().lowercase()
-                val ktpNorm = FormatUtils.normalizeKtp(customer.ktpNumber)
-                val dedupKey = when {
-                    emailNorm.isNotBlank() -> "email:$emailNorm"
-                    ktpNorm.length >= 8 -> "ktp:$ktpNorm"
-                    else -> "id:${customer.id}"
-                }
-                val existing = dedupMap[dedupKey]
-                if (existing == null) {
-                    dedupMap[dedupKey] = customer
-                } else {
-                    val existingScore = (if (existing.googleEmail.isNotBlank()) 4 else 0) +
-                        (if (existing.googleUid.isNotBlank()) 2 else 0) +
-                        (if (existing.creditLimitRupiah > 0L) 1 else 0)
-                    val candidateScore = (if (customer.googleEmail.isNotBlank()) 4 else 0) +
-                        (if (customer.googleUid.isNotBlank()) 2 else 0) +
-                        (if (customer.creditLimitRupiah > 0L) 1 else 0)
-                    if (candidateScore > existingScore ||
-                        (candidateScore == existingScore && customer.creditLimitRupiah > existing.creditLimitRupiah)
-                    ) {
-                        dedupMap[dedupKey] = customer
-                    }
-                }
-            }
-            activePortalAccounts.forEach { acc ->
-                val accEmailNorm = acc.email.trim().lowercase()
-                val accKtpNorm = FormatUtils.normalizeKtp(acc.ktpNumber)
-                val alreadyPresent = dedupMap.values.any { c ->
-                    (acc.linkedCustomerId.isNotBlank() && c.id == acc.linkedCustomerId) ||
-                        (acc.uid.isNotBlank() && (c.googleUid == acc.uid || c.id == "portal_kredit_${acc.uid}" || c.id == "portal_hutang_${acc.uid}")) ||
-                        (accEmailNorm.isNotBlank() && c.googleEmail.trim().lowercase() == accEmailNorm) ||
-                        (accKtpNorm.length >= 8 && FormatUtils.normalizeKtp(c.ktpNumber) == accKtpNorm)
-                }
-                if (!alreadyPresent) {
-                    val syntheticCustomer = Customer(
-                        id = acc.linkedCustomerId.ifBlank { "portal_kredit_${acc.uid}" },
-                        userId = acc.workspaceId,
-                        ownerAccountId = acc.workspaceId,
-                        regionCode = acc.regionCode,
-                        name = acc.name,
-                        ktpNumber = acc.ktpNumber,
-                        phone = acc.phone,
-                        address = acc.address,
-                        notes = acc.notes,
-                        facePhotoBase64 = acc.facePhotoBase64,
-                        ktpPhotoBase64 = acc.ktpPhotoBase64,
-                        signatureBase64 = acc.signatureBase64,
-                        googleEmail = acc.email,
-                        googleUid = acc.uid,
-                        creditLimitRupiah = acc.creditLimitRupiah,
-                        onlinePortalEnabled = true
-                    )
-                    val dedupKey = when {
-                        accEmailNorm.isNotBlank() -> "email:$accEmailNorm"
-                        accKtpNorm.length >= 8 -> "ktp:$accKtpNorm"
-                        else -> "id:${syntheticCustomer.id}"
-                    }
-                    dedupMap[dedupKey] = syntheticCustomer
-                }
-            }
-
-            val selfEmailNorm = googleEmail.trim().lowercase()
-            val hasSelfPortalAccount = activePortalAccounts.any {
-                it.uid == currentUserId || (selfEmailNorm.isNotBlank() && it.email.trim().lowercase() == selfEmailNorm)
-            } || targetPreviewCustomer == null
-
-            var hasSelfEntry = false
-            val options = mutableListOf<PortalCustomerPreviewOption>()
-            dedupMap.values.forEach { customer ->
-                val cEmailNorm = customer.googleEmail.trim().lowercase()
-                val cKtpNorm = FormatUtils.normalizeKtp(customer.ktpNumber)
-                val matchedPortal = activePortalAccounts.firstOrNull { acc ->
-                    (acc.linkedCustomerId.isNotBlank() && acc.linkedCustomerId == customer.id) ||
-                        (acc.uid.isNotBlank() && (acc.uid == customer.googleUid || customer.id == "portal_kredit_${acc.uid}" || customer.id == "portal_hutang_${acc.uid}")) ||
-                        (cEmailNorm.isNotBlank() && acc.email.trim().lowercase() == cEmailNorm) ||
-                        (cKtpNorm.length >= 8 && FormatUtils.normalizeKtp(acc.ktpNumber) == cKtpNorm)
-                }
-                val effectiveEmail = customer.googleEmail.ifBlank { matchedPortal?.email.orEmpty() }.trim()
-                val effectiveName = customer.name.ifBlank { matchedPortal?.name.orEmpty() }
-                    .ifBlank { effectiveEmail.substringBefore("@").ifBlank { "Pelanggan" } }
-                val isOnline = matchedPortal != null || (effectiveEmail.isNotBlank() && customer.onlinePortalEnabled)
-                val isSelfMatch = selfEmailNorm.isNotBlank() && effectiveEmail.equals(selfEmailNorm, ignoreCase = true)
-                if (isSelfMatch) hasSelfEntry = true
-                val useSelfMode = isSelfMatch && hasSelfPortalAccount
-                val subtitle = buildList {
-                    if (isSelfMatch) add("Akun Anda")
-                    add(if (isOnline) "Online" else "Data Toko")
-                    if (customer.regionCode.isNotBlank()) add(customer.regionCode)
-                }.joinToString(" • ")
-
-                options += PortalCustomerPreviewOption(
-                    key = if (useSelfMode) "SELF_ACCOUNT" else "customer_${customer.id}",
-                    displayName = effectiveName,
-                    email = effectiveEmail,
-                    subtitle = subtitle,
-                    isSelfAccount = useSelfMode,
-                    isOnlineRegistered = isOnline,
-                    customer = customer
-                )
-            }
-
-            if (!hasSelfEntry && selfEmailNorm.isNotBlank() && hasSelfPortalAccount) {
-                val operatorDisplayName = successState.data.personalProfile?.displayName
-                    ?.takeIf { it.isNotBlank() }
-                    ?: Firebase.auth.currentUser?.displayName?.takeIf { it.isNotBlank() }
-                    ?: googleEmail.substringBefore("@").replace('.', ' ')
-                options += PortalCustomerPreviewOption(
-                    key = "SELF_ACCOUNT",
-                    displayName = operatorDisplayName,
-                    email = googleEmail,
-                    subtitle = "Akun Google Anda",
-                    isSelfAccount = true,
-                    isOnlineRegistered = true,
-                    customer = null
-                )
-            }
-
-            options.sortedWith(
-                compareByDescending<PortalCustomerPreviewOption> { it.isSelfAccount }
-                    .thenByDescending { it.isOnlineRegistered }
-                    .thenBy { it.displayName.lowercase() }
-            )
-        }
-        val selectedPreviewCustomerKey = remember(previewCustomerOptions, targetPreviewCustomer, googleEmail) {
-            if (targetPreviewCustomer == null) {
-                previewCustomerOptions.firstOrNull { it.isSelfAccount }?.key
-                    ?: previewCustomerOptions.firstOrNull {
-                        googleEmail.isNotBlank() && it.email.equals(googleEmail, ignoreCase = true)
-                    }?.key
-            } else {
-                val targetEmail = targetPreviewCustomer.googleEmail.trim().lowercase()
-                val targetKtp = FormatUtils.normalizeKtp(targetPreviewCustomer.ktpNumber)
-                previewCustomerOptions.firstOrNull { it.customer?.id == targetPreviewCustomer.id }?.key
-                    ?: previewCustomerOptions.firstOrNull {
-                        targetEmail.isNotBlank() && it.email.equals(targetEmail, ignoreCase = true)
-                    }?.key
-                    ?: previewCustomerOptions.firstOrNull {
-                        targetKtp.length >= 8 && FormatUtils.normalizeKtp(it.customer?.ktpNumber.orEmpty()) == targetKtp
-                    }?.key
-            }
-        }
-        val exitPortalToDataPelanggan: () -> Unit = {
-            inspectedPortalCustomer = null
-            isCustomerPortalModeActive = false
-            portalActiveTab = CustomerPortalTab.HOME
-            currentTab = AppTab.CATALOG
-        }
-        BackHandler { exitPortalToDataPelanggan() }
-        CustomerOnlinePortalHost(
-            currentUserId = currentUserId,
-            googleEmail = googleEmail,
-            appearance = appearance,
-            calculatorRates = calculatorRates,
-            customerPortalRepository = customerPortalRepository,
-            previewWorkspaceId = if (targetPreviewCustomer != null) successState.data.activeWorkspaceId else "",
-            previewCustomer = targetPreviewCustomer,
-            initialTab = portalActiveTab,
-            onActiveTabChanged = { portalActiveTab = it },
-            previewCustomerOptions = previewCustomerOptions,
-            selectedPreviewCustomerKey = selectedPreviewCustomerKey,
-            onSelectPreviewCustomer = { option ->
-                if (option.isSelfAccount || option.customer == null) {
-                    inspectedPortalCustomer = null
-                    isCustomerPortalModeActive = true
-                } else {
-                    inspectedPortalCustomer = option.customer
-                }
-            },
-            onBackToCustomerList = exitPortalToDataPelanggan,
-            onSwitchToSuperUserLogin = exitPortalToDataPelanggan,
-            onSignOutGoogle = {
-                inspectedPortalCustomer = null
-                isCustomerPortalModeActive = false
-                portalActiveTab = CustomerPortalTab.HOME
-                viewModel.logoutStaffSession()
-                AuthManager.signOut(credentialManager, coroutineScope)
-            },
-            onAccountRemovedFromCustomerData = { notice ->
-                inspectedPortalCustomer = null
-                isCustomerPortalModeActive = false
-                portalActiveTab = CustomerPortalTab.HOME
-                viewModel.logoutStaffSession()
-                onCustomerRemovedFromStoreData(notice)
-                AuthManager.signOut(credentialManager, coroutineScope)
             }
         )
         return
@@ -1985,6 +1717,7 @@ fun BukuKreditWorkspace(
 
     fun selectTab(tab: AppTab) {
         if (currentTab != tab) {
+            com.bukukredit.bukukredit.ui.theme.DisplayRefreshCoordinator.pulseInteractionBoost()
             currentTab = tab
             if (appearance.hapticFeedbackEnabled) {
                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -1997,61 +1730,8 @@ fun BukuKreditWorkspace(
     val isHutangMode = activeAppMode == AppOperatingMode.HUTANG_PIUTANG
 
     val activeWorkspaceData = (workspaceState as? UiState.Success)?.data
-    LaunchedEffect(currentUserId, activeWorkspaceData?.activeWorkspaceId, hasValidRoleSession, activeWorkspaceData?.currentRole) {
-        val wsId = activeWorkspaceData?.activeWorkspaceId.orEmpty()
-        val canManageOnlinePortal = hasValidRoleSession &&
-            Firebase.auth.currentUser?.uid == currentUserId &&
-            wsId.isNotBlank() &&
-            (activeWorkspaceData?.currentRole == WorkspaceRole.SUPER_USER || activeWorkspaceData?.currentRole == WorkspaceRole.USER)
-        if (!canManageOnlinePortal) {
-            pendingOnlineAppsCount = 0
-            return@LaunchedEffect
-        }
-        customerPortalRepository.observeWorkspaceOnlineApplications(wsId).collectLatest { apps ->
-            pendingOnlineAppsCount = apps.count { it.statusEnum() == OnlineApplicationStatus.PENDING }
-        }
-    }
-    val activePortalStoreCode = activeWorkspaceData?.activePortalStoreCode.orEmpty()
-    val aiAccessPolicy = remember(
-        activeWorkspaceData?.isMasterGoogleOwner,
-        activeWorkspaceData?.currentRole,
-        activeWorkspaceData?.ownSuperUserLicense?.allowedAiFeatures
-    ) {
-        if (activeWorkspaceData == null) {
-            AiFeatureAccessPolicy.ALL_HIDDEN
-        } else {
-            AiFeatureAccessPolicy.fromWorkspace(
-                isMasterOwner = activeWorkspaceData.isMasterGoogleOwner,
-                role = activeWorkspaceData.currentRole,
-                ownLicense = activeWorkspaceData.ownSuperUserLicense
-            )
-        }
-    }
-    LaunchedEffect(
-        activeWorkspaceData?.isMasterGoogleOwner,
-        activeWorkspaceData?.currentRole,
-        activeWorkspaceData?.ownSuperUserLicense?.firebaseAppCheckDebugToken
-    ) {
-        val ws = activeWorkspaceData ?: return@LaunchedEffect
-        if (ws.isMasterGoogleOwner || ws.currentRole != WorkspaceRole.SUPER_USER) return@LaunchedEffect
-        val assignedToken = ws.ownSuperUserLicense?.firebaseAppCheckDebugToken?.trim().orEmpty()
-        if (assignedToken.isBlank()) return@LaunchedEffect
-        when (com.bukukredit.bukukredit.data.firebase.syncAssignedAppCheckTokenFromSuperAdmin(context, assignedToken)) {
-            is com.bukukredit.bukukredit.data.firebase.SaveManualDebugTokenResult.AppliedImmediately -> {
-                viewModel.postMessage("Token Firebase AI dari Super Admin aktif otomatis — fitur AI siap dipakai!")
-            }
-            is com.bukukredit.bukukredit.data.firebase.SaveManualDebugTokenResult.SavedRequiresRestart -> {
-                viewModel.postMessage("Token Firebase AI dari Super Admin tersimpan — mulai ulang aplikasi 1x agar langsung aktif.")
-            }
-            else -> Unit
-        }
-    }
     CompositionLocalProvider(
         LocalAppSoundPlayer provides playAppSound,
-        LocalAiFeatureAccess provides aiAccessPolicy,
-        LocalNewAiFeaturesVisible provides aiAccessPolicy.hasAnyEnabled(),
-        LocalActivePortalStoreCode provides activePortalStoreCode,
-        LocalWorkspacePortalAccounts provides workspacePortalAccounts,
         LocalRegisteredIdentities provides activeWorkspaceData?.registeredIdentities.orEmpty()
     ) {
     Box(
@@ -2136,14 +1816,15 @@ fun BukuKreditWorkspace(
                                         val baseSync = state.data.syncStatus
                                         val updatedConnState = when {
                                             liveManualOffline || !baseSync.isNetworkOnline -> SyncConnectionState.OFFLINE_LOCAL
-                                            baseSync.pendingWritesCount > 0 -> SyncConnectionState.SYNCING
+                                            baseSync.isSyncing || baseSync.pendingWritesCount > 0 -> SyncConnectionState.SYNCING
                                             else -> SyncConnectionState.ONLINE_SYNCED
                                         }
                                         state.data.copy(
                                             syncState = updatedConnState,
                                             syncStatus = baseSync.copy(
                                                 connectionState = updatedConnState,
-                                                isManualOfflineMode = liveManualOffline
+                                                isManualOfflineMode = liveManualOffline,
+                                                isSyncing = if (liveManualOffline) false else baseSync.isSyncing
                                             )
                                         )
                                     }
@@ -2202,10 +1883,6 @@ fun BukuKreditWorkspace(
                                             onOpenRenewalSheet = {
                                                 showSuperUserRenewalSheet = true
                                             },
-                                            onOpenSuperUserChat = {
-                                                chatInitialRecipientEmail = null
-                                                showSuperUserChatSheet = true
-                                            },
                                             onOpenDailyRemittance = {
                                                 showDailyRemittanceDialog = true
                                             },
@@ -2220,24 +1897,6 @@ fun BukuKreditWorkspace(
                                             onOpenManageRegions = {
                                                 regionDivisionInitialTab = RegionDivisionTab.OVERVIEW
                                                 isRegionDivisionModeActive = true
-                                            },
-                                            onOpenAiBusinessHub = { tab ->
-                                                aiBusinessHubInitialTab = tab
-                                                showAiBusinessHubDialog = true
-                                            },
-                                            onOpenUxStudio = { tab ->
-                                                aiUxStudioInitialTab = tab
-                                                showAiUxStudioDialog = true
-                                            },
-                                            onOpenHeatCalendar = {
-                                                showHeatCalendarDialog = true
-                                            },
-                                            onOpenPasteWaTransaction = {
-                                                showPasteWaDialog = true
-                                            },
-                                            pendingOnlineApplicationsCount = pendingOnlineAppsCount,
-                                            onOpenOnlinePortalManager = {
-                                                showStoreOnlinePortalDialog = true
                                             },
                                             onMessage = { msg -> viewModel.postMessage(msg) }
                                         )
@@ -2387,6 +2046,53 @@ fun BukuKreditWorkspace(
                                                     }
                                                 }
                                             },
+                                            isMidtransMutating = isMutating,
+                                            onCreateMidtransCharge = { credit, amount, method, channel, notes, onError ->
+                                                viewModel.createMidtransInstallmentCharge(
+                                                    credit = credit,
+                                                    amountPaid = amount,
+                                                    paymentMethod = method,
+                                                    channel = channel,
+                                                    notes = notes,
+                                                    onError = onError
+                                                )
+                                            },
+                                            onRefreshMidtransStatus = { tx, credit, silent, onFeedback ->
+                                                viewModel.refreshMidtransPaymentStatus(
+                                                    tx = tx,
+                                                    credit = credit,
+                                                    silentIfPending = silent,
+                                                    onSettled = { receipt ->
+                                                        val targetPrinter = printerSettings.savedPrinter
+                                                        if (printerSettings.autoPrintOnPayment &&
+                                                            targetPrinter != null &&
+                                                            printerManager.hasPermissions()
+                                                        ) {
+                                                            coroutineScope.launch {
+                                                                printerManager.printReceipt(
+                                                                    printerAddress = targetPrinter.address,
+                                                                    entry = receipt,
+                                                                    profile = data.profile,
+                                                                    relatedCredit = credit,
+                                                                    nextDueDateMillis = receipt.nextDueDateMillis,
+                                                                    receiptPrefs = receiptPrefs
+                                                                )
+                                                            }
+                                                        }
+                                                    },
+                                                    onUpdated = { status, msg ->
+                                                        if (!silent && !status.isPaid()) {
+                                                            onFeedback(msg)
+                                                        }
+                                                    }
+                                                )
+                                            },
+                                            onCancelMidtransCharge = { tx ->
+                                                viewModel.cancelMidtransInstallmentCharge(tx)
+                                            },
+                                            onSyncPendingMidtrans = {
+                                                viewModel.syncAllPendingMidtransTransactions(silent = false)
+                                            },
                                             onCancelInstallment = { credit, payment ->
                                                 runWithSensitiveTransactionPinGuard("Batalkan Pembayaran Cicilan") {
                                                     viewModel.cancelInstallmentPayment(credit, payment)
@@ -2412,17 +2118,7 @@ fun BukuKreditWorkspace(
                                                     )
                                                 }
                                             },
-                                            onSaveAgreementPdf = { fileName, pdfBytes ->
-                                                coroutineScope.launch {
-                                                    sdCardManager.saveAgreementPdf(fileName, pdfBytes)
-                                                        .onSuccess { saved ->
-                                                            viewModel.postMessage("PDF Perjanjian disimpan: ${saved.name} (${saved.locationLabel})")
-                                                        }
-                                                        .onFailure { err ->
-                                                            viewModel.postMessage(err.localizedMessage ?: "Gagal menyimpan PDF ke folder backup")
-                                                        }
-                                                }
-                                            },
+                                            onSaveAgreementPdf = { _, _ -> },
                                             onDeleteCredit = { id ->
                                                 runWithSensitiveTransactionPinGuard("Hapus Kontrak Kredit") {
                                                     viewModel.deleteCredit(id)
@@ -2435,7 +2131,7 @@ fun BukuKreditWorkspace(
                                         AppTab.CATALOG -> CatalogScreen(
                                             data = data,
                                             calculatorRates = calculatorRates,
-                                            onSaveCustomer = { id, name, ktp, phone, address, notes, face, ktpPhoto, sig, regionCode, custGoogleEmail, custLimitRp ->
+                                            onSaveCustomer = { id, name, ktp, phone, address, notes, face, ktpPhoto, sig, regionCode ->
                                                 viewModel.saveCustomer(
                                                     customerId = id,
                                                     name = name,
@@ -2446,10 +2142,7 @@ fun BukuKreditWorkspace(
                                                     facePhotoBase64 = face,
                                                     ktpPhotoBase64 = ktpPhoto,
                                                     signatureBase64 = sig,
-                                                    regionCode = regionCode,
-                                                    googleEmail = custGoogleEmail,
-                                                    creditLimitRupiah = custLimitRp,
-                                                    updatePortalFields = true
+                                                    regionCode = regionCode
                                                 )
                                             },
                                             onDeleteCustomer = { id ->
@@ -2495,17 +2188,6 @@ fun BukuKreditWorkspace(
                                                 preselectedProductId = product.id
                                                 openNewCreditOnCredits = true
                                                 currentTab = AppTab.CREDITS
-                                            },
-                                            onOpenCustomerInPortal = { clickedCustomer ->
-                                                inspectedPortalCustomer = clickedCustomer
-                                            },
-                                            onOpenAiBusinessHub = { tab ->
-                                                aiBusinessHubInitialTab = tab
-                                                showAiBusinessHubDialog = true
-                                            },
-                                            onOpenUxStudio = { tab ->
-                                                aiUxStudioInitialTab = tab
-                                                showAiUxStudioDialog = true
                                             }
                                         )
 
@@ -2521,21 +2203,13 @@ fun BukuKreditWorkspace(
                                             },
                                             onOpenReceipt = { entry -> viewModel.openReceipt(entry) },
                                             onOpenDailyRemittance = { showDailyRemittanceDialog = true },
-                                            onOpenAiBusinessHub = { tab ->
-                                                aiBusinessHubInitialTab = tab
-                                                showAiBusinessHubDialog = true
-                                            },
                                             onMessage = { msg -> viewModel.postMessage(msg) }
                                         )
 
                                         AppTab.SETTINGS -> SettingsScreen(
                                             data = data,
                                             printerManager = printerManager,
-                                            sdCardManager = sdCardManager,
                                             appearancePrefs = appearance,
-                                            soundPrefs = soundPrefs,
-                                            themePackageLibrary = themePackageLibrary,
-                                            gestureScrollLibrary = gestureScrollLibrary,
                                             receiptPrefs = receiptPrefs,
                                             calculatorRates = calculatorRates,
                                             masterSecurityPrefs = masterSecurityPrefs,
@@ -2543,155 +2217,20 @@ fun BukuKreditWorkspace(
                                                 runWithSensitiveTransactionPinGuard("Ubah Bunga Kalkulator (Harian/Mingguan/Bulanan)") {
                                                     coroutineScope.launch {
                                                         customizationStore.saveCalculatorRates(updated)
-                                                        if (data.currentRole == WorkspaceRole.SUPER_USER && data.activeWorkspaceId.isNotBlank()) {
-                                                            customerPortalRepository.syncStoreCalculatorRatesIfPublished(
-                                                                workspaceId = data.activeWorkspaceId,
-                                                                calculatorRates = updated
-                                                            )
-                                                        }
                                                         playAppSound(SoundEvent.RECORD_SAVED)
-                                                        viewModel.postMessage("Bunga Kalkulator Harian, Mingguan & Bulanan berhasil disimpan & disinkronkan")
+                                                        viewModel.postMessage("Bunga Kalkulator Harian, Mingguan & Bulanan berhasil disimpan")
                                                         onDone()
                                                     }
                                                 }
                                             },
-                                            onRunLocalSelfHeal = { viewModel.runLocalSelfHealPass() },
-                                            onConfigureTransactionPin = { enable, newPin, requireForSensitive, onResult ->
-                                                viewModel.configureTransactionPin(
-                                                    enable = enable,
-                                                    newPin = newPin,
-                                                    requireForSensitive = requireForSensitive,
-                                                    onResult = onResult
-                                                )
-                                            },
                                             onToggleFullScreenAntiScreenshot = { enabled ->
                                                 viewModel.setFullScreenAntiScreenshot(enabled)
-                                            },
-                                            onInstallThemePackage = { pkg ->
-                                                coroutineScope.launch {
-                                                    customizationStore.installAndApplyThemePackage(pkg)
-                                                    if (pkg.sound.enabled) {
-                                                        AppSoundEngine.play(SoundEvent.RECORD_SAVED, pkg.sound, data.appMode)
-                                                    }
-                                                    if (pkg.id == com.bukukredit.bukukredit.data.preferences.ThemePackageManager.ID_TEMA_AI) {
-                                                        val hw = com.bukukredit.bukukredit.data.preferences.GestureScrollPresetManager.detectLiveHardwareTelemetry(context)
-                                                        val synergyActive = gestureScrollLibrary.activePresetId == com.bukukredit.bukukredit.data.preferences.GestureScrollPresetManager.ID_GESTUR_AI
-                                                        val synergyText = if (synergyActive) " • Sinergi Gestur AI Maksimal Aktif" else ""
-                                                        viewModel.postMessage("Tema AI diaktifkan: kalibrasi otomatis performa hardware maksimal (${hw.hardwareSummary}$synergyText)")
-                                                    } else {
-                                                        viewModel.postMessage("Paket tema \"${pkg.name}\" berhasil dipasang")
-                                                    }
-                                                }
-                                            },
-                                            onUninstallThemePackage = { pkg ->
-                                                if (pkg.isBuiltIn ||
-                                                    com.bukukredit.bukukredit.data.preferences.ThemePackageManager.isPermanentBuiltIn(pkg.id)
-                                                ) {
-                                                    viewModel.postMessage("Paket tema bawaan \"${pkg.name}\" bersifat permanen dan tidak bisa dihapus")
-                                                } else {
-                                                    coroutineScope.launch {
-                                                        customizationStore.uninstallThemePackage(pkg.id)
-                                                        viewModel.postMessage("Paket tema \"${pkg.name}\" dihapus permanen")
-                                                    }
-                                                }
-                                            },
-                                            onDeleteAllNonBuiltInThemePackages = {
-                                                coroutineScope.launch {
-                                                    customizationStore.deleteAllNonBuiltInThemePackages()
-                                                    viewModel.postMessage("Semua paket tema selain Tema AI, Terang & Gelap bawaan berhasil dihapus permanen")
-                                                }
-                                            },
-                                            onImportAndInstallThemePackage = { pkg ->
-                                                coroutineScope.launch {
-                                                    customizationStore.importThemePackage(pkg, applyImmediately = true)
-                                                    if (pkg.sound.enabled) {
-                                                        AppSoundEngine.play(SoundEvent.RECORD_SAVED, pkg.sound, data.appMode)
-                                                    }
-                                                    viewModel.postMessage("Paket tema \"${pkg.name}\" berhasil diimpor & dipasang")
-                                                }
-                                            },
-                                            onRestoreBuiltInThemePackages = {
-                                                coroutineScope.launch {
-                                                    customizationStore.restoreBuiltInThemePackages()
-                                                    viewModel.postMessage("Paket tema bawaan (Tema AI, Terang & Gelap) berhasil dipulihkan")
-                                                }
-                                            },
-                                            onApplyGesturePreset = { preset ->
-                                                coroutineScope.launch {
-                                                    customizationStore.applyGestureScrollPreset(preset)
-                                                    if (preset.id == com.bukukredit.bukukredit.data.preferences.GestureScrollPresetManager.ID_GESTUR_AI) {
-                                                        val isTemaAiActive = themePackageLibrary.activePackageId == com.bukukredit.bukukredit.data.preferences.ThemePackageManager.ID_TEMA_AI
-                                                        if (!isTemaAiActive) {
-                                                            customizationStore.saveAppearance(
-                                                                appearance.copy(
-                                                                    highFrameRateEnabled = true,
-                                                                    smoothnessPreset = com.bukukredit.bukukredit.data.preferences.AnimationSmoothnessPreset.ULTRA_SILK
-                                                                )
-                                                            )
-                                                        }
-                                                        val hw = com.bukukredit.bukukredit.data.preferences.GestureScrollPresetManager.detectLiveHardwareTelemetry(context)
-                                                        val synergyText = if (isTemaAiActive) " • Sinergi Tema AI Maksimal Aktif" else ""
-                                                        playAppSound(SoundEvent.RECORD_SAVED)
-                                                        viewModel.postMessage("Gestur AI diaktifkan: pengaturan dikalibrasi otomatis ke performa maksimal hardware (${hw.hardwareSummary}$synergyText)")
-                                                    } else {
-                                                        playAppSound(SoundEvent.RECORD_SAVED)
-                                                        viewModel.postMessage("Preset gestur & scroll \"${preset.name}\" diaktifkan")
-                                                    }
-                                                }
-                                            },
-                                            onUpdateGestureConfig = { updatedConfig ->
-                                                coroutineScope.launch {
-                                                    customizationStore.saveCustomGestureScrollConfig(updatedConfig)
-                                                }
-                                            },
-                                            onSaveNamedGesturePreset = { name, subtitle, _, cfg ->
-                                                coroutineScope.launch {
-                                                    val created = customizationStore.saveNamedCustomGestureScrollPreset(
-                                                        name = name,
-                                                        description = subtitle,
-                                                        config = cfg
-                                                    )
-                                                    playAppSound(SoundEvent.RECORD_SAVED)
-                                                    viewModel.postMessage("Preset baru \"${created.name}\" berhasil disimpan & diaktifkan")
-                                                }
-                                            },
-                                            onImportAndApplyGesturePreset = { imported ->
-                                                coroutineScope.launch {
-                                                    customizationStore.applyGestureScrollPreset(imported)
-                                                    playAppSound(SoundEvent.RECORD_SAVED)
-                                                    viewModel.postMessage("Preset \"${imported.name}\" berhasil diimpor & diaktifkan")
-                                                }
-                                            },
-                                            onDeleteGesturePreset = { preset ->
-                                                if (preset.isBuiltIn ||
-                                                    com.bukukredit.bukukredit.data.preferences.GestureScrollPresetManager.isPermanentBuiltIn(preset.id)
-                                                ) {
-                                                    viewModel.postMessage("Preset \"${preset.name}\" bersifat permanen dan tidak bisa dihapus")
-                                                } else {
-                                                    coroutineScope.launch {
-                                                        customizationStore.deleteGestureScrollPreset(preset.id)
-                                                        viewModel.postMessage("Preset \"${preset.name}\" berhasil dihapus")
-                                                    }
-                                                }
-                                            },
-                                            onDeleteAllNonBuiltInGesturePresets = {
-                                                coroutineScope.launch {
-                                                    customizationStore.deleteAllNonBuiltInGestureScrollPresets()
-                                                    viewModel.postMessage("Semua preset selain \"Gestur AI\" & \"Gestur Standart\" berhasil dihapus")
-                                                }
-                                            },
-                                            onRestoreCuratedGesturePresets = {
-                                                coroutineScope.launch {
-                                                    customizationStore.restoreAllCuratedGestureScrollPresets()
-                                                    playAppSound(SoundEvent.RECORD_SAVED)
-                                                    viewModel.postMessage("Seluruh preset gestur & scroll berhasil dipulihkan")
-                                                }
                                             },
                                             onSaveAppearance = { updated ->
                                                 coroutineScope.launch {
                                                     customizationStore.saveAppearance(updated)
                                                     playAppSound(SoundEvent.RECORD_SAVED)
-                                                    viewModel.postMessage("Tampilan warna, blur & animasi diperbarui")
+                                                    viewModel.postMessage("Pengaturan tampilan diperbarui")
                                                 }
                                             },
                                             onResetAppearance = {
@@ -2699,21 +2238,6 @@ fun BukuKreditWorkspace(
                                                     customizationStore.resetAppearance()
                                                     playAppSound(SoundEvent.RECORD_SAVED)
                                                     viewModel.postMessage("Tampilan aplikasi dikembalikan ke standar")
-                                                }
-                                            },
-                                            onSaveSoundPrefs = { updated ->
-                                                coroutineScope.launch {
-                                                    customizationStore.saveSoundPreferences(updated)
-                                                    if (updated.enabled) {
-                                                        AppSoundEngine.play(SoundEvent.RECORD_SAVED, updated, data.appMode)
-                                                    }
-                                                    viewModel.postMessage("Pengaturan efek suara disimpan")
-                                                }
-                                            },
-                                            onResetSoundPrefs = {
-                                                coroutineScope.launch {
-                                                    customizationStore.resetSoundPreferences()
-                                                    viewModel.postMessage("Efek suara dikembalikan ke bawaan")
                                                 }
                                             },
                                             onSaveReceiptPrefs = { updated ->
@@ -2733,20 +2257,9 @@ fun BukuKreditWorkspace(
                                                 superAdminInitialTab = SuperAdminTab.OVERVIEW
                                                 viewModel.setSuperAdminMode(true)
                                             },
-                                            onOpenUxStudio = { tab ->
-                                                aiUxStudioInitialTab = tab
-                                                showAiUxStudioDialog = true
-                                            },
                                             onOpenRegionDivisionMode = { tab ->
                                                 regionDivisionInitialTab = tab
                                                 isRegionDivisionModeActive = true
-                                            },
-                                            pendingOnlineApplicationsCount = pendingOnlineAppsCount,
-                                            onOpenOnlinePortalManager = {
-                                                showStoreOnlinePortalDialog = true
-                                            },
-                                            onOpenCustomerPortalMode = {
-                                                isCustomerPortalModeActive = true
                                             },
                                             onToggleManualOfflineMode = { offline ->
                                                 viewModel.toggleManualOfflineMode(offline)
@@ -2824,19 +2337,8 @@ fun BukuKreditWorkspace(
                                                     defaultWitness2SignatureBase64 = w2Sig
                                                 )
                                             },
-                                            onUpdateAgreementTemplate = { tmpl ->
-                                                viewModel.updateAgreementTemplate(tmpl)
-                                            },
                                             onToggleReminder = { enabled ->
                                                 viewModel.updateReminderPreference(enabled)
-                                            },
-                                            onBuildBackupBundle = { photoHint ->
-                                                viewModel.buildBackupBundle(photoHint)
-                                            },
-                                            onRestoreJson = { json ->
-                                                runWithSensitiveTransactionPinGuard("Pulihkan / Timpa Data Backup") {
-                                                    viewModel.restoreFromJson(json)
-                                                }
                                             },
                                             onSwitchWorkspace = { wsId -> viewModel.switchWorkspace(wsId) },
                                             onInviteMember = { email, name, role, onDone ->
@@ -2848,6 +2350,12 @@ fun BukuKreditWorkspace(
                                             onToggleMemberActive = { uid, active -> viewModel.toggleMemberActive(uid, active) },
                                             onRemoveMember = { uid -> viewModel.removeMember(uid) },
                                             onLeaveWorkspace = { wsId -> viewModel.leaveWorkspace(wsId) },
+                                            onTestMidtransRedirectNotification = { isSuccess ->
+                                                viewModel.triggerTestMidtransRedirectNotification(isSuccess)
+                                            },
+                                            onTestMidtransConnection = { cb ->
+                                                viewModel.testMidtransConnection(cb)
+                                            },
                                             onMessage = { msg -> viewModel.postMessage(msg) }
                                         )
                                     }
@@ -2874,6 +2382,9 @@ fun BukuKreditWorkspace(
 
                 if (!useRail) {
                     val latestSelectTab by rememberUpdatedState(::selectTab)
+                    val tabClickHandlers = remember {
+                        AppTab.entries.associateWith { tab -> { latestSelectTab(tab) } }
+                    }
                     val bottomNavTabs = remember(currentTab, appearance.iconPack, isHutangMode) {
                         AppTab.entries.map { tab ->
                             val selected = currentTab == tab
@@ -2888,7 +2399,7 @@ fun BukuKreditWorkspace(
                                 ),
                                 selected = selected,
                                 testTag = "main_nav_${tab.name.lowercase()}",
-                                onClick = { latestSelectTab(tab) }
+                                onClick = tabClickHandlers[tab] ?: { latestSelectTab(tab) }
                             )
                         }
                     }
@@ -2967,12 +2478,6 @@ fun BukuKreditWorkspace(
                                     marginBasis = updated.marginBasis,
                                     roundToThousand = updated.roundToThousand
                                 )
-                                if (successData.currentRole == WorkspaceRole.SUPER_USER && successData.activeWorkspaceId.isNotBlank()) {
-                                    customerPortalRepository.syncStoreCalculatorRatesIfPublished(
-                                        workspaceId = successData.activeWorkspaceId,
-                                        calculatorRates = updated
-                                    )
-                                }
                             }
                         },
                         onDismiss = { showCalculatorSheet = false },
@@ -2990,40 +2495,6 @@ fun BukuKreditWorkspace(
                             currentTab = AppTab.CREDITS
                         },
                         onMessage = { msg -> viewModel.postMessage(msg) }
-                    )
-                }
-                if (showSuperUserChatSheet &&
-                    successData != null &&
-                    successData.currentRole == WorkspaceRole.SUPER_USER
-                ) {
-                    SuperUserChatSheet(
-                        data = successData,
-                        currentGoogleEmail = googleEmail,
-                        initialRecipientEmail = chatInitialRecipientEmail,
-                        onSendMessage = { targetEmail, targetName, text, media, onSent ->
-                            viewModel.sendSuperUserChat(
-                                targetEmail = targetEmail,
-                                targetName = targetName,
-                                messageText = text,
-                                mediaType = media?.mediaType ?: ChatMediaType.NONE,
-                                mediaBase64 = media?.mediaBase64.orEmpty(),
-                                videoThumbBase64 = media?.videoThumbBase64.orEmpty(),
-                                mediaFileName = media?.fileName.orEmpty(),
-                                mediaDurationMs = media?.durationMs ?: 0L,
-                                onSent = onSent
-                            )
-                        },
-                        onMarkMessagesRead = { ids ->
-                            viewModel.markSuperUserChatsRead(ids)
-                        },
-                        onDeleteMessage = { msgId ->
-                            viewModel.deleteSuperUserChat(msgId)
-                        },
-                        onMessage = { msg -> viewModel.postMessage(msg) },
-                        onDismiss = {
-                            showSuperUserChatSheet = false
-                            chatInitialRecipientEmail = null
-                        }
                     )
                 }
                 if (showSuperUserRenewalSheet &&
@@ -3079,156 +2550,6 @@ fun BukuKreditWorkspace(
                         onDismiss = { showDailyRemittanceDialog = false }
                     )
                 }
-                if (showAiBusinessHubDialog && successData != null && aiAccessPolicy.isAnyEnabled(
-                        AiManagedFeature.AI_BUSINESS_HUB,
-                        AiManagedFeature.AI_CASHFLOW_FRAUD,
-                        AiManagedFeature.AI_LOYALTY_PRICING
-                    )
-                ) {
-                    AiBusinessSuiteHubDialog(
-                        data = successData,
-                        initialTab = aiBusinessHubInitialTab,
-                        onDismiss = { showAiBusinessHubDialog = false },
-                        onQuickPayCredit = { credit ->
-                            showAiBusinessHubDialog = false
-                            initialPayCredit = credit
-                            selectTab(AppTab.CREDITS)
-                        },
-                        onDirectRecordPayment = { credit, amount, method, notes ->
-                            viewModel.recordInstallmentPayment(
-                                credit = credit,
-                                amountPaid = amount,
-                                paymentMethod = method,
-                                notes = notes
-                            )
-                        },
-                        onOpenDailyRemittance = {
-                            showAiBusinessHubDialog = false
-                            showDailyRemittanceDialog = true
-                        },
-                        onStartCreditForCustomer = { customer ->
-                            showAiBusinessHubDialog = false
-                            createCreditInitialType = if (successData.appMode == AppOperatingMode.HUTANG_PIUTANG) {
-                                ContractType.HUTANG
-                            } else {
-                                ContractType.KREDIT
-                            }
-                            preselectedCustomerId = customer.id
-                            preselectedProductId = null
-                            openNewCreditOnCredits = true
-                            selectTab(AppTab.CREDITS)
-                        },
-                        onMessage = { msg -> viewModel.postMessage(msg) }
-                    )
-                }
-                if (showAiUxStudioDialog && successData != null && aiAccessPolicy.isEnabled(AiManagedFeature.AI_UX_STUDIO_HUB)) {
-                    AiUxStudioDialog(
-                        data = successData,
-                        appearancePrefs = appearance,
-                        receiptPrefs = receiptPrefs,
-                        initialTab = aiUxStudioInitialTab,
-                        onDismiss = { showAiUxStudioDialog = false },
-                        onSaveAppearance = { updated ->
-                            coroutineScope.launch {
-                                customizationStore.saveAppearance(updated)
-                                playAppSound(SoundEvent.RECORD_SAVED)
-                            }
-                        },
-                        onSaveReceiptPrefs = { updated ->
-                            coroutineScope.launch {
-                                customizationStore.saveReceiptDisplay(updated)
-                                playAppSound(SoundEvent.RECORD_SAVED)
-                            }
-                        },
-                        onApplyCustomerFix = { orig, fix ->
-                            viewModel.saveCustomer(
-                                customerId = orig.id,
-                                name = fix.cleanedName,
-                                ktpNumber = orig.ktpNumber,
-                                phone = fix.cleanedPhone,
-                                address = fix.cleanedAddress,
-                                notes = orig.notes,
-                                facePhotoBase64 = orig.facePhotoBase64,
-                                ktpPhotoBase64 = orig.ktpPhotoBase64,
-                                signatureBase64 = orig.signatureBase64,
-                                regionCode = orig.regionCode
-                            )
-                        },
-                        onApplyProductFix = { orig, fix ->
-                            viewModel.saveProduct(
-                                productId = orig.id,
-                                name = fix.cleanedName,
-                                category = fix.cleanedCategory,
-                                cashPrice = orig.cashPrice,
-                                creditMarginPercent = orig.creditMarginPercent,
-                                defaultCreditPrice = orig.defaultCreditPrice,
-                                stock = orig.stock,
-                                photoBase64 = orig.photoBase64
-                            )
-                        },
-                        onApplyCreditFix = { orig, fix ->
-                            viewModel.applyCreditCleanup(
-                                credit = orig,
-                                customerName = fix.cleanedCustomerName,
-                                customerPhone = fix.cleanedCustomerPhone,
-                                customerKtpNumber = fix.cleanedCustomerKtp,
-                                productName = fix.cleanedProductName,
-                                witness1Name = fix.cleanedWitness1Name,
-                                witness2Name = fix.cleanedWitness2Name
-                            )
-                        },
-                        onNavigateGuideAction = { actionKey ->
-                            when (actionKey) {
-                                "NEW_CREDIT" -> {
-                                    createCreditInitialType = if (successData.appMode == AppOperatingMode.HUTANG_PIUTANG) {
-                                        ContractType.HUTANG
-                                    } else {
-                                        ContractType.KREDIT
-                                    }
-                                    preselectedCustomerId = null
-                                    preselectedProductId = null
-                                    openNewCreditOnCredits = true
-                                    selectTab(AppTab.CREDITS)
-                                }
-                                "CREDITS" -> selectTab(AppTab.CREDITS)
-                                "REPORTS" -> selectTab(AppTab.REPORTS)
-                                "CATALOG" -> selectTab(AppTab.CATALOG)
-                                "REMITTANCE" -> showDailyRemittanceDialog = true
-                                "RECEIPT_STYLE" -> {
-                                    aiUxStudioInitialTab = AiUxStudioTab.RECEIPT_STYLE
-                                    showAiUxStudioDialog = true
-                                }
-                                "SETTINGS" -> selectTab(AppTab.SETTINGS)
-                            }
-                        },
-                        onMessage = { msg -> viewModel.postMessage(msg) }
-                    )
-                }
-                if (showHeatCalendarDialog && successData != null && aiAccessPolicy.isEnabled(AiManagedFeature.AI_HEAT_CALENDAR)) {
-                    AiSmartHeatCalendarDialog(
-                        data = successData,
-                        onQuickPayCredit = { credit ->
-                            showHeatCalendarDialog = false
-                            initialPayCredit = credit
-                            selectTab(AppTab.CREDITS)
-                        },
-                        onDismiss = { showHeatCalendarDialog = false }
-                    )
-                }
-                if (showPasteWaDialog && successData != null && aiAccessPolicy.isEnabled(AiManagedFeature.AI_PASTE_WA_TRANSACTION)) {
-                    AiPasteWhatsAppTransactionDialog(
-                        data = successData,
-                        onDirectRecordPayment = { credit, amount, method, notes ->
-                            viewModel.recordInstallmentPayment(
-                                credit = credit,
-                                amountPaid = amount,
-                                paymentMethod = method,
-                                notes = notes
-                            )
-                        },
-                        onDismiss = { showPasteWaDialog = false }
-                    )
-                }
                 if (showRegionAssignmentDialog &&
                     successData != null &&
                     successData.currentRole == WorkspaceRole.SUPER_USER
@@ -3276,39 +2597,6 @@ fun BukuKreditWorkspace(
                             )
                         },
                         onDismiss = { showManageRegionsDialog = false }
-                    )
-                }
-
-                LaunchedEffect(
-                    successData?.activeWorkspaceId,
-                    successData?.currentRole,
-                    calculatorRates.dailyPercentPerDay,
-                    calculatorRates.weeklyPercentPer7Days,
-                    calculatorRates.monthlyPercentPer30Days,
-                    calculatorRates.marginBasis,
-                    calculatorRates.roundToThousand
-                ) {
-                    val wsId = successData?.activeWorkspaceId.orEmpty()
-                    if (successData?.currentRole == WorkspaceRole.SUPER_USER && wsId.isNotBlank()) {
-                        customerPortalRepository.syncStoreCalculatorRatesIfPublished(
-                            workspaceId = wsId,
-                            calculatorRates = calculatorRates
-                        )
-                    }
-                }
-
-                if (showStoreOnlinePortalDialog &&
-                    successData != null &&
-                    (successData.currentRole == WorkspaceRole.SUPER_USER || successData.currentRole == WorkspaceRole.USER)
-                ) {
-                    StoreOnlinePortalManagementDialog(
-                        data = successData,
-                        calculatorRates = calculatorRates,
-                        portalRepository = customerPortalRepository,
-                        bukuKreditRepository = bukuKreditRepositoryForPortal,
-                        onSwitchAppMode = { mode -> viewModel.setAppOperatingMode(mode) },
-                        onMessage = { msg -> viewModel.postMessage(msg) },
-                        onDismiss = { showStoreOnlinePortalDialog = false }
                     )
                 }
 
@@ -3394,81 +2682,6 @@ fun BukuKreditWorkspace(
             }
         }
 
-        // Play-Compliant Server-Driven UI (SDUI) Remote Banner (driven safely via Firebase Remote Config JSON)
-        val sduiBanner = remoteConfigState.sduiBanner
-        val showSduiBanner = guardianSnapshot.settings.remoteConfigSduiEnabled &&
-            (sduiBanner.enabled || remoteConfigState.hotfixMaintenanceMode) &&
-            dismissedSduiBannerId != (if (remoteConfigState.hotfixMaintenanceMode) "maintenance" else sduiBanner.id)
-        if (showSduiBanner && activeInAppAlert == null) {
-            val isCritical = remoteConfigState.hotfixMaintenanceMode || sduiBanner.severity == "critical"
-            val bannerTitle = if (remoteConfigState.hotfixMaintenanceMode) {
-                "Pemeliharaan Sistem"
-            } else {
-                sduiBanner.title.ifBlank { "Informasi Sistem" }
-            }
-            val bannerMessage = if (remoteConfigState.hotfixMaintenanceMode) {
-                remoteConfigState.hotfixMaintenanceMessage.ifBlank { "Sedang dilakukan penyesuaian layanan berkala." }
-            } else {
-                sduiBanner.message
-            }
-            Surface(
-                color = if (isCritical) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.secondaryContainer,
-                shape = RoundedCornerShape(16.dp),
-                border = BorderStroke(
-                    1.dp,
-                    if (isCritical) MaterialTheme.colorScheme.error.copy(alpha = 0.45f)
-                    else MaterialTheme.colorScheme.secondary.copy(alpha = 0.35f)
-                ),
-                shadowElevation = 4.dp,
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .statusBarsPadding()
-                    .padding(horizontal = 14.dp, vertical = 8.dp)
-                    .fillMaxWidth()
-                    .testTag("remote_sdui_banner")
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Campaign,
-                        contentDescription = "Pengumuman sistem",
-                        tint = if (isCritical) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.secondary,
-                        modifier = Modifier.size(20.dp)
-                    )
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = bannerTitle,
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.Bold,
-                            color = if (isCritical) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onSecondaryContainer
-                        )
-                        if (bannerMessage.isNotBlank()) {
-                            Text(
-                                text = bannerMessage,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = if (isCritical) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onSecondaryContainer
-                            )
-                        }
-                    }
-                    if (!remoteConfigState.hotfixMaintenanceMode && sduiBanner.dismissible) {
-                        IconButton(
-                            onClick = { dismissedSduiBannerId = sduiBanner.id },
-                            modifier = Modifier.size(36.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Close,
-                                contentDescription = "Tutup informasi",
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
         InAppSuperUserAlertOverlay(
             alert = activeInAppAlert,
             isMasterOwner = StaffAuthConstants.isMasterGoogleAccount(googleEmail),
@@ -3487,171 +2700,6 @@ fun BukuKreditWorkspace(
             modifier = Modifier.align(Alignment.TopCenter)
         )
     }
-    }
-}
-
-@Composable
-private fun CustomerOnlinePortalHost(
-    currentUserId: String,
-    googleEmail: String,
-    appearance: AppAppearancePreferences,
-    calculatorRates: CalculatorRatePreferences,
-    customerPortalRepository: CustomerPortalRepository,
-    previewWorkspaceId: String = "",
-    previewCustomer: com.bukukredit.bukukredit.data.model.Customer? = null,
-    initialTab: CustomerPortalTab = CustomerPortalTab.HOME,
-    onActiveTabChanged: (CustomerPortalTab) -> Unit = {},
-    previewCustomerOptions: List<PortalCustomerPreviewOption> = emptyList(),
-    selectedPreviewCustomerKey: String? = null,
-    onSelectPreviewCustomer: (PortalCustomerPreviewOption) -> Unit = {},
-    onBackToCustomerList: (() -> Unit)? = null,
-    onSwitchToSuperUserLogin: () -> Unit,
-    onSignOutGoogle: () -> Unit,
-    onAccountRemovedFromCustomerData: (RemovedCustomerPortalNotice) -> Unit
-) {
-    val vmKey = if (previewCustomer != null) {
-        "customer_portal_preview_${previewWorkspaceId}_${previewCustomer.id}"
-    } else {
-        "customer_portal_$currentUserId"
-    }
-    val portalViewModel: CustomerPortalViewModel = viewModel(
-        key = vmKey,
-        factory = CustomerPortalViewModel.Factory(
-            repository = customerPortalRepository,
-            googleUid = currentUserId,
-            googleEmail = googleEmail,
-            previewWorkspaceId = previewWorkspaceId,
-            previewCustomer = previewCustomer
-        )
-    )
-    val portalState by portalViewModel.uiState.collectAsStateWithLifecycle()
-    val portalMessage by portalViewModel.message.collectAsStateWithLifecycle()
-    val registrationStoreRegions by portalViewModel.registrationStoreRegions.collectAsStateWithLifecycle()
-    val defaultGoogleDisplayName = remember(currentUserId, googleEmail) {
-        Firebase.auth.currentUser?.displayName?.takeIf { it.isNotBlank() }
-            ?: googleEmail.substringBefore("@").replace('.', ' ')
-    }
-    var hasTriggeredRemovalSignOut by remember(currentUserId, previewCustomer?.id) { mutableStateOf(false) }
-
-    LaunchedEffect(portalState.isAccountRemovedFromStoreData, portalState.isOperatorPreview) {
-        if (!portalState.isOperatorPreview && portalState.isAccountRemovedFromStoreData && !hasTriggeredRemovalSignOut) {
-            hasTriggeredRemovalSignOut = true
-            onAccountRemovedFromCustomerData(
-                RemovedCustomerPortalNotice(
-                    email = googleEmail,
-                    customerName = portalState.removedCustomerName,
-                    storeName = portalState.removedStoreName
-                )
-            )
-        }
-    }
-
-    Box(modifier = Modifier.fillMaxSize()) {
-        AmbientBlurBackdrop(appearance)
-        when {
-            portalState.isLoading || (!portalState.isOperatorPreview && portalState.isAccountRemovedFromStoreData) -> {
-                Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(24.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center
-                ) {
-                    CircularProgressIndicator()
-                    Spacer(modifier = Modifier.height(14.dp))
-                    Text(
-                        text = if (portalState.isAccountRemovedFromStoreData) {
-                            "Mengakhiri sesi Mode Pelanggan..."
-                        } else {
-                            "Memuat portal pengajuan kredit & hutang online..."
-                        },
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        textAlign = TextAlign.Center
-                    )
-                }
-            }
-
-            portalState.account != null -> {
-                CustomerPortalScreen(
-                    state = portalState,
-                    fallbackCalculatorRates = calculatorRates,
-                    snackbarMessage = portalMessage,
-                    onConsumeMessage = { portalViewModel.consumeMessage() },
-                    onPostMessage = { msg -> portalViewModel.postMessage(msg) },
-                    onSubmitApplication = { contractType, productId, productName, reqPrice, dp, freq, tenor, estInstallment, note, sig, onResult ->
-                        portalViewModel.submitApplication(
-                            contractType = contractType,
-                            productId = productId,
-                            productName = productName,
-                            requestedPrice = reqPrice,
-                            downPayment = dp,
-                            frequency = freq,
-                            totalInstallments = tenor,
-                            estimatedInstallmentAmount = estInstallment,
-                            purposeNote = note,
-                            signatureBase64 = sig,
-                            onResult = onResult
-                        )
-                    },
-                    onCancelApplication = { appId -> portalViewModel.cancelApplication(appId) },
-                    onDeleteApplication = { appId -> portalViewModel.deleteApplication(appId) },
-                    onUpdateProfile = { name, ktp, phone, address, regionCode, notes, face, ktpPhoto, sig, onResult ->
-                        portalViewModel.updateProfile(
-                            name = name,
-                            ktpNumber = ktp,
-                            phone = phone,
-                            address = address,
-                            regionCode = regionCode,
-                            notes = notes,
-                            facePhotoBase64 = face,
-                            ktpPhotoBase64 = ktpPhoto,
-                            signatureBase64 = sig,
-                            onResult = onResult
-                        )
-                    },
-                    onCancelProfileChangeRequest = { reqId -> portalViewModel.cancelProfileChangeRequest(reqId) },
-                    onDeleteProfileChangeRequest = { reqId -> portalViewModel.deleteProfileChangeRequest(reqId) },
-                    onSwitchStore = { targetStore -> portalViewModel.switchStore(targetStore) },
-                    onSwitchToSuperUserLogin = onSwitchToSuperUserLogin,
-                    onSignOutGoogle = onSignOutGoogle,
-                    onBackToCustomerList = onBackToCustomerList,
-                    initialTab = initialTab,
-                    onActiveTabChanged = onActiveTabChanged,
-                    previewCustomerOptions = previewCustomerOptions,
-                    selectedPreviewCustomerKey = selectedPreviewCustomerKey,
-                    onSelectPreviewCustomer = onSelectPreviewCustomer
-                )
-            }
-
-            else -> {
-                CustomerPortalAuthScreen(
-                    googleEmail = googleEmail,
-                    defaultDisplayName = defaultGoogleDisplayName,
-                    publishedStores = portalState.publishedStores,
-                    storeRegions = registrationStoreRegions,
-                    onSelectedStoreChanged = { wsId -> portalViewModel.selectRegistrationStore(wsId) },
-                    isBusy = portalState.isBusy,
-                    onRegisterCustomer = { store, name, ktp, phone, address, regionCode, notes, face, ktpPhoto, sig, onResult ->
-                        portalViewModel.registerAccount(
-                            store = store,
-                            name = name,
-                            ktpNumber = ktp,
-                            phone = phone,
-                            address = address,
-                            regionCode = regionCode,
-                            notes = notes,
-                            facePhotoBase64 = face,
-                            ktpPhotoBase64 = ktpPhoto,
-                            signatureBase64 = sig,
-                            onResult = onResult
-                        )
-                    },
-                    onSwitchToSuperUserLogin = onSwitchToSuperUserLogin,
-                    onSwitchGoogleAccount = onSignOutGoogle
-                )
-            }
-        }
     }
 }
 

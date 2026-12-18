@@ -16,6 +16,7 @@ import com.bukukredit.bukukredit.data.model.SuperUserRegistrationRequest
 import com.bukukredit.bukukredit.data.model.SuperUserRenewalRequest
 import com.bukukredit.bukukredit.data.model.SuperUserRequestStatus
 import com.bukukredit.bukukredit.data.model.WorkspaceInvite
+import com.bukukredit.bukukredit.ui.LedgerWorkspaceData
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
@@ -83,6 +84,10 @@ object SuperUserBackgroundNotificationEngine {
     private var attachedUid: String? = null
     private var attachedEmail: String? = null
     private val activeRegistrations = mutableListOf<ListenerRegistration>()
+    @Volatile
+    private var lastForegroundFeedSignature: Int = 0
+    @Volatile
+    private var lastForegroundFeedAtMillis: Long = 0L
 
     private fun firestore(context: Context): FirebaseFirestore {
         return com.bukukredit.bukukredit.data.firebase.FirestoreProvider.getDatabase(context)
@@ -110,10 +115,12 @@ object SuperUserBackgroundNotificationEngine {
         }
     }
 
-    fun hasActiveListeners(): Boolean = synchronized(lock) { activeRegistrations.isNotEmpty() }
+    fun hasActiveListeners(): Boolean =
+        synchronized(lock) { activeRegistrations.isNotEmpty() } ||
+            (isAppInForeground && lastForegroundFeedAtMillis > 0L)
 
     /**
-     * Called from MainActivity.onStart() so foreground users immediately have live listeners.
+     * Called from MainActivity.onStart().
      */
     fun onAppForegrounded(context: Context) {
         isAppInForeground = true
@@ -122,7 +129,7 @@ object SuperUserBackgroundNotificationEngine {
 
     /**
      * Called from MainActivity.onStop().
-     * Always detaches live Firestore snapshot listeners when backgrounded so no persistent
+     * Always detaches any live Firestore snapshot listeners when backgrounded so no persistent
      * background process or network connection keeps draining battery
      * (periodic SuperUserNotificationJobService handles background alerts cleanly).
      */
@@ -135,6 +142,82 @@ object SuperUserBackgroundNotificationEngine {
         }
     }
 
+    /**
+     * Zero-duplicate-listener foreground notification feeder:
+     * Reuses data already synced by [com.bukukredit.bukukredit.ui.MainViewModel] so the app never
+     * opens 7-9 redundant duplicate Firestore snapshot listeners while open in the foreground.
+     */
+    fun processForegroundWorkspaceUpdate(
+        context: Context,
+        uid: String,
+        email: String,
+        data: LedgerWorkspaceData
+    ) {
+        val appCtx = context.applicationContext
+        if (uid.isBlank()) return
+        if (!SuperUserNotificationStateStore.isBackgroundAlertsEnabled(appCtx)) return
+        val cleanEmail = email.trim().lowercase()
+        val isMaster = StaffAuthConstants.isMasterGoogleAccount(cleanEmail)
+        val roleEligible = isMaster || SuperUserNotificationStateStore.isActiveRoleSuperUser(appCtx)
+        if (!roleEligible) return
+
+        // Fast signature check so normal customer/credit/payment edits skip notification work completely
+        val sig = listOf(
+            uid,
+            data.superUserChats.size,
+            data.superUserChats.lastOrNull()?.id.orEmpty(),
+            data.pendingSuperUserRequests.size,
+            data.ownLatestSuperUserRequest?.id.orEmpty(),
+            data.ownLatestSuperUserRequest?.status.orEmpty(),
+            data.pendingSuperUserRenewals.size,
+            data.ownSuperUserRenewals.size,
+            data.ownSuperUserRenewals.firstOrNull()?.status.orEmpty(),
+            data.superUserLicenses.size,
+            data.pendingInvites.size,
+            data.appUpdateReleases.size,
+            data.appUpdateReleases.firstOrNull()?.versionCode ?: 0,
+            data.superUserBillingConfig?.autoReplyEnabled ?: false,
+            data.superUserBillingConfig?.autoReplyMessage.orEmpty()
+        ).hashCode()
+        if (sig == lastForegroundFeedSignature) return
+        lastForegroundFeedSignature = sig
+        lastForegroundFeedAtMillis = System.currentTimeMillis()
+
+        engineScope.launch(Dispatchers.Default) {
+            runCatching {
+                if (isMaster) {
+                    data.superUserBillingConfig?.let { cfg ->
+                        SuperUserNotificationStateStore.setMasterAutoReplyConfig(
+                            context = appCtx,
+                            enabled = cfg.autoReplyEnabled,
+                            message = cfg.autoReplyMessage
+                        )
+                    }
+                    handleIncomingChats(appCtx, uid, cleanEmail, data.superUserChats)
+                    handleMasterPendingRequests(appCtx, uid, data.pendingSuperUserRequests)
+                    handleMasterPendingRenewals(appCtx, uid, data.pendingSuperUserRenewals)
+                    handleMasterExpiredLicenses(appCtx, uid, data.superUserLicenses)
+                } else {
+                    if (cleanEmail.contains("@")) {
+                        handleIncomingChats(appCtx, uid, cleanEmail, data.superUserChats)
+                    }
+                    data.ownLatestSuperUserRequest?.let { ownReq ->
+                        handleOwnRequestStatusUpdates(appCtx, uid, listOf(ownReq))
+                    }
+                    handleOwnRenewalStatusUpdates(appCtx, uid, data.ownSuperUserRenewals)
+                    handleAppUpdateReleases(appCtx, uid, data.appUpdateReleases)
+                }
+                if (cleanEmail.contains("@")) {
+                    handlePendingWorkspaceInvites(appCtx, uid, data.pendingInvites)
+                }
+            }.onFailure { err ->
+                if (err !is CancellationException) {
+                    Log.w(TAG, "Foreground notification feed skipped: ${err.message}")
+                }
+            }
+        }
+    }
+
     fun refreshRealtimeListeners(context: Context) {
         val appCtx = context.applicationContext
         OfflineAiConnectivity.init(appCtx)
@@ -143,30 +226,21 @@ object SuperUserBackgroundNotificationEngine {
         val email = user?.email?.trim()?.lowercase().orEmpty()
         val isMaster = StaffAuthConstants.isMasterGoogleAccount(email)
         val alertsEnabled = SuperUserNotificationStateStore.isBackgroundAlertsEnabled(appCtx)
-
-        // Attach live listeners only while the app is in foreground and online (not in manual offline / quota protection mode)
         val roleEligible = isMaster || SuperUserNotificationStateStore.isActiveRoleSuperUser(appCtx)
-        val processEligible = isAppInForeground
         val isOfflineOrQuotaProtected = OfflineAiConnectivity.isManualOffline() || OfflineAiConnectivity.isQuotaExhausted()
-        val shouldRun = uid.isNotBlank() && alertsEnabled && roleEligible && processEligible && !isOfflineOrQuotaProtected
+        val shouldScheduleBackground = uid.isNotBlank() && alertsEnabled && roleEligible && !isOfflineOrQuotaProtected
 
+        // Detach any legacy duplicate foreground listeners — foreground notifications now reuse
+        // MainViewModel's live workspace stream via processForegroundWorkspaceUpdate() with zero extra reads.
         synchronized(lock) {
-            if (!shouldRun) {
-                clearRegistrationsLocked()
-                attachedUid = null
-                attachedEmail = null
-                return
-            }
-            if (attachedUid == uid && attachedEmail == email && activeRegistrations.isNotEmpty()) {
-                return
-            }
             clearRegistrationsLocked()
-            attachedUid = uid
-            attachedEmail = email
-            attachListenersLocked(appCtx, uid, email)
+            attachedUid = if (shouldScheduleBackground && isAppInForeground) uid else null
+            attachedEmail = if (shouldScheduleBackground && isAppInForeground) email else null
         }
 
-        ReminderNotificationHelper.scheduleSuperUserBackgroundSync(appCtx, true)
+        if (shouldScheduleBackground) {
+            ReminderNotificationHelper.scheduleSuperUserBackgroundSync(appCtx, true)
+        }
     }
 
     private fun clearRegistrationsLocked() {
@@ -193,54 +267,7 @@ object SuperUserBackgroundNotificationEngine {
             return true
         }
 
-        // 1. Super User Chats (Broadcasts + Direct Messages from other Super Users)
-        if (isMaster) {
-            var seededMasterChats = false
-            activeRegistrations += db.collection("superUserChats")
-                .addSnapshotListener { snap, error ->
-                    if (handleListenerError(error) || snap == null) return@addSnapshotListener
-                    if (seededMasterChats && snap.documentChanges.isEmpty()) return@addSnapshotListener
-                    seededMasterChats = true
-                    engineScope.launch(Dispatchers.Default) {
-                        val messages = snap.toObjects(
-                            SuperUserChatMessage::class.java,
-                            DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-                        ).sortedBy { it.effectiveTimestampMillis() }
-                        handleIncomingChats(context, uid, cleanEmail, messages)
-                    }
-                }
-        } else if (cleanEmail.contains("@") && cleanEmail.length >= 3) {
-            var seededBroadcastChats = false
-            activeRegistrations += db.collection("superUserChats")
-                .whereArrayContains("visibleToEmails", StaffAuthConstants.SUPER_USER_CHAT_ALL)
-                .addSnapshotListener { snap, error ->
-                    if (handleListenerError(error) || snap == null) return@addSnapshotListener
-                    if (seededBroadcastChats && snap.documentChanges.isEmpty()) return@addSnapshotListener
-                    seededBroadcastChats = true
-                    engineScope.launch(Dispatchers.Default) {
-                        val messages = snap.toObjects(
-                            SuperUserChatMessage::class.java,
-                            DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-                        ).sortedBy { it.effectiveTimestampMillis() }
-                        handleIncomingChats(context, uid, cleanEmail, messages)
-                    }
-                }
-            var seededDirectChats = false
-            activeRegistrations += db.collection("superUserChats")
-                .whereArrayContains("visibleToEmails", cleanEmail)
-                .addSnapshotListener { snap, error ->
-                    if (handleListenerError(error) || snap == null) return@addSnapshotListener
-                    if (seededDirectChats && snap.documentChanges.isEmpty()) return@addSnapshotListener
-                    seededDirectChats = true
-                    engineScope.launch(Dispatchers.Default) {
-                        val messages = snap.toObjects(
-                            SuperUserChatMessage::class.java,
-                            DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-                        ).sortedBy { it.effectiveTimestampMillis() }
-                        handleIncomingChats(context, uid, cleanEmail, messages)
-                    }
-                }
-        }
+        // 1. Super User Chats (#7) dihapus untuk HP 2 GB — hemat 3 listener Firestore & gambar/video Base64
 
         // 2. Super User Registration Requests (Master queries PENDING only to cut network & CPU)
         if (isMaster) {
@@ -445,41 +472,7 @@ object SuperUserBackgroundNotificationEngine {
                 }
             }
 
-            // 1. Chats
-            val chats = withTimeoutOrNull(12_000L) {
-                if (isMaster) {
-                    runCatching {
-                        db.collection("superUserChats").get().await()
-                            .toObjects(
-                                SuperUserChatMessage::class.java,
-                                DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-                            )
-                    }.getOrDefault(emptyList())
-                } else if (cleanEmail.contains("@") && cleanEmail.length >= 3) {
-                    val broadcasts = runCatching {
-                        db.collection("superUserChats")
-                            .whereArrayContains("visibleToEmails", StaffAuthConstants.SUPER_USER_CHAT_ALL)
-                            .get().await()
-                            .toObjects(
-                                SuperUserChatMessage::class.java,
-                                DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-                            )
-                    }.getOrDefault(emptyList())
-                    val directs = runCatching {
-                        db.collection("superUserChats")
-                            .whereArrayContains("visibleToEmails", cleanEmail)
-                            .get().await()
-                            .toObjects(
-                                SuperUserChatMessage::class.java,
-                                DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-                            )
-                    }.getOrDefault(emptyList())
-                    (broadcasts + directs).associateBy { it.id }.values.toList()
-                } else {
-                    emptyList()
-                }
-            }.orEmpty().sortedBy { it.effectiveTimestampMillis() }
-            if (handleIncomingChats(appCtx, uid, cleanEmail, chats)) postedCount++
+            // 1. Super User Chats (#7) dihapus untuk HP 2 GB
 
             // 2. Super User Registration Requests (Master fetches PENDING only)
             withTimeoutOrNull(10_000L) {
@@ -1004,6 +997,40 @@ object SuperUserBackgroundNotificationEngine {
         }
         playSystemNotificationSoundIfNeeded(context, systemNotificationPosted = shown)
         return shown
+    }
+
+    fun emitMidtransPaymentAlert(
+        context: Context,
+        orderId: String,
+        title: String,
+        body: String,
+        subText: String = "Pembayaran Midtrans"
+    ) {
+        val appCtx = context.applicationContext
+        val posted = ReminderNotificationHelper.showMidtransPaymentResultNotification(
+            context = appCtx,
+            orderId = orderId,
+            title = title,
+            body = body,
+            subText = subText
+        )
+        if (isAppInForeground) {
+            _inAppAlerts.tryEmit(
+                InAppSuperUserAlert(
+                    id = "midtrans_${orderId.ifBlank { "redirect" }}_${System.currentTimeMillis() / 1000L}",
+                    title = title,
+                    body = body,
+                    destination = ReminderNotificationHelper.DEST_MIDTRANS_PAYMENT,
+                    entityId = orderId
+                )
+            )
+        }
+        val midtransChannelId = appCtx.getString(R.string.midtrans_payment_channel_id)
+        val osAlreadyPlayed = posted &&
+            ReminderNotificationHelper.willSystemChannelPlaySound(appCtx, midtransChannelId)
+        if (!osAlreadyPlayed) {
+            ReminderNotificationHelper.playSystemNotificationSound(appCtx)
+        }
     }
 
     /**

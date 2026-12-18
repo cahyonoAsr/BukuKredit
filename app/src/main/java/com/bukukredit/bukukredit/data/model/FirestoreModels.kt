@@ -1,6 +1,7 @@
 package com.bukukredit.bukukredit.data.model
 
 import androidx.annotation.Keep
+import com.bukukredit.bukukredit.util.MidtransFeeCalculator
 import com.google.firebase.Timestamp
 import com.google.firebase.firestore.DocumentId
 import com.google.firebase.firestore.IgnoreExtraProperties
@@ -101,11 +102,74 @@ enum class CashDirection(val labelId: String) {
 enum class PaymentMethod(val labelId: String) {
     TUNAI("Tunai"),
     TRANSFER("Transfer"),
-    QRIS("QRIS");
+    VA("VA"),
+    QRIS("QR / QRIS");
 
     companion object {
-        fun fromRaw(raw: String): PaymentMethod =
-            entries.firstOrNull { it.name == raw } ?: TUNAI
+        fun fromRaw(raw: String): PaymentMethod {
+            val clean = raw.trim().uppercase(Locale.US)
+            return when (clean) {
+                "TUNAI", "CASH" -> TUNAI
+                "TRANSFER", "TF" -> TRANSFER
+                "VA", "VIRTUAL_ACCOUNT", "VIRTUAL ACCOUNT" -> VA
+                "QRIS", "QR", "QR / QRIS" -> QRIS
+                else -> entries.firstOrNull { it.name.equals(clean, ignoreCase = true) } ?: TUNAI
+            }
+        }
+    }
+}
+
+enum class MidtransChannel(
+    val code: String,
+    val label: String,
+    val isVirtualAccount: Boolean
+) {
+    BCA("bca", "BCA Virtual Account", true),
+    BNI("bni", "BNI Virtual Account", true),
+    BRI("bri", "BRI Virtual Account", true),
+    MANDIRI("mandiri", "Mandiri Bill (eChannel)", true),
+    PERMATA("permata", "Permata Virtual Account", true),
+    QRIS("qris", "QRIS (Semua E-Wallet & Bank)", false);
+
+    companion object {
+        val bankTransferChannels: List<MidtransChannel> = listOf(BCA, BNI, BRI, MANDIRI, PERMATA)
+
+        fun fromRaw(raw: String): MidtransChannel {
+            val clean = raw.trim()
+            return entries.firstOrNull {
+                it.code.equals(clean, ignoreCase = true) || it.name.equals(clean, ignoreCase = true)
+            } ?: BCA
+        }
+    }
+}
+
+enum class MidtransTransactionStatus(val labelId: String) {
+    PENDING("Menunggu Pembayaran"),
+    SETTLEMENT("Berhasil Dibayar"),
+    CAPTURE("Berhasil Dibayar"),
+    EXPIRE("Kedaluwarsa"),
+    CANCEL("Dibatalkan"),
+    DENY("Ditolak"),
+    FAILURE("Gagal");
+
+    fun isPaid(): Boolean = this == SETTLEMENT || this == CAPTURE
+    fun isPending(): Boolean = this == PENDING
+    fun isTerminalFailure(): Boolean = this == EXPIRE || this == CANCEL || this == DENY || this == FAILURE
+
+    companion object {
+        fun fromRaw(raw: String): MidtransTransactionStatus {
+            val clean = raw.trim().lowercase(Locale.US)
+            return when (clean) {
+                "settlement" -> SETTLEMENT
+                "capture" -> CAPTURE
+                "pending" -> PENDING
+                "expire", "expired" -> EXPIRE
+                "cancel", "cancelled", "canceled" -> CANCEL
+                "deny", "denied" -> DENY
+                "failure", "failed" -> FAILURE
+                else -> entries.firstOrNull { it.name.equals(clean, ignoreCase = true) } ?: PENDING
+            }
+        }
     }
 }
 
@@ -349,7 +413,6 @@ data class UserProfile(
     val superUserFacePhotoBase64: String = "",
     val superUserKtpPhotoBase64: String = "",
     val activeWorkspaceId: String = "",
-    val activePortalStoreCode: String = "",
     val customRegionsInitialized: Boolean = false,
     val defaultRegionCodeForNewData: String = "",
     val kolektorFollowsParentRegion: Boolean = true,
@@ -687,38 +750,6 @@ data class AppUpdateRelease(
 
 @Keep
 @IgnoreExtraProperties
-data class OnlinePortalApkRelease(
-    @DocumentId val id: String = "",
-    val versionName: String = "",
-    val versionCode: Int = 1,
-    val apkFileName: String = "",
-    val apkFileSizeBytes: Long = 0L,
-    val downloadUrl: String = "",
-    val releaseNotes: String = "",
-    val active: Boolean = true,
-    val publishedByEmail: String = StaffAuthConstants.SUPER_USER_ID,
-    val publishedAtMillis: Long = 0L,
-    @ServerTimestamp val createdAt: Timestamp? = null,
-    @ServerTimestamp val updatedAt: Timestamp? = null
-) {
-    fun effectivePublishedMillis(): Long =
-        if (publishedAtMillis > 0L) publishedAtMillis else (createdAt?.toDate()?.time ?: 0L)
-
-    fun formattedFileSize(overrideBytes: Long = 0L): String {
-        val bytes = (if (overrideBytes > 0L) overrideBytes else apkFileSizeBytes).coerceAtLeast(0L)
-        if (bytes <= 0L) return "-"
-        val kb = bytes / 1024.0
-        val mb = kb / 1024.0
-        return when {
-            mb >= 1.0 -> String.format(Locale.US, "%.2f MB", mb)
-            kb >= 1.0 -> String.format(Locale.US, "%.0f KB", kb)
-            else -> "$bytes B"
-        }
-    }
-}
-
-@Keep
-@IgnoreExtraProperties
 data class WorkspaceMember(
     @DocumentId val id: String = "",
     val workspaceId: String = "",
@@ -786,10 +817,10 @@ data class Customer(
     val facePhotoBase64: String = "",
     val ktpPhotoBase64: String = "",
     val signatureBase64: String = "",
-    val googleEmail: String = "",
-    val googleUid: String = "",
-    val creditLimitRupiah: Long = 0L,
-    val onlinePortalEnabled: Boolean = true,
+    val paymentCode: String = "",
+    val fixedVaNumber: String = "",
+    val fixedVaChannel: String = "",
+    val fixedQrPayload: String = "",
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
@@ -832,8 +863,6 @@ data class CreditContract(
     val customerName: String = "",
     val customerPhone: String = "",
     val customerKtpNumber: String = "",
-    val customerGoogleEmail: String = "",
-    val customerGoogleUid: String = "",
     val productId: String = "",
     val productName: String = "",
     val contractType: String = ContractType.KREDIT.name,
@@ -921,14 +950,14 @@ data class CashflowEntry(
     val creditId: String = "",
     val customerId: String = "",
     val customerName: String = "",
-    val customerGoogleEmail: String = "",
-    val customerGoogleUid: String = "",
     val productName: String = "",
     val installmentNumber: Long = 0L,
     val totalInstallments: Long = 0L,
     val amount: Long = 0L,
     val remainingAfterPayment: Long = 0L,
     val paymentMethod: String = PaymentMethod.TUNAI.name,
+    val customerPaymentCode: String = "",
+    val midtransOrderId: String = "",
     val notes: String = "",
     val paidAtMillis: Long = 0L,
     val nextDueDateMillis: Long = 0L,
@@ -944,6 +973,75 @@ data class CashflowEntry(
     fun entryTypeEnum(): EntryType = EntryType.fromRaw(entryType)
     fun directionEnum(): CashDirection = CashDirection.fromRaw(direction)
     fun paymentMethodEnum(): PaymentMethod = PaymentMethod.fromRaw(paymentMethod)
+}
+
+@Keep
+@IgnoreExtraProperties
+data class MidtransTransaction(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val ownerAccountId: String = "",
+    val appMode: String = AppOperatingMode.KREDIT.name,
+    val regionCode: String = "",
+    val customerId: String = "",
+    val customerName: String = "",
+    val customerPaymentCode: String = "",
+    val creditId: String = "",
+    val productName: String = "",
+    val orderId: String = "",
+    val midtransTransactionId: String = "",
+    val paymentMethod: String = PaymentMethod.VA.name,
+    val channel: String = MidtransChannel.BCA.code,
+    val grossAmount: Long = 0L,
+    val status: String = MidtransTransactionStatus.PENDING.name,
+    val vaNumber: String = "",
+    val billerCode: String = "",
+    val billKey: String = "",
+    val qrString: String = "",
+    val qrUrl: String = "",
+    val expiryMillis: Long = 0L,
+    val settledAtMillis: Long = 0L,
+    val settledPaymentId: String = "",
+    val settledRecorded: Boolean = false,
+    val notes: String = "",
+    val createdAtMillis: Long = 0L,
+    val updatedAtMillis: Long = 0L,
+    val createdByUid: String = "",
+    val createdByAccountId: String = "",
+    val createdByName: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    fun appModeEnum(): AppOperatingMode = AppOperatingMode.fromRaw(appMode)
+    fun paymentMethodEnum(): PaymentMethod = PaymentMethod.fromRaw(paymentMethod)
+    fun channelEnum(): MidtransChannel = MidtransChannel.fromRaw(channel)
+    fun statusEnum(): MidtransTransactionStatus = MidtransTransactionStatus.fromRaw(status)
+    fun isExpiredLocally(nowMillis: Long = System.currentTimeMillis()): Boolean =
+        expiryMillis > 0L && nowMillis > expiryMillis && !statusEnum().isPaid()
+    fun isLegacySimulatedTestTx(): Boolean {
+        val txId = midtransTransactionId.trim()
+        val url = qrUrl.trim()
+        return txId.startsWith("TEST_TX_", ignoreCase = true) ||
+            txId.startsWith("SIM_", ignoreCase = true) ||
+            url.contains("TEST_TOKEN_", ignoreCase = true)
+    }
+    fun hasPaymentInstructions(): Boolean =
+        !isLegacySimulatedTestTx() && (
+            vaNumber.isNotBlank() ||
+                (billerCode.isNotBlank() && billKey.isNotBlank()) ||
+                qrString.isNotBlank() ||
+                qrUrl.isNotBlank()
+            )
+    fun isValidRealPending(nowMillis: Long = System.currentTimeMillis()): Boolean =
+        orderId.isNotBlank() &&
+            statusEnum().isPending() &&
+            !settledRecorded &&
+            !isLegacySimulatedTestTx() &&
+            hasPaymentInstructions() &&
+            !isExpiredLocally(nowMillis)
+    fun resolvedNetAmount(): Long = MidtransFeeCalculator.extractNetAmount(notes, grossAmount)
+    fun resolvedAdminFeeAmount(): Long = (grossAmount - resolvedNetAmount()).coerceAtLeast(0L)
+    fun cleanNotes(): String = MidtransFeeCalculator.stripInternalTags(notes)
 }
 
 @Keep

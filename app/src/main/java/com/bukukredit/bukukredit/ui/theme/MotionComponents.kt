@@ -588,6 +588,8 @@ fun AnimatedAmbientBackdrop(
                     if (isDeepEco) return@LaunchedEffect
                     val loopBlock: suspend () -> Unit = {
                         var lastStepUptimeMs = 0L
+                        var elapsedActiveMs = 0L
+                        val maxContinuousIdleMs = cycleMs.toLong().coerceAtMost(8_000L)
                         while (true) {
                             if (pauseBg && !windowInfo.isWindowFocused) {
                                 lastStepUptimeMs = 0L
@@ -595,24 +597,34 @@ fun AnimatedAmbientBackdrop(
                                     .first { it }
                                 continue
                             }
-                            // Tahap 1 & 2: Keep root ambient backdrop 100% stationary during
+                            // Keep root ambient backdrop 100% stationary during
                             // BOTH vertical scrolling and horizontal tab switches!
                             if (ScrollPerformanceGate.isActivelyScrolling || TabTransitionGate.isTransitioning) {
                                 lastStepUptimeMs = 0L
+                                elapsedActiveMs = 0L
                                 snapshotFlow {
                                     ScrollPerformanceGate.isActivelyScrolling || TabTransitionGate.isTransitioning
                                 }.first { !it }
                                 continue
                             }
-                            // Slow 10.5s ambient gradients look identically silky at ~30fps (33ms step)
-                            // vs 120Hz, cutting GPU fragment shader power by ~75% without visual loss.
-                            val stepDelayMs = if (powerManager?.isPowerSaveMode == true) 56L else 33L
+                            // After one smooth ambient cycle while completely idle, rest GPU until next scroll/tab interaction
+                            if (elapsedActiveMs >= maxContinuousIdleMs) {
+                                lastStepUptimeMs = 0L
+                                snapshotFlow {
+                                    ScrollPerformanceGate.isActivelyScrolling || TabTransitionGate.isTransitioning
+                                }.first { it }
+                                elapsedActiveMs = 0L
+                                continue
+                            }
+                            // Low-overhead ~15fps ambient drift saves ~85% GPU power vs high-refresh redraws
+                            val stepDelayMs = if (powerManager?.isPowerSaveMode == true) 110L else 66L
                             delay(stepDelayMs)
                             withFrameNanos {
                                 val nowMs = SystemClock.uptimeMillis()
                                 if (lastStepUptimeMs != 0L) {
-                                    val dtMs = (nowMs - lastStepUptimeMs).coerceIn(0L, 160L).toFloat()
+                                    val dtMs = (nowMs - lastStepUptimeMs).coerceIn(0L, 180L).toFloat()
                                     if (dtMs > 0f) {
+                                        elapsedActiveMs += dtMs.toLong()
                                         phaseState.floatValue = (phaseState.floatValue + dtMs / cycleMs) % 1f
                                     }
                                 }
@@ -1830,7 +1842,11 @@ fun TactileNavItem(
     val animEnabled = appearance.animationPreset != AnimationPreset.NONE
     val pressEnabled = appearance.pressBounceEnabled && animEnabled
     val interactionSource = remember { MutableInteractionSource() }
-    val isPressed by interactionSource.collectIsPressedAsState()
+    val isPressed = if (instantTapMode) {
+        false
+    } else {
+        interactionSource.collectIsPressedAsState().value
+    }
 
     val accentColor = if (appearance.frameColorPreset == FrameColorPreset.AUTO_THEME) {
         colorScheme.primary
@@ -1858,7 +1874,7 @@ fun TactileNavItem(
 
     val pressEffect = appearance.framePressEffect
     val targetPressScale = when {
-        instantTapMode -> 0.96f
+        instantTapMode -> 1f
         pressEffect == FramePressEffectPreset.DEEP_SQUEEZE -> 0.91f
         pressEffect == FramePressEffectPreset.SOFT_FADE -> 0.972f
         else -> 0.945f
@@ -1868,27 +1884,14 @@ fun TactileNavItem(
     val pressProgressAnim = remember { Animatable(0f) }
     val pressAlphaAnim = remember { Animatable(0f) }
 
-    LaunchedEffect(isPressed, pressEnabled, pressEffect, instantTapMode) {
-        if (!pressEnabled) {
-            pressScaleAnim.snapTo(1f)
-            pressProgressAnim.snapTo(0f)
-            pressAlphaAnim.snapTo(0f)
-            return@LaunchedEffect
-        }
-        if (instantTapMode) {
-            pressProgressAnim.snapTo(0f)
-            pressAlphaAnim.snapTo(0f)
-            if (isPressed) {
-                DisplayRefreshCoordinator.pulseInteractionBoost()
-                pressScaleAnim.animateTo(
-                    targetValue = targetPressScale,
-                    animationSpec = tween(durationMillis = 18, easing = FluidExpoOutEasing)
-                )
-            } else {
+    if (!instantTapMode) {
+        LaunchedEffect(isPressed, pressEnabled, pressEffect) {
+            if (!pressEnabled) {
                 pressScaleAnim.snapTo(1f)
+                pressProgressAnim.snapTo(0f)
+                pressAlphaAnim.snapTo(0f)
+                return@LaunchedEffect
             }
-            return@LaunchedEffect
-        }
         if (isPressed) {
             DisplayRefreshCoordinator.pulseInteractionBoost()
             launch {
@@ -1927,11 +1930,12 @@ fun TactileNavItem(
                         animationSpec = tween(durationMillis = 105, easing = FluidExpoOutEasing)
                     )
                 }
-                launch {
-                    pressAlphaAnim.animateTo(
-                        targetValue = 0f,
-                        animationSpec = tween(durationMillis = 115, easing = FluidExpoOutEasing)
-                    )
+                    launch {
+                        pressAlphaAnim.animateTo(
+                            targetValue = 0f,
+                            animationSpec = tween(durationMillis = 115, easing = FluidExpoOutEasing)
+                        )
+                    }
                 }
             }
         }

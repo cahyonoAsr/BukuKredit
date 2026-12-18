@@ -172,6 +172,9 @@ object ThermalReceiptFormatter {
         }
         if (receiptPrefs.isElementVisible(ReceiptElementId.CUSTOMER) && entry.customerName.isNotBlank()) {
             sb.appendLine("${if (isHutang) "Debitur     " else "Pelanggan   "} : ${entry.customerName}")
+            if (entry.customerPaymentCode.isNotBlank()) {
+                sb.appendLine("Kode Bayar   : ${entry.customerPaymentCode}")
+            }
         }
         if (receiptPrefs.isElementVisible(ReceiptElementId.ITEM_NAME) && entry.productName.isNotBlank()) {
             sb.appendLine("${if (isHutang) "Pinjaman    " else "Barang/Ket  "} : ${entry.productName}")
@@ -186,6 +189,9 @@ object ThermalReceiptFormatter {
         }
         if (receiptPrefs.isElementVisible(ReceiptElementId.PAYMENT_METHOD)) {
             sb.appendLine("Metode       : ${entry.paymentMethodEnum().labelId}")
+            if (entry.midtransOrderId.isNotBlank()) {
+                sb.appendLine("Ref. Midtrans: ${entry.midtransOrderId}")
+            }
         }
         if (receiptPrefs.isElementVisible(ReceiptElementId.OFFICER) && entry.recordedByName.isNotBlank()) {
             sb.appendLine("Petugas      : ${entry.recordedByName}")
@@ -390,6 +396,9 @@ object ThermalReceiptFormatter {
         }
         if (prefs.isElementVisible(ReceiptElementId.CUSTOMER) && entry.customerName.isNotBlank()) {
             twoCol(if (isHutang) "Debitur:" else "Pelanggan:", entry.customerName)
+            if (entry.customerPaymentCode.isNotBlank()) {
+                twoCol("Kode Bayar:", entry.customerPaymentCode)
+            }
         }
         if (prefs.isElementVisible(ReceiptElementId.ITEM_NAME) && entry.productName.isNotBlank()) {
             wrapped("${if (isHutang) "Pinjaman" else "Barang"}: ${entry.productName}")
@@ -405,6 +414,9 @@ object ThermalReceiptFormatter {
         }
         if (prefs.isElementVisible(ReceiptElementId.PAYMENT_METHOD)) {
             twoCol("Metode:", entry.paymentMethodEnum().labelId)
+            if (entry.midtransOrderId.isNotBlank()) {
+                wrapped("Ref Midtrans: ${entry.midtransOrderId}")
+            }
         }
         if (prefs.isElementVisible(ReceiptElementId.OFFICER) && entry.recordedByName.isNotBlank()) {
             twoCol("Petugas:", entry.recordedByName)

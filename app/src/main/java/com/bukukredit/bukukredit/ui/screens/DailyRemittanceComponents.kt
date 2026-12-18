@@ -8,6 +8,8 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -70,6 +72,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.SecureFlagPolicy
+import com.bukukredit.bukukredit.ui.theme.LocalScreenSecurityEnabled
+import com.bukukredit.bukukredit.ui.theme.SyncDialogWindowSecureFlag
 import com.bukukredit.bukukredit.data.model.DailyRemittance
 import com.bukukredit.bukukredit.data.model.FormatUtils
 import com.bukukredit.bukukredit.data.model.PaymentMethod
@@ -344,10 +349,15 @@ fun DailyRemittanceDialog(
             .sumOf { it.amountSubmitted }
     }
 
+    val isScreenSecure = LocalScreenSecurityEnabled.current
     Dialog(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            securePolicy = if (isScreenSecure) SecureFlagPolicy.SecureOn else SecureFlagPolicy.Inherit
+        )
     ) {
+        SyncDialogWindowSecureFlag(isScreenSecure)
         MonetPopupContainer(
             cornerRadiusDp = 22.dp,
             shape = RoundedCornerShape(22.dp),
@@ -549,18 +559,23 @@ fun DailyRemittanceDialog(
                                         style = MaterialTheme.typography.labelMedium,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
-                                    Row(
+                                    @OptIn(ExperimentalLayoutApi::class)
+                                    FlowRow(
                                         modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp)
                                     ) {
-                                        PaymentMethod.entries.forEach { method ->
+                                        val remitMethods = if (data.canUseMidtrans) {
+                                            PaymentMethod.entries
+                                        } else {
+                                            listOf(PaymentMethod.TUNAI, PaymentMethod.TRANSFER, PaymentMethod.QRIS)
+                                        }
+                                        remitMethods.forEach { method ->
                                             FilterChip(
                                                 selected = selectedMethod == method,
                                                 onClick = { selectedMethod = method },
                                                 label = { Text(method.labelId) },
-                                                modifier = Modifier
-                                                    .weight(1f)
-                                                    .testTag("remittance_method_${method.name.lowercase()}")
+                                                modifier = Modifier.testTag("remittance_method_${method.name.lowercase()}")
                                             )
                                         }
                                     }

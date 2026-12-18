@@ -120,8 +120,8 @@ object ThemePackageManager {
             glassSurfaceAlpha = 0.96f,
             glassBorderAlpha = 0.16f,
             blurCardsEnabled = false,
-            blurNavBarEnabled = true,
-            blurBackdropEnabled = true,
+            blurNavBarEnabled = false,
+            blurBackdropEnabled = false,
             popupGlassTheme = PopupGlassThemePreset.AUTO_MONET,
             topBoundaryShape = TopBoundaryShapePreset.MINIMAL_FLAT,
             topBoundaryEdgeStyle = TopBoundaryEdgeStylePreset.MONET_SILK,
@@ -182,11 +182,11 @@ object ThemePackageManager {
             else -> if (isGestureAiActive) 1.40f else 1.35f
         }
 
-        // Optimasi GPU zero-stall: blur kartu & ambient shader selalu MATI agar 100% bandwidth GPU
-        // dipakai untuk frame scroll 120Hz & geser tab 1:1 tanpa drop frame.
-        val allowBackdropDepth = highTierGpu
-        val allowNavBlur = ramMb >= 3800 && hz >= 90 && cool
-        val allowStaggered = flagshipGpu && !isGestureAiActive
+        // Optimasi GPU zero-stall: blur kartu, nav bar, backdrop & ambient shader MATI secara default
+        // agar 100% bandwidth GPU dipakai untuk frame scroll 120Hz & geser tab 1:1 tanpa drop frame.
+        val allowBackdropDepth = false
+        val allowNavBlur = false
+        val allowStaggered = false
         val topGlow = when {
             flagshipGpu -> 0.24f
             highTierGpu -> 0.18f

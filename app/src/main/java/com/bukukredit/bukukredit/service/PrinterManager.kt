@@ -14,8 +14,10 @@ import com.bukukredit.bukukredit.data.model.FormatUtils
 import com.bukukredit.bukukredit.data.model.UserProfile
 import com.bukukredit.bukukredit.data.preferences.ReceiptDisplayPreferences
 import com.bukukredit.bukukredit.data.preferences.ReceiptDividerStyle
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -26,6 +28,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.util.UUID
+import kotlin.coroutines.coroutineContext
 
 sealed interface PrinterConnectionState {
     data object Disconnected : PrinterConnectionState
@@ -521,6 +524,7 @@ class PrinterManager(
         val out = socket.outputStream
         var offset = 0
         while (offset < payload.size) {
+            coroutineContext.ensureActive()
             val len = (payload.size - offset).coerceAtMost(WRITE_CHUNK_BYTES)
             out.write(payload, offset, len)
             out.flush()
@@ -547,15 +551,22 @@ class PrinterManager(
     private fun openRfcommSocketWithFallback(device: BluetoothDevice): BluetoothSocket {
         val secureSocket = device.createRfcommSocketToServiceRecord(SPP_UUID)
         return try {
+            if (Thread.currentThread().isInterrupted) {
+                throw CancellationException("Bluetooth connect interrupted")
+            }
             secureSocket.connect()
             secureSocket
         } catch (primaryErr: Exception) {
             runCatching { secureSocket.close() }
+            if (primaryErr is CancellationException || Thread.currentThread().isInterrupted) {
+                throw primaryErr
+            }
+            val insecureSocket = device.createInsecureRfcommSocketToServiceRecord(SPP_UUID)
             try {
-                val insecureSocket = device.createInsecureRfcommSocketToServiceRecord(SPP_UUID)
                 insecureSocket.connect()
                 insecureSocket
             } catch (_: Exception) {
+                runCatching { insecureSocket.close() }
                 throw primaryErr
             }
         }

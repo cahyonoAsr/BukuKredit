@@ -49,8 +49,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.bukukredit.bukukredit.data.cache.CachedDashboardSnapshot
 import com.bukukredit.bukukredit.data.model.FormatUtils
+import com.bukukredit.bukukredit.service.AdaptiveBatteryProfile
+import com.bukukredit.bukukredit.service.AdaptivePerformanceAiEngine
+import com.bukukredit.bukukredit.service.AppIntelligenceGuardian
 import com.bukukredit.bukukredit.ui.theme.LedgerTokens
 import kotlinx.coroutines.delay
 
@@ -60,6 +64,14 @@ import kotlinx.coroutines.delay
  */
 @Composable
 fun rememberSkeletonPulseAlpha(): Float {
+    val perfSnap by AdaptivePerformanceAiEngine.snapshot.collectAsStateWithLifecycle()
+    val guardianSnap by AppIntelligenceGuardian.snapshot.collectAsStateWithLifecycle()
+    val reduceMotionForBattery = perfSnap.powerSaveModeActive ||
+        perfSnap.thermalThrottleActive ||
+        guardianSnap.activeBatteryProfile == AdaptiveBatteryProfile.DEEP_ECO
+    if (reduceMotionForBattery) {
+        return 0.62f
+    }
     val transition = rememberInfiniteTransition(label = "gpu_skeleton_pulse")
     val alpha by transition.animateFloat(
         initialValue = 0.38f,

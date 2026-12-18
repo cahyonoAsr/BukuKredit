@@ -828,6 +828,15 @@ fun DigitalReceiptPaperCard(
                     fontSize = fontSp(ReceiptElementId.CUSTOMER),
                     inkColor = paperInk
                 )
+                if (entry.customerPaymentCode.isNotBlank()) {
+                    ReceiptRow(
+                        label = "Kode Bayar",
+                        value = entry.customerPaymentCode,
+                        fontFamily = JetBrainsMonoFontFamily,
+                        fontSize = fontSp(ReceiptElementId.CUSTOMER),
+                        inkColor = paperInk
+                    )
+                }
             }
             if (visible(ReceiptElementId.ITEM_NAME) && entry.productName.isNotBlank()) {
                 ReceiptRow(
@@ -858,6 +867,16 @@ fun DigitalReceiptPaperCard(
                     fontSize = fontSp(ReceiptElementId.PAYMENT_METHOD),
                     inkColor = paperInk
                 )
+                if (entry.midtransOrderId.isNotBlank()) {
+                    ReceiptRow(
+                        label = "Ref. Midtrans",
+                        value = entry.midtransOrderId,
+                        fontFamily = JetBrainsMonoFontFamily,
+                        fontSize = (receiptPrefs.resolvedFontSizeSp(ReceiptElementId.PAYMENT_METHOD) - 1f)
+                            .coerceAtLeast(ReceiptDisplayPreferences.MIN_ELEMENT_FONT_SP).sp,
+                        inkColor = paperInk
+                    )
+                }
             }
             if (visible(ReceiptElementId.OFFICER) && entry.recordedByName.isNotBlank()) {
                 ReceiptRow(

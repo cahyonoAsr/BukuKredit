@@ -102,10 +102,12 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.bukukredit.bukukredit.data.model.AppOperatingMode
 import com.bukukredit.bukukredit.data.model.CreditContract
 import com.bukukredit.bukukredit.data.model.FormatUtils
 import com.bukukredit.bukukredit.data.model.PaymentMethod
+import com.bukukredit.bukukredit.service.AdaptivePerformanceAiEngine
 import com.bukukredit.bukukredit.service.OfflineVoicePayEngine
 import com.bukukredit.bukukredit.service.OfflineVoicePayResult
 import com.bukukredit.bukukredit.service.VoicePayCandidate
@@ -600,7 +602,9 @@ fun FloatingVoicePayOverlay(
                 .padding(end = 16.dp, bottom = bottomOverlayClearance + 84.dp),
             contentAlignment = Alignment.Center
         ) {
-            if (isListening) {
+            val voicePerfSnap by AdaptivePerformanceAiEngine.snapshot.collectAsStateWithLifecycle()
+            val ecoReducedAnimations = voicePerfSnap.powerSaveModeActive || voicePerfSnap.thermalThrottleActive
+            if (isListening && !ecoReducedAnimations) {
                 val pulseTransition = rememberInfiniteTransition(label = "voicePayPulse")
                 val pulseScale by pulseTransition.animateFloat(
                     initialValue = 1.0f,
@@ -626,6 +630,13 @@ fun FloatingVoicePayOverlay(
                         .scale(pulseScale)
                         .clip(CircleShape)
                         .background(colorScheme.error.copy(alpha = pulseAlpha))
+                )
+            } else if (isListening) {
+                Box(
+                    modifier = Modifier
+                        .size(64.dp)
+                        .clip(CircleShape)
+                        .background(colorScheme.error.copy(alpha = 0.22f))
                 )
             }
 
@@ -1195,38 +1206,50 @@ private fun VoiceEqualizerBars(
     rmsDb: Float,
     barColor: Color
 ) {
-    val infinite = rememberInfiniteTransition(label = "voiceEqWave")
-    val phaseA by infinite.animateFloat(
-        initialValue = 0.35f,
-        targetValue = 1.0f,
-        animationSpec = infiniteRepeatable(tween(340), RepeatMode.Reverse),
-        label = "eqA"
-    )
-    val phaseB by infinite.animateFloat(
-        initialValue = 0.95f,
-        targetValue = 0.30f,
-        animationSpec = infiniteRepeatable(tween(420), RepeatMode.Reverse),
-        label = "eqB"
-    )
-    val phaseC by infinite.animateFloat(
-        initialValue = 0.45f,
-        targetValue = 1.0f,
-        animationSpec = infiniteRepeatable(tween(290), RepeatMode.Reverse),
-        label = "eqC"
-    )
+    val eqPerfSnap by AdaptivePerformanceAiEngine.snapshot.collectAsStateWithLifecycle()
+    val ecoMode = eqPerfSnap.powerSaveModeActive || eqPerfSnap.thermalThrottleActive
     val levelBoost by animateFloatAsState(
         targetValue = (rmsDb / 10f).coerceIn(0f, 1f),
-        animationSpec = tween(90),
+        animationSpec = tween(if (ecoMode) 140 else 90),
         label = "eqBoost"
     )
 
-    val weights = listOf(
-        (0.32f + phaseA * 0.48f + levelBoost * 0.25f).coerceIn(0.25f, 1f),
-        (0.42f + phaseB * 0.50f + levelBoost * 0.30f).coerceIn(0.25f, 1f),
-        (0.55f + phaseC * 0.45f + levelBoost * 0.35f).coerceIn(0.30f, 1f),
-        (0.42f + phaseA * 0.50f + levelBoost * 0.30f).coerceIn(0.25f, 1f),
-        (0.32f + phaseB * 0.48f + levelBoost * 0.25f).coerceIn(0.25f, 1f)
-    )
+    val weights = if (ecoMode) {
+        listOf(
+            (0.45f + levelBoost * 0.35f).coerceIn(0.25f, 1f),
+            (0.65f + levelBoost * 0.35f).coerceIn(0.25f, 1f),
+            (0.82f + levelBoost * 0.18f).coerceIn(0.30f, 1f),
+            (0.65f + levelBoost * 0.35f).coerceIn(0.25f, 1f),
+            (0.45f + levelBoost * 0.35f).coerceIn(0.25f, 1f)
+        )
+    } else {
+        val infinite = rememberInfiniteTransition(label = "voiceEqWave")
+        val phaseA by infinite.animateFloat(
+            initialValue = 0.35f,
+            targetValue = 1.0f,
+            animationSpec = infiniteRepeatable(tween(340), RepeatMode.Reverse),
+            label = "eqA"
+        )
+        val phaseB by infinite.animateFloat(
+            initialValue = 0.95f,
+            targetValue = 0.30f,
+            animationSpec = infiniteRepeatable(tween(420), RepeatMode.Reverse),
+            label = "eqB"
+        )
+        val phaseC by infinite.animateFloat(
+            initialValue = 0.45f,
+            targetValue = 1.0f,
+            animationSpec = infiniteRepeatable(tween(290), RepeatMode.Reverse),
+            label = "eqC"
+        )
+        listOf(
+            (0.32f + phaseA * 0.48f + levelBoost * 0.25f).coerceIn(0.25f, 1f),
+            (0.42f + phaseB * 0.50f + levelBoost * 0.30f).coerceIn(0.25f, 1f),
+            (0.55f + phaseC * 0.45f + levelBoost * 0.35f).coerceIn(0.30f, 1f),
+            (0.42f + phaseA * 0.50f + levelBoost * 0.30f).coerceIn(0.25f, 1f),
+            (0.32f + phaseB * 0.48f + levelBoost * 0.25f).coerceIn(0.25f, 1f)
+        )
+    }
 
     Row(
         horizontalArrangement = Arrangement.spacedBy(5.dp),

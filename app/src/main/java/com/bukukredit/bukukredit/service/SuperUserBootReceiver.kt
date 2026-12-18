@@ -22,7 +22,7 @@ class SuperUserBootReceiver : BroadcastReceiver() {
             ReminderNotificationHelper.ensureChannel(context)
             val enabled = SuperUserNotificationStateStore.isBackgroundAlertsEnabled(context)
             ReminderNotificationHelper.scheduleSuperUserBackgroundSync(context, enabled)
-            if (enabled) {
+            if (enabled && !OfflineAiConnectivity.isManualOffline()) {
                 ReminderNotificationHelper.scheduleImmediateSuperUserSync(context, delayMs = 45_000L)
             }
         }

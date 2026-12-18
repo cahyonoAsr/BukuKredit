@@ -91,6 +91,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.SecureFlagPolicy
+import com.bukukredit.bukukredit.ui.theme.LocalScreenSecurityEnabled
+import com.bukukredit.bukukredit.ui.theme.SyncDialogWindowSecureFlag
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.bukukredit.bukukredit.BuildConfig
 import com.bukukredit.bukukredit.data.model.AppUpdateRelease
@@ -621,10 +624,15 @@ private fun PublishAppUpdateDialog(
     val normalizedPreviewUrl = remember(downloadUrl) { normalizeApkDownloadUrl(downloadUrl) }
     val isDriveOptimized = normalizedPreviewUrl != downloadUrl.trim() && downloadUrl.trim().startsWith("https://")
 
+    val isScreenSecure = LocalScreenSecurityEnabled.current
     Dialog(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            securePolicy = if (isScreenSecure) SecureFlagPolicy.SecureOn else SecureFlagPolicy.Inherit
+        )
     ) {
+        SyncDialogWindowSecureFlag(isScreenSecure)
         MonetPopupContainer(
             cornerRadiusDp = 24.dp,
             shape = MaterialTheme.shapes.extraLarge,
