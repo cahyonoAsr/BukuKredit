@@ -71,8 +71,12 @@ data class MasterSecurityPreferences(
  * - Capped JSON security audit log manager
  */
 object MasterSecurityManager {
-    private const val PBKDF2_PREFIX = "pbkdf2_v1$"
-    private const val PBKDF2_ITERATIONS = 12_000
+    private const val PBKDF2_PREFIX_V1 = "pbkdf2_v1$"
+    private const val PBKDF2_PREFIX_V2 = "pbkdf2_v2$"
+    private const val PBKDF2_ITERATIONS_V1 = 12_000
+    private const val PBKDF2_ITERATIONS_V2 = 100_000
+    private const val PBKDF2_MIN_ITERATIONS = 10_000
+    private const val PBKDF2_MAX_ITERATIONS = 500_000
     private const val PBKDF2_KEY_BITS = 256
     private const val SALT_BYTES = 16
     const val MAX_FAILED_ATTEMPTS = 5
@@ -83,23 +87,54 @@ object MasterSecurityManager {
     fun hashSecretPbkdf2(secretPlain: String): String {
         val salt = ByteArray(SALT_BYTES)
         secureRandom.nextBytes(salt)
-        val derived = derivePbkdf2(secretPlain.toCharArray(), salt, PBKDF2_ITERATIONS, PBKDF2_KEY_BITS)
-        return "$PBKDF2_PREFIX${bytesToHex(salt)}$${bytesToHex(derived)}"
+        val chars = secretPlain.toCharArray()
+        val derived = try {
+            derivePbkdf2(chars, salt, PBKDF2_ITERATIONS_V2, PBKDF2_KEY_BITS)
+        } finally {
+            chars.fill('\u0000')
+        }
+        return "$PBKDF2_PREFIX_V2$PBKDF2_ITERATIONS_V2$${bytesToHex(salt)}$${bytesToHex(derived)}"
     }
 
     fun verifySecret(secretPlain: String, storedHash: String?): Boolean {
         if (secretPlain.isEmpty() || storedHash.isNullOrBlank()) return false
-        return if (storedHash.startsWith(PBKDF2_PREFIX)) {
-            val parts = storedHash.removePrefix(PBKDF2_PREFIX).split("$")
-            if (parts.size != 2) return false
-            val salt = hexToBytes(parts[0]) ?: return false
-            val expected = hexToBytes(parts[1]) ?: return false
-            val actual = derivePbkdf2(secretPlain.toCharArray(), salt, PBKDF2_ITERATIONS, expected.size * 8)
-            constantTimeEquals(actual, expected)
-        } else {
-            // Backward compatibility with legacy SHA-256 hashes
-            val legacy = StaffAuthConstants.sha256(secretPlain)
-            constantTimeEquals(legacy.toByteArray(Charsets.UTF_8), storedHash.toByteArray(Charsets.UTF_8))
+        return when {
+            storedHash.startsWith(PBKDF2_PREFIX_V2) -> {
+                val parts = storedHash.removePrefix(PBKDF2_PREFIX_V2).split("$")
+                if (parts.size != 3) return false
+                val iterations = parts[0].toIntOrNull()
+                    ?.takeIf { it in PBKDF2_MIN_ITERATIONS..PBKDF2_MAX_ITERATIONS }
+                    ?: return false
+                val salt = hexToBytes(parts[1]) ?: return false
+                val expected = hexToBytes(parts[2]) ?: return false
+                if (salt.isEmpty() || expected.isEmpty()) return false
+                val chars = secretPlain.toCharArray()
+                val actual = try {
+                    derivePbkdf2(chars, salt, iterations, expected.size * 8)
+                } finally {
+                    chars.fill('\u0000')
+                }
+                constantTimeEquals(actual, expected)
+            }
+            storedHash.startsWith(PBKDF2_PREFIX_V1) -> {
+                val parts = storedHash.removePrefix(PBKDF2_PREFIX_V1).split("$")
+                if (parts.size != 2) return false
+                val salt = hexToBytes(parts[0]) ?: return false
+                val expected = hexToBytes(parts[1]) ?: return false
+                if (salt.isEmpty() || expected.isEmpty()) return false
+                val chars = secretPlain.toCharArray()
+                val actual = try {
+                    derivePbkdf2(chars, salt, PBKDF2_ITERATIONS_V1, expected.size * 8)
+                } finally {
+                    chars.fill('\u0000')
+                }
+                constantTimeEquals(actual, expected)
+            }
+            else -> {
+                // Backward compatibility with legacy SHA-256 hashes
+                val legacy = StaffAuthConstants.sha256(secretPlain)
+                constantTimeEquals(legacy.toByteArray(Charsets.UTF_8), storedHash.toByteArray(Charsets.UTF_8))
+            }
         }
     }
 

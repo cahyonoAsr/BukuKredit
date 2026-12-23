@@ -360,6 +360,14 @@ object AppUpdateDownloader {
                 }
                 activeTempFile = null
 
+                // Security verification: ensure the downloaded APK has a valid Android manifest
+                // and matches this app's packageName before exposing it to the system installer.
+                val archiveError = verifyUpdateApkPackage(appContext, finalApkFile)
+                if (archiveError != null) {
+                    runCatching { finalApkFile.delete() }
+                    throw IllegalStateException(archiveError)
+                }
+
                 // Best-effort zero-permission copy into public Downloads on Android 10+
                 val savedDownloadsName = saveCopyToMediaStoreDownloads(appContext, finalApkFile, safeFileName)
 
@@ -433,6 +441,15 @@ object AppUpdateDownloader {
         if (!apkFile.exists() || apkFile.length() < 1024L || !isConfinedApkPath(appContext, apkFile)) {
             return ApkInstallLaunchResult.FileMissing
         }
+        val isAppUpdateFile = runCatching {
+            val allowedUpdatesDir = File(appContext.cacheDir, UPDATE_CACHE_DIR).canonicalPath + File.separator
+            apkFile.canonicalPath.startsWith(allowedUpdatesDir)
+        }.getOrDefault(false)
+        if (isAppUpdateFile) {
+            verifyUpdateApkPackage(appContext, apkFile)?.let { errMsg ->
+                return ApkInstallLaunchResult.Failed(errMsg)
+            }
+        }
         if (needsUnknownSourcesPermission(appContext)) {
             return ApkInstallLaunchResult.NeedsUnknownSourcesPermission
         }
@@ -456,12 +473,41 @@ object AppUpdateDownloader {
         }
     }
 
+    private fun verifyUpdateApkPackage(context: Context, apkFile: File): String? {
+        val pkgInfo = runCatching {
+            val pm = context.packageManager
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.getPackageArchiveInfo(
+                    apkFile.absolutePath,
+                    android.content.pm.PackageManager.PackageInfoFlags.of(0L)
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                pm.getPackageArchiveInfo(apkFile.absolutePath, 0)
+            }
+        }.getOrNull() ?: return "File APK rusak atau bukan paket Android yang valid."
+
+        if (pkgInfo.packageName != context.packageName) {
+            return "Keamanan: paket APK (${pkgInfo.packageName}) tidak cocok dengan aplikasi ini (${context.packageName})."
+        }
+        return null
+    }
+
+    private fun isSameCookieDomain(initialHost: String, targetHost: String): Boolean {
+        val a = initialHost.lowercase(Locale.ROOT)
+        val b = targetHost.lowercase(Locale.ROOT)
+        if (a == b) return true
+        val googleSuffixes = listOf(".google.com", ".googleusercontent.com")
+        val aIsGoogle = a == "google.com" || googleSuffixes.any { a.endsWith(it) }
+        val bIsGoogle = b == "google.com" || googleSuffixes.any { b.endsWith(it) }
+        return aIsGoogle && bIsGoogle
+    }
+
     private fun isConfinedApkPath(context: Context, file: File): Boolean {
         return runCatching {
             val canonical = file.canonicalPath
             val allowedUpdatesDir = File(context.cacheDir, UPDATE_CACHE_DIR).canonicalPath + File.separator
-            val allowedPortalDir = File(context.filesDir, "online_portal_apks").canonicalPath + File.separator
-            canonical.startsWith(allowedUpdatesDir) || canonical.startsWith(allowedPortalDir)
+            canonical.startsWith(allowedUpdatesDir)
         }.getOrDefault(false)
     }
 
@@ -498,6 +544,7 @@ object AppUpdateDownloader {
         fileName: String
     ): HttpURLConnection {
         var currentUrl = initialUrl
+        val originHost = runCatching { URL(initialUrl).host.orEmpty() }.getOrDefault("")
         repeat(MAX_REDIRECTS) { hop ->
             coroutineContext.ensureActive()
             if (!currentUrl.startsWith("https://", ignoreCase = true)) {
@@ -511,14 +558,16 @@ object AppUpdateDownloader {
                     statusText = "Mengikuti tautan unduhan ($hop)..."
                 )
             }
-            val conn = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
+            val parsedUrl = URL(currentUrl)
+            val allowCookiesForHop = originHost.isNotBlank() && isSameCookieDomain(originHost, parsedUrl.host.orEmpty())
+            val conn = (parsedUrl.openConnection() as HttpURLConnection).apply {
                 instanceFollowRedirects = false
                 requestMethod = "GET"
                 connectTimeout = CONNECT_TIMEOUT_MS
                 readTimeout = READ_TIMEOUT_MS
                 setRequestProperty("User-Agent", USER_AGENT)
                 setRequestProperty("Accept", "*/*")
-                if (cookies.isNotEmpty()) {
+                if (allowCookiesForHop && cookies.isNotEmpty()) {
                     setRequestProperty(
                         "Cookie",
                         cookies.entries.joinToString("; ") { "${it.key}=${it.value}" }
@@ -528,14 +577,16 @@ object AppUpdateDownloader {
             activeConnection = conn
             conn.connect()
 
-            // Collect cookies across redirects (needed for Google Drive confirm tokens)
-            conn.headerFields["Set-Cookie"]?.forEach { rawCookie ->
-                val pair = rawCookie.substringBefore(';').trim()
-                val eqIdx = pair.indexOf('=')
-                if (eqIdx > 0) {
-                    val key = pair.substring(0, eqIdx).trim()
-                    val value = pair.substring(eqIdx + 1).trim()
-                    if (key.isNotEmpty()) cookies[key] = value
+            // Collect cookies across redirects only on trusted same-domain hops (needed for Google Drive confirm tokens)
+            if (allowCookiesForHop) {
+                conn.headerFields["Set-Cookie"]?.forEach { rawCookie ->
+                    val pair = rawCookie.substringBefore(';').trim()
+                    val eqIdx = pair.indexOf('=')
+                    if (eqIdx > 0) {
+                        val key = pair.substring(0, eqIdx).trim()
+                        val value = pair.substring(eqIdx + 1).trim()
+                        if (key.isNotEmpty()) cookies[key] = value
+                    }
                 }
             }
 

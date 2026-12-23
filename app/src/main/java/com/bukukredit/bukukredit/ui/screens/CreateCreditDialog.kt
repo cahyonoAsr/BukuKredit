@@ -1,6 +1,7 @@
 package com.bukukredit.bukukredit.ui.screens
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -59,6 +60,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -155,22 +158,23 @@ fun CreateCreditDialog(
     val effectiveProductId = draftPrefill?.productId ?: preselectedProductId
     var selectedCustomer by remember(customers, preselectedCustomerId) {
         mutableStateOf(
-            customers.firstOrNull { it.id == preselectedCustomerId } ?: customers.firstOrNull()
+            preselectedCustomerId?.takeIf { it.isNotBlank() }?.let { id ->
+                customers.firstOrNull { it.id == id }
+            }
         )
     }
     var selectedProduct by remember(products, effectiveProductId, isHutang) {
         mutableStateOf(
-            if (isHutang) {
-                products.firstOrNull { it.id == effectiveProductId }
-            } else {
-                products.firstOrNull { it.id == effectiveProductId } ?: products.firstOrNull()
+            effectiveProductId?.takeIf { it.isNotBlank() }?.let { id ->
+                products.firstOrNull { it.id == id }
             }
         )
     }
     var loanTitleText by remember(effectiveProductId, isHutang) {
         mutableStateOf(
-            products.firstOrNull { it.id == effectiveProductId }?.name?.takeIf { isHutang }
-                ?: "Pinjaman Tunai"
+            effectiveProductId?.takeIf { it.isNotBlank() && isHutang }?.let { id ->
+                products.firstOrNull { it.id == id }?.name
+            }.orEmpty()
         )
     }
     var customerMenuOpen by remember { mutableStateOf(false) }
@@ -181,7 +185,7 @@ fun CreateCreditDialog(
 
     // Always resolve the latest Customer record (in case Data Pelanggan NIK was just updated or synced)
     val liveSelectedCustomer = remember(customers, selectedCustomer?.id) {
-        customers.firstOrNull { it.id == selectedCustomer?.id } ?: selectedCustomer
+        selectedCustomer?.let { sel -> customers.firstOrNull { it.id == sel.id } ?: sel }
     }
 
     // Mandatory KTP field + auto-fill from Data Pelanggan NIK + 1-KTP-1-Contract duplicate check
@@ -200,28 +204,32 @@ fun CreateCreditDialog(
         normalizedKtp.length >= 8 && normalizedKtp in activeKtpSet
     }
     var assignedCollectorId by remember { mutableStateOf("") }
-    var selectedRegionCode by remember(defaultRegionCode, permittedRegions, isSuperUser) {
-        val initialRaw = RegionCatalog.normalizeCode(selectedCustomer?.regionCode).ifEmpty {
-            RegionCatalog.normalizeCode(defaultRegionCode)
+    var selectedRegionCode by remember(preselectedCustomerId, permittedRegions, isSuperUser) {
+        val initialRaw = if (selectedCustomer != null) {
+            RegionCatalog.normalizeCode(selectedCustomer?.regionCode)
+        } else {
+            ""
         }
         val clamped = when {
+            initialRaw.isEmpty() -> ""
             isSuperUser -> initialRaw
-            permittedRegions.isEmpty() -> RegionCatalog.UNASSIGNED_CODE
+            permittedRegions.isEmpty() -> ""
             permittedRegions.any { it.effectiveCode().equals(initialRaw, ignoreCase = true) } -> initialRaw
-            else -> permittedRegions.first().effectiveCode()
+            else -> ""
         }
         mutableStateOf(clamped)
     }
 
     LaunchedEffect(selectedCustomer?.id, selectedCustomer?.regionCode, permittedRegions, isSuperUser) {
-        val custRegion = RegionCatalog.normalizeCode(selectedCustomer?.regionCode)
+        val sel = selectedCustomer ?: return@LaunchedEffect
+        val custRegion = RegionCatalog.normalizeCode(sel.regionCode)
         if (custRegion.isNotEmpty()) {
             val isPermitted = isSuperUser || permittedRegions.any {
                 it.effectiveCode().equals(custRegion, ignoreCase = true)
             }
-            if (isPermitted) {
-                selectedRegionCode = custRegion
-            }
+            selectedRegionCode = if (isPermitted) custRegion else ""
+        } else {
+            selectedRegionCode = ""
         }
     }
 
@@ -512,25 +520,12 @@ fun CreateCreditDialog(
         text = {
             val dialogScrollState = rememberScrollState()
             BindScrollPerformanceGate(dialogScrollState)
-            var guidedMode by remember { mutableStateOf(false) }
-            var guidedStep by remember { mutableIntStateOf(0) }
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .verticalScroll(dialogScrollState),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                if (LocalAiFeatureAccess.current.isEnabled(com.bukukredit.bukukredit.data.model.AiManagedFeature.AI_GUIDED_CREDIT_FORM)) {
-                    GuidedCreditFormModeBar(
-                        guidedMode = guidedMode,
-                        guidedStep = guidedStep,
-                        onToggleGuidedMode = { enabled ->
-                            guidedMode = enabled
-                            if (enabled) guidedStep = 0
-                        },
-                        onSelectStep = { guidedStep = it }
-                    )
-                }
                 // Active Operating Mode Banner (switchable via Settings)
                 Surface(
                     color = if (isHutang) MaterialTheme.colorScheme.tertiaryContainer else MaterialTheme.colorScheme.primaryContainer,
@@ -560,7 +555,6 @@ fun CreateCreditDialog(
                     }
                 }
 
-                if (!guidedMode || guidedStep == 0) {
                 // Customer / Debitur Picker + Quick Add
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -573,10 +567,11 @@ fun CreateCreditDialog(
                         modifier = Modifier.weight(1f)
                     ) {
                         OutlinedTextField(
-                            value = selectedCustomer?.name ?: if (isHutang) "Pilih Debitur" else "Pilih Pelanggan",
+                            value = selectedCustomer?.name.orEmpty(),
                             onValueChange = {},
                             readOnly = true,
                             label = { Text(if (isHutang) "Debitur *" else "Pelanggan *") },
+                            placeholder = { Text(if (isHutang) "Pilih Debitur" else "Pilih Pelanggan") },
                             trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = customerMenuOpen) },
                             modifier = Modifier
                                 .menuAnchor(MenuAnchorType.PrimaryNotEditable)
@@ -689,13 +684,51 @@ fun CreateCreditDialog(
                     }
                 }
 
-                // Wilayah Dropdown — strictly displays ONLY regions permitted by Super User
+                if (liveSelectedCustomer != null) {
+                    androidx.compose.runtime.key(liveSelectedCustomer.id) {
+                        var zoomedCreateIdentityPhoto by remember(liveSelectedCustomer.id) {
+                            mutableStateOf<Pair<String, androidx.compose.ui.graphics.ImageBitmap>?>(null)
+                        }
+                        CustomerIdentityPhotosCard(
+                            customerName = liveSelectedCustomer.name,
+                            customerKtpNumber = liveSelectedCustomer.ktpNumber.ifBlank { customerKtpInput },
+                            facePhotoBase64 = liveSelectedCustomer.facePhotoBase64,
+                            ktpPhotoBase64 = liveSelectedCustomer.ktpPhotoBase64,
+                            onZoomPhoto = { title, bmp -> zoomedCreateIdentityPhoto = title to bmp }
+                        )
+                        val zoomedPhoto = zoomedCreateIdentityPhoto
+                        if (zoomedPhoto != null) {
+                            AlertDialog(
+                                onDismissRequest = { zoomedCreateIdentityPhoto = null },
+                                title = { Text(zoomedPhoto.first, maxLines = 2, overflow = TextOverflow.Ellipsis) },
+                                text = {
+                                    Image(
+                                        bitmap = zoomedPhoto.second,
+                                        contentDescription = zoomedPhoto.first,
+                                        contentScale = ContentScale.Fit,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(260.dp)
+                                            .clip(RoundedCornerShape(12.dp))
+                                    )
+                                },
+                                confirmButton = {
+                                    TextButton(onClick = { zoomedCreateIdentityPhoto = null }) { Text("Tutup") }
+                                }
+                            )
+                        }
+                    }
+                }
+
+                // Wilayah Dropdown — kosongkan saat menambah awal sampai dipilih / terisi dari pelanggan
                 RegionDropdownSelector(
                     selectedRegionCode = selectedRegionCode,
                     permittedRegions = permittedRegions,
                     allRegions = allRegions,
                     allowUnassigned = allowUnassignedRegion,
                     isSuperUser = isSuperUser,
+                    requireExplicitSelection = true,
+                    placeholderText = if (isHutang) "Pilih wilayah hutang..." else "Pilih wilayah kredit...",
                     label = if (isHutang) "Wilayah Hutang Piutang" else "Wilayah Kredit",
                     onSelectRegion = { selectedRegionCode = it },
                     testTag = "credit_region_dropdown"
@@ -744,10 +777,11 @@ fun CreateCreditDialog(
                             modifier = Modifier.weight(1f)
                         ) {
                             OutlinedTextField(
-                                value = selectedProduct?.name ?: "Input Manual / Pilih Paket Pinjaman",
+                                value = selectedProduct?.name.orEmpty(),
                                 onValueChange = {},
                                 readOnly = true,
                                 label = { Text("Paket Pinjaman (Opsional)") },
+                                placeholder = { Text("Input Manual / Pilih Paket Pinjaman") },
                                 trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = productMenuOpen) },
                                 modifier = Modifier
                                     .menuAnchor(MenuAnchorType.PrimaryNotEditable)
@@ -836,10 +870,11 @@ fun CreateCreditDialog(
                             modifier = Modifier.weight(1f)
                         ) {
                             OutlinedTextField(
-                                value = selectedProduct?.name ?: "Pilih Barang",
+                                value = selectedProduct?.name.orEmpty(),
                                 onValueChange = {},
                                 readOnly = true,
                                 label = { Text("Barang Kredit *") },
+                                placeholder = { Text("Pilih Barang") },
                                 trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = productMenuOpen) },
                                 modifier = Modifier
                                     .menuAnchor(MenuAnchorType.PrimaryNotEditable)
@@ -896,20 +931,6 @@ fun CreateCreditDialog(
                     }
                 )
 
-                // Fitur #5 (AI Vision): Verifikasi otomatis kualitas foto serah terima
-                if (LocalAiFeatureAccess.current.isEnabled(com.bukukredit.bukukredit.data.model.AiManagedFeature.AI_DOC_PHOTO_VERIFY)) {
-                    AiDocumentPhotoVerifyBar(
-                        photoBase64 = handoverPhotoBase64,
-                        documentLabel = if (isHutang) {
-                            "Foto Serah Terima Dana Hutang"
-                        } else {
-                            "Foto Serah Terima Pelanggan & Barang Kredit"
-                        }
-                    )
-                }
-                }
-
-                if (!guidedMode || guidedStep == 1) {
                 OutlinedTextField(
                     value = baseCashPriceText,
                     onValueChange = { input ->
@@ -1221,32 +1242,6 @@ fun CreateCreditDialog(
                     }
                 }
 
-                // Fitur #1: Skor Risiko & Kelayakan Kredit Pelanggan
-                if (LocalAiFeatureAccess.current.isEnabled(com.bukukredit.bukukredit.data.model.AiManagedFeature.AI_CREDIT_RISK)) {
-                    AiCreditRiskInlineCard(
-                        customer = liveSelectedCustomer,
-                        customerKtpNumber = customerKtpInput,
-                        itemName = if (isHutang) {
-                            loanTitleText.ifBlank { selectedProduct?.name ?: "Pinjaman Tunai" }
-                        } else {
-                            selectedProduct?.name.orEmpty()
-                        },
-                        totalPrice = totalVal,
-                        downPayment = dpVal,
-                        frequency = frequency,
-                        totalInstallments = tenorVal,
-                        installmentAmount = effectiveInstallment,
-                        isHutangMode = isHutang,
-                        existingCredits = existingCredits,
-                        onApplyRecommendedDp = { recDp ->
-                            downPaymentText = recDp.toString()
-                            errorMsg = null
-                        }
-                    )
-                }
-                }
-
-                if (!guidedMode || guidedStep == 2) {
                 // Multi-template legal agreement + Pihak Pertama + Pelanggan + Saksi I & II
                 CreditAgreementFormSection(
                     selectedTemplateId = selectedTemplateId,
@@ -1306,31 +1301,6 @@ fun CreateCreditDialog(
                         isWitness2SigOverridden = newSig != accountWitness2Signature
                     }
                 )
-                }
-
-                if (guidedMode) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        if (guidedStep > 0) {
-                            OutlinedButton(
-                                onClick = { guidedStep -= 1 },
-                                modifier = Modifier.weight(1f).height(46.dp)
-                            ) {
-                                Text("Sebelumnya")
-                            }
-                        }
-                        if (guidedStep < 2) {
-                            Button(
-                                onClick = { guidedStep += 1 },
-                                modifier = Modifier.weight(1f).height(46.dp)
-                            ) {
-                                Text("Lanjut Langkah ${guidedStep + 2}/3")
-                            }
-                        }
-                    }
-                }
 
                 if (!errorMsg.isNullOrBlank()) {
                     Text(
@@ -1372,6 +1342,8 @@ fun CreateCreditDialog(
                         c == null -> errorMsg = "Pilih atau tambah pelanggan terlebih dahulu."
                         normalizedKtp.length < 8 -> errorMsg = "Nomor KTP wajib diisi (minimal 8 digit)."
                         isKtpAlreadyUsed -> errorMsg = "Nomor KTP $normalizedKtp sudah pernah mengajukan $typeWord (1 KTP hanya 1 kali $typeWord)."
+                        !allowUnassignedRegion && permittedRegions.isNotEmpty() && selectedRegionCode.isBlank() ->
+                            errorMsg = "Pilih wilayah terlebih dahulu."
                         resolvedProduct == null -> errorMsg = if (isHutang) {
                             "Isi keterangan hutang / pinjaman terlebih dahulu."
                         } else {

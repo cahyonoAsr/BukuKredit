@@ -109,6 +109,7 @@ object FcmTokenSyncManager {
                     return@withLock
                 }
                 try {
+                    @Suppress("DEPRECATION")
                     val token = FirebaseMessaging.getInstance().token.await().trim()
                     if (token.isNotBlank()) {
                         cacheToken(appCtx, token)
@@ -148,6 +149,7 @@ object FcmTokenSyncManager {
         return appScope.async {
             tokenFetchMutex.withLock {
                 try {
+                    @Suppress("DEPRECATION")
                     val token = FirebaseMessaging.getInstance().token.await().trim()
                     if (token.isBlank()) {
                         Result.failure(IllegalStateException("Token Firebase (FCM) belum tersedia dari perangkat."))

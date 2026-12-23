@@ -34,9 +34,11 @@ import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.Placeable
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.pageLeft
 import androidx.compose.ui.semantics.pageRight
@@ -48,8 +50,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import com.bukukredit.bukukredit.data.preferences.AnimationPreset
 import com.bukukredit.bukukredit.data.preferences.AppAppearancePreferences
-import com.bukukredit.bukukredit.data.preferences.GestureScrollPreferences
-import com.bukukredit.bukukredit.data.preferences.LocalGestureScrollPreferences
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
@@ -116,44 +116,41 @@ data class SwipeEngineConfig(
 @Composable
 fun rememberSwipeEngineConfig(
     appearance: AppAppearancePreferences = LocalAppAppearance.current,
-    gesturePrefs: GestureScrollPreferences = LocalGestureScrollPreferences.current,
     density: Density = LocalDensity.current
 ): SwipeEngineConfig {
     val preset = appearance.animationPreset
-    return remember(preset, gesturePrefs, density.density) {
+    return remember(preset, density.density) {
         val snapSpring = spring<Float>(
-            dampingRatio = gesturePrefs.swipeDampingRatio.coerceIn(0.78f, 1.15f),
-            stiffness = gesturePrefs.swipeSnapStiffness.coerceIn(1400f, 4800f),
+            dampingRatio = 0.98f,
+            stiffness = 1950f,
             visibilityThreshold = 0.5f
         )
         with(density) {
             SwipeEngineConfig(
                 preset = preset,
                 snapSpring = snapSpring,
-                tapArrivalDurationMs = if (gesturePrefs.instantTapZeroDelay) 0 else 85,
+                tapArrivalDurationMs = 0,
                 tapMicroShiftPx = 0f,
-                positionalSnapThreshold = gesturePrefs.positionalSnapThreshold.coerceIn(0.08f, 0.42f),
-                // Enforce safe hysteresis strictly past the 50% center line (minimum 62% stride -> >=24% dead-band)
-                // so dragging slowly across the screen midline can never bounce/oscillate between two tabs.
-                midpointLiveCommitRatio = gesturePrefs.midpointLiveCommitRatio.coerceIn(0.62f, 0.78f),
-                verticalLockSlopFactor = gesturePrefs.verticalLockSlopFactor.coerceIn(0.55f, 1.45f),
-                horizontalAllowSlopFactor = gesturePrefs.horizontalAllowSlopFactor.coerceIn(0.20f, 0.85f),
-                postScrollHorizontalSlopFactor = (gesturePrefs.horizontalAllowSlopFactor * 1.35f).coerceIn(0.24f, 1.10f),
+                positionalSnapThreshold = 0.20f,
+                midpointLiveCommitRatio = 0.65f,
+                verticalLockSlopFactor = 0.65f,
+                horizontalAllowSlopFactor = 0.45f,
+                postScrollHorizontalSlopFactor = 0.68f,
                 minHorizontalSlopPx = 2.5.dp.toPx(),
-                baseDirectionalRatio = gesturePrefs.directionalAngleRatio.coerceIn(1.02f, 1.85f),
-                postScrollDirectionalRatio = gesturePrefs.postVerticalScrollRatio.coerceIn(1.08f, 2.20f),
-                verticalScrollCooldownMs = gesturePrefs.verticalScrollCooldownMs.coerceIn(10L, 180L),
-                horizontalSettleShieldMs = gesturePrefs.horizontalSettleShieldMs.coerceIn(10L, 140L),
-                seedCatchupFraction = gesturePrefs.seedCatchupFraction.coerceIn(0.15f, 0.75f),
+                baseDirectionalRatio = 1.25f,
+                postScrollDirectionalRatio = 1.65f,
+                verticalScrollCooldownMs = 85L,
+                horizontalSettleShieldMs = 55L,
+                seedCatchupFraction = 0.38f,
                 activeCatchOffsetThreshold = 0.015f,
-                catchActiveGlideEnabled = gesturePrefs.catchActiveGlideEnabled,
-                instantTapZeroDelay = gesturePrefs.instantTapZeroDelay,
-                minFlickTriggerPx = gesturePrefs.minFlickVelocityDp.coerceIn(110f, 520f).dp.toPx(),
+                catchActiveGlideEnabled = true,
+                instantTapZeroDelay = true,
+                minFlickTriggerPx = 210f.dp.toPx(),
                 minCommitDragPx = 16.dp.toPx(),
                 minCancelReverseVelocityPx = 140.dp.toPx(),
                 minSnapVelocityPx = 920.dp.toPx(),
                 subtleLiftPx = 0f,
-                pageGapPx = 24.dp.toPx()
+                pageGapPx = 18.dp.toPx()
             )
         }
     }
@@ -810,14 +807,14 @@ fun <T : Enum<T>> HorizontalSwipeNavigationEngine(
     }
 
     val appearance = LocalAppAppearance.current
-    val gesturePrefs = LocalGestureScrollPreferences.current
-    val effectivePrewarm = prewarmIdleTabs && gesturePrefs.prewarmAllTabsOnBoot
+    val effectivePrewarm = prewarmIdleTabs
     val density = LocalDensity.current
+    val haptic = LocalHapticFeedback.current
+    val latestHapticEnabled by rememberUpdatedState(appearance.hapticFeedbackEnabled)
     val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     val engineScope = rememberCoroutineScope()
     val config = rememberSwipeEngineConfig(
         appearance = appearance,
-        gesturePrefs = gesturePrefs,
         density = density
     )
 
@@ -886,6 +883,9 @@ fun <T : Enum<T>> HorizontalSwipeNavigationEngine(
             onCommitTabIndex = { committedIdx ->
                 val newTab = allTabs.getOrNull(committedIdx)
                 if (newTab != null && newTab != latestCurrentTab) {
+                    if (latestHapticEnabled) {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    }
                     latestOnTabSelected(newTab)
                 }
             }

@@ -7,7 +7,6 @@ import com.bukukredit.bukukredit.data.model.CashflowEntry
 import com.bukukredit.bukukredit.data.model.CreditContract
 import com.bukukredit.bukukredit.data.model.Customer
 import com.bukukredit.bukukredit.data.model.DailyRemittance
-import com.bukukredit.bukukredit.data.model.OnlineStoreDirectoryEntry
 import com.bukukredit.bukukredit.data.model.ProductItem
 import com.bukukredit.bukukredit.data.model.RegionItem
 import com.bukukredit.bukukredit.data.model.StaffAccount
@@ -32,22 +31,11 @@ data class LocalFirstDeltaStats(
     val documentsSavedFromReparse: Long = 0L,
     val duplicateListenersEliminated: Int = 6,
     val optimisticWritesCount: Long = 0L,
-    val lastDeltaSyncedAtMillis: Long = 0L,
-    val sqliteTablesSkippedByDelta: Long = 0L
+    val lastDeltaSyncedAtMillis: Long = 0L
 )
 
 /**
- * Local-First + Delta Sync Coordinator for BukuKredit.
- *
- * Accelerates multi-device Cloud Firestore synchronization without changing backend servers:
- * 1. **Instant Local-First Boot**: Persists workspace routing & sync watermarks in native MMKV
- *    and hydrates UI immediately from RAM / Firestore persistent disk cache (`Source.CACHE`).
- * 2. **True Delta Patching (`DocumentChange`)**: Tracks per-collection `LinkedHashMap` mirrors
- *    so only ADDED/MODIFIED/REMOVED documents are deserialized on real-time sync (~95-99% less CPU).
- * 3. **Zero Duplicate Listeners**: Piggy-backs `hasPendingWrites` counts directly off the primary
- *    delta listeners, eliminating 6 redundant full-collection Firestore listeners.
- * 4. **Cache-First Lookups & Optimistic Local Writes**: Serves validation lookups from live
- *    in-memory delta caches and returns immediately after Firestore enqueues local disk writes.
+ * Local-First + Delta Sync Coordinator for BukuKredit (2-database architecture: Cloud Firestore + MMKV).
  */
 object LocalFirstDeltaSyncEngine {
 
@@ -55,7 +43,6 @@ object LocalFirstDeltaSyncEngine {
     private const val KEY_LAST_WORKSPACE_PREFIX = "last_ws_"
     private const val KEY_WORKSPACE_SYNCED_PREFIX = "ws_synced_"
     private const val KEY_LAST_DELTA_AT_PREFIX = "last_delta_at_"
-    private const val KEY_PORTAL_STORE_CODE_PREFIX = "portal_store_code_"
 
     const val COLLECTION_PROFILE = "profile"
     const val COLLECTION_CUSTOMERS = "customers"
@@ -85,8 +72,6 @@ object LocalFirstDeltaSyncEngine {
     private val staffMirror = ConcurrentHashMap<String, List<StaffAccount>>()
     private val remittancesMirror = ConcurrentHashMap<String, List<DailyRemittance>>()
     private val regionsMirror = ConcurrentHashMap<String, List<RegionItem>>()
-    private val storeDirectoryMirror = ConcurrentHashMap<String, OnlineStoreDirectoryEntry>()
-    private val storeDirectoryFlowByWorkspace = ConcurrentHashMap<String, MutableStateFlow<OnlineStoreDirectoryEntry?>>()
 
     private val bootStartedElapsedMs = AtomicLong(SystemClock.elapsedRealtime())
 
@@ -183,13 +168,6 @@ object LocalFirstDeltaSyncEngine {
         }
     }
 
-    fun recordSqliteTablesSkipped(skippedTables: Int) {
-        if (skippedTables <= 0) return
-        _stats.update { current ->
-            current.copy(sqliteTablesSkippedByDelta = current.sqliteTablesSkippedByDelta + skippedTables.toLong())
-        }
-    }
-
     fun observePendingSyncDetails(workspaceId: String): StateFlow<PendingSyncDetails> {
         return pendingFlowByWorkspace.getOrPut(workspaceId) {
             MutableStateFlow(PendingSyncDetails())
@@ -269,44 +247,6 @@ object LocalFirstDeltaSyncEngine {
         regionsMirror[workspaceId] = list
     }
 
-    fun getCachedPortalStoreCode(workspaceId: String): String {
-        if (workspaceId.isBlank()) return ""
-        val ramCode = storeDirectoryMirror[workspaceId]?.storeCode?.trim().orEmpty()
-        if (ramCode.isNotEmpty()) return ramCode
-        return kvBucket?.getString("$KEY_PORTAL_STORE_CODE_PREFIX$workspaceId", "").orEmpty().trim()
-    }
-
-    fun putCachedPortalStoreCode(workspaceId: String, storeCode: String) {
-        if (workspaceId.isBlank()) return
-        val clean = storeCode.trim()
-        if (clean.isEmpty()) return
-        kvBucket?.write {
-            putString("$KEY_PORTAL_STORE_CODE_PREFIX$workspaceId", clean)
-        }
-    }
-
-    fun getCachedStoreDirectory(workspaceId: String): OnlineStoreDirectoryEntry? =
-        storeDirectoryMirror[workspaceId]
-
-    fun observeCachedStoreDirectory(workspaceId: String): StateFlow<OnlineStoreDirectoryEntry?> {
-        return storeDirectoryFlowByWorkspace.getOrPut(workspaceId) {
-            MutableStateFlow(storeDirectoryMirror[workspaceId])
-        }.asStateFlow()
-    }
-
-    fun putCachedStoreDirectory(workspaceId: String, entry: OnlineStoreDirectoryEntry?) {
-        if (workspaceId.isBlank()) return
-        if (entry != null) {
-            storeDirectoryMirror[workspaceId] = entry
-            if (entry.storeCode.isNotBlank()) {
-                putCachedPortalStoreCode(workspaceId, entry.storeCode)
-            }
-            storeDirectoryFlowByWorkspace.getOrPut(workspaceId) {
-                MutableStateFlow(entry)
-            }.value = entry
-        }
-    }
-
     fun clearSessionCaches() {
         profileMirror.clear()
         customersMirror.clear()
@@ -316,8 +256,6 @@ object LocalFirstDeltaSyncEngine {
         staffMirror.clear()
         remittancesMirror.clear()
         regionsMirror.clear()
-        storeDirectoryMirror.clear()
-        storeDirectoryFlowByWorkspace.values.forEach { it.value = null }
         pendingByWorkspace.clear()
         pendingFlowByWorkspace.values.forEach { it.value = PendingSyncDetails() }
     }

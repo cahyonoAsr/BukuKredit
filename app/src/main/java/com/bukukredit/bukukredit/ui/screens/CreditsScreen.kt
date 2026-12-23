@@ -20,10 +20,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ReceiptLong
 import androidx.compose.material.icons.rounded.AccountBalanceWallet
@@ -89,7 +88,6 @@ import com.bukukredit.bukukredit.ui.theme.LedgerTokens
 import com.bukukredit.bukukredit.ui.theme.LocalAppAppearance
 import com.bukukredit.bukukredit.ui.theme.LocalBottomNavOverlayClearance
 import com.bukukredit.bukukredit.ui.theme.PackButtonIcon
-import androidx.compose.runtime.snapshotFlow
 import com.bukukredit.bukukredit.ui.theme.buildSubSectionTransition
 import com.bukukredit.bukukredit.ui.theme.cardBorderForAppearance
 import com.bukukredit.bukukredit.ui.theme.rememberSmoothVerticalFlingBehavior
@@ -123,8 +121,6 @@ fun CreditsScreen(
     showNewCreditInitial: Boolean,
     initialCreateContractType: ContractType = ContractType.KREDIT,
     initialPayCredit: CreditContract?,
-    voicePayRequest: VoicePayLaunchRequest? = null,
-    onConsumeVoicePayRequest: () -> Unit = {},
     preselectedCustomerId: String? = null,
     preselectedProductId: String? = null,
     draftPrefill: CreditDraftPrefill? = null,
@@ -202,6 +198,7 @@ fun CreditsScreen(
     onSaveAgreementPdf: (fileName: String, pdfBytes: ByteArray) -> Unit,
     onDeleteCredit: (String) -> Unit,
     onOpenReceipt: (CashflowEntry) -> Unit,
+    onSyncNow: () -> Unit = {},
     onMessage: (String) -> Unit
 ) {
     val isHutangMode = data.appMode == AppOperatingMode.HUTANG_PIUTANG
@@ -220,11 +217,6 @@ fun CreditsScreen(
     var selectedFilter by remember { mutableStateOf(CreditFilter.ALL) }
     var showCreateDialog by remember(showNewCreditInitial) { mutableStateOf(showNewCreditInitial) }
     var payDialogCredit by remember(initialPayCredit) { mutableStateOf(initialPayCredit) }
-    var voicePayPrefillAmount by remember { mutableStateOf<Long?>(null) }
-    var voicePayPrefillMethod by remember { mutableStateOf<PaymentMethod?>(null) }
-    var voicePayPrefillNotes by remember { mutableStateOf("") }
-    var voicePayOpenedDialog by remember { mutableStateOf(false) }
-    var highlightedCreditId by remember { mutableStateOf<String?>(null) }
     var detailCredit by remember { mutableStateOf<CreditContract?>(null) }
 
     val dueCount = remember(data.credits) {
@@ -296,56 +288,21 @@ fun CreditsScreen(
 
     val canCancelPayment = data.currentRole != WorkspaceRole.COLEKTOR && data.permissions.canCancelPayment
     val listAppearance = LocalAppAppearance.current
-    val listState = rememberLazyListState()
-    BindScrollPerformanceGate(listState)
+    val scrollState = rememberScrollState()
+    BindScrollPerformanceGate(scrollState)
 
-    // Respon instan dari Asisten Suara AI Bayar (Offline): langsung filter pelanggan di tab Kredit & klik Bayar otomatis
-    LaunchedEffect(voicePayRequest?.requestId) {
-        val req = voicePayRequest ?: return@LaunchedEffect
-        selectedFilter = CreditFilter.ALL
-        searchQuery = req.searchQuery
-        debouncedQuery = req.searchQuery
-        highlightedCreditId = req.targetCredit?.id
-        runCatching { listState.scrollToItem(0) }
-        if (req.targetCredit != null) {
-            voicePayPrefillAmount = req.suggestedAmount
-            voicePayPrefillMethod = req.suggestedMethod
-            voicePayPrefillNotes = req.suggestedNotes
-            voicePayOpenedDialog = req.openedByVoiceAi
-            payDialogCredit = req.targetCredit
-        }
-        onConsumeVoicePayRequest()
-    }
-
-    LaunchedEffect(highlightedCreditId) {
-        if (highlightedCreditId != null) {
-            delay(3500L)
-            highlightedCreditId = null
-        }
-    }
     var pageSize by remember { mutableIntStateOf(DEFAULT_DATA_PAGE_SIZE) }
     var visibleLimit by remember(debouncedQuery, selectedFilter, data.appMode, pageSize) {
         mutableIntStateOf(pageSize)
     }
     val visibleRows = remember(filteredRows, visibleLimit, pageSize) {
-        if (pageSize == Int.MAX_VALUE || filteredRows.size <= visibleLimit) filteredRows
-        else filteredRows.take(visibleLimit)
+        val effectiveCap = if (pageSize == Int.MAX_VALUE) 200 else visibleLimit
+        if (filteredRows.size <= effectiveCap) filteredRows
+        else filteredRows.take(effectiveCap)
     }
 
-    // Seamless continuous vertical scroll prefetch: automatically expand visibleLimit as the user
-    // scrolls near the bottom so high-speed vertical flings never hit an abrupt stop wall.
-    val prefetchItems = com.bukukredit.bukukredit.data.preferences.LocalGestureScrollPreferences.current.autoPrefetchThresholdItems
-        .coerceIn(1, 30)
-    LaunchedEffect(listState, pageSize, filteredRows.size, prefetchItems) {
-        if (pageSize == Int.MAX_VALUE) return@LaunchedEffect
-        snapshotFlow {
-            val lastIdx = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
-            lastIdx to visibleLimit
-        }.collect { (lastIdx, currentLimit) ->
-            if (filteredRows.size > currentLimit && lastIdx >= (currentLimit - prefetchItems).coerceAtLeast(0)) {
-                visibleLimit = (currentLimit + pageSize).coerceAtMost(filteredRows.size)
-            }
-        }
+    LaunchedEffect(debouncedQuery, selectedFilter, data.appMode, pageSize) {
+        if (scrollState.value > 0) scrollState.scrollTo(0)
     }
 
     val bottomClearance = LocalBottomNavOverlayClearance.current
@@ -398,95 +355,96 @@ fun CreditsScreen(
             }
 
             Box(modifier = Modifier.fillMaxSize()) {
-                LazyColumn(
-                    state = listState,
-                    flingBehavior = rememberSmoothVerticalFlingBehavior(),
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(
-                        start = 16.dp,
-                        end = 16.dp,
-                        top = listTopPadding,
-                        bottom = bottomClearance + 148.dp
-                    ),
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .verticalScroll(
+                            state = scrollState,
+                            flingBehavior = rememberSmoothVerticalFlingBehavior()
+                        )
+                        .padding(
+                            start = 16.dp,
+                            end = 16.dp,
+                            top = listTopPadding,
+                            bottom = bottomClearance + 148.dp
+                        ),
                     verticalArrangement = Arrangement.spacedBy(listAppearance.layoutDensity.itemSpacingDp.dp)
                 ) {
                     if (filteredRows.isEmpty()) {
-                        item(key = "credits_empty_state", contentType = "empty") {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(vertical = 48.dp, horizontal = 16.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                    Icon(
-                                        if (isHutangMode) Icons.Rounded.AccountBalanceWallet else Icons.AutoMirrored.Rounded.ReceiptLong,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.5f),
-                                        modifier = Modifier.size(56.dp)
-                                    )
-                                    Spacer(modifier = Modifier.height(10.dp))
-                                    Text(
-                                        text = if (data.credits.isEmpty()) {
-                                            if (isHutangMode) "Belum ada catatan hutang piutang" else "Belum ada kontrak kredit"
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 48.dp, horizontal = 16.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Icon(
+                                    if (isHutangMode) Icons.Rounded.AccountBalanceWallet else Icons.AutoMirrored.Rounded.ReceiptLong,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.5f),
+                                    modifier = Modifier.size(56.dp)
+                                )
+                                Spacer(modifier = Modifier.height(10.dp))
+                                Text(
+                                    text = if (data.credits.isEmpty()) {
+                                        if (isHutangMode) "Belum ada catatan hutang piutang" else "Belum ada kontrak kredit"
+                                    } else {
+                                        if (isHutangMode) "Tidak ada hutang piutang yang cocok" else "Tidak ada kredit yang cocok"
+                                    },
+                                    style = MaterialTheme.typography.titleMedium
+                                )
+                                Spacer(modifier = Modifier.height(4.dp))
+                                Text(
+                                    text = if (data.permissions.canCreateCredit) {
+                                        if (isHutangMode) {
+                                            "Tekan tombol + untuk mencatat hutang piutang dengan angsuran harian, mingguan, atau bulanan."
                                         } else {
-                                            if (isHutangMode) "Tidak ada hutang piutang yang cocok" else "Tidak ada kredit yang cocok"
-                                        },
-                                        style = MaterialTheme.typography.titleMedium
-                                    )
-                                    Spacer(modifier = Modifier.height(4.dp))
-                                    Text(
-                                        text = if (data.permissions.canCreateCredit) {
-                                            if (isHutangMode) {
-                                                "Tekan tombol + untuk mencatat hutang piutang dengan angsuran harian, mingguan, atau bulanan."
-                                            } else {
-                                                "Tekan tombol + untuk mencatat kredit barang dengan cicilan harian, mingguan, atau bulanan."
-                                            }
+                                            "Tekan tombol + untuk mencatat kredit barang dengan cicilan harian, mingguan, atau bulanan."
+                                        }
+                                    } else {
+                                        if (isHutangMode) {
+                                            "Mode Kolektor: ketuk kartu hutang untuk melihat jadwal angsuran atau catat pembayaran."
                                         } else {
-                                            if (isHutangMode) {
-                                                "Mode Kolektor: ketuk kartu hutang untuk melihat jadwal angsuran atau catat pembayaran."
-                                            } else {
-                                                "Mode Kolektor: ketuk kartu kredit untuk melihat jadwal cicilan atau catat pembayaran."
-                                            }
-                                        },
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
+                                            "Mode Kolektor: ketuk kartu kredit untuk melihat jadwal cicilan atau catat pembayaran."
+                                        }
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                if (data.credits.isEmpty()) {
+                                    Spacer(modifier = Modifier.height(12.dp))
+                                    OutlinedButton(
+                                        onClick = onSyncNow,
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier.testTag("credits_empty_refresh_button")
+                                    ) {
+                                        Text("Muat Ulang / Sinkronkan")
+                                    }
                                 }
                             }
                         }
                     } else {
-                        items(
-                            items = visibleRows,
-                            key = { it.credit.id },
-                            contentType = { "credit_card" }
-                        ) { row ->
-                            CreditContractCard(
-                                row = row,
-                                availableRegions = data.availableRegions,
-                                isVoiceHighlighted = highlightedCreditId == row.credit.id,
-                                onPayClick = {
-                                    voicePayPrefillAmount = null
-                                    voicePayPrefillMethod = null
-                                    voicePayPrefillNotes = ""
-                                    voicePayOpenedDialog = false
-                                    payDialogCredit = row.credit
-                                },
-                                onDetailClick = { detailCredit = row.credit }
-                            )
+                        visibleRows.forEach { row ->
+                            key(row.credit.id) {
+                                CreditContractCard(
+                                    row = row,
+                                    availableRegions = data.availableRegions,
+                                    isVoiceHighlighted = false,
+                                    onPayClick = { payDialogCredit = row.credit },
+                                    onDetailClick = { detailCredit = row.credit }
+                                )
+                            }
                         }
-                        if (pageSize != Int.MAX_VALUE && filteredRows.size > visibleLimit) {
-                            item(key = "credits_load_more", contentType = "load_more") {
-                                OutlinedButton(
-                                    onClick = { visibleLimit += pageSize },
-                                    shape = RoundedCornerShape(12.dp),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(48.dp)
-                                        .testTag("credits_load_more_button")
-                                ) {
-                                    Text("Tampilkan lebih banyak (${filteredRows.size - visibleLimit} lagi)")
-                                }
+                        if (filteredRows.size > visibleRows.size) {
+                            OutlinedButton(
+                                onClick = { visibleLimit += if (pageSize == Int.MAX_VALUE) 50 else pageSize },
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                                    .testTag("credits_load_more_button")
+                            ) {
+                                Text("Tampilkan lebih banyak (${filteredRows.size - visibleRows.size} lagi)")
                             }
                         }
                     }
@@ -597,24 +555,12 @@ fun CreditsScreen(
     payDialogCredit?.let { target ->
         PayInstallmentDialog(
             credit = target,
-            initialAmount = voicePayPrefillAmount,
-            initialMethod = voicePayPrefillMethod,
-            initialNotes = voicePayPrefillNotes,
-            openedByVoiceAi = voicePayOpenedDialog,
             onDismiss = {
                 payDialogCredit = null
-                voicePayPrefillAmount = null
-                voicePayPrefillMethod = null
-                voicePayPrefillNotes = ""
-                voicePayOpenedDialog = false
                 onClearInitialActions()
             },
             onConfirm = { amount, method, notes ->
                 payDialogCredit = null
-                voicePayPrefillAmount = null
-                voicePayPrefillMethod = null
-                voicePayPrefillNotes = ""
-                voicePayOpenedDialog = false
                 onClearInitialActions()
                 onPayInstallment(target, amount, method, notes)
             }
@@ -624,8 +570,20 @@ fun CreditsScreen(
     detailCredit?.let { target ->
         val latest = data.credits.find { it.id == target.id } ?: target
         val creditPayments = data.payments.filter { it.creditId == latest.id }
+        val allCustomersPool = if (data.allWorkspaceCustomersForSuperUser.isNotEmpty()) {
+            data.allWorkspaceCustomersForSuperUser
+        } else {
+            data.customers
+        }
+        val normalizedCreditKtp = FormatUtils.normalizeKtp(latest.customerKtpNumber)
         val linkedCustomer = data.customers.find { it.id == latest.customerId }
-            ?: data.allWorkspaceCustomersForSuperUser.find { it.id == latest.customerId }
+            ?: allCustomersPool.find { it.id == latest.customerId }
+            ?: normalizedCreditKtp.takeIf { it.isNotBlank() }?.let { ktp ->
+                allCustomersPool.find { FormatUtils.normalizeKtp(it.ktpNumber) == ktp }
+            }
+            ?: latest.customerName.trim().takeIf { it.isNotBlank() }?.let { name ->
+                allCustomersPool.find { it.name.trim().equals(name, ignoreCase = true) }
+            }
         CreditDetailDialog(
             credit = latest,
             linkedCustomer = linkedCustomer,

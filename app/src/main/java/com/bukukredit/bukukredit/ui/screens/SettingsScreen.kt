@@ -113,17 +113,13 @@ import com.bukukredit.bukukredit.data.model.WorkspaceRole
 import com.bukukredit.bukukredit.data.preferences.AppAppearancePreferences
 import com.bukukredit.bukukredit.data.preferences.ReceiptDisplayPreferences
 import com.bukukredit.bukukredit.data.preferences.CalculatorRatePreferences
-import com.bukukredit.bukukredit.data.preferences.GesturePresetCategory
-import com.bukukredit.bukukredit.data.preferences.GestureScrollLibraryState
-import com.bukukredit.bukukredit.data.preferences.GestureScrollPreferences
-import com.bukukredit.bukukredit.data.preferences.GestureScrollPreset
-import com.bukukredit.bukukredit.data.preferences.ThemePackage
-import com.bukukredit.bukukredit.data.preferences.ThemePackageLibraryState
+import com.bukukredit.bukukredit.data.preferences.ScreenCoverPreferences
+import com.bukukredit.bukukredit.data.preferences.ScreenCoverTheme
 import com.bukukredit.bukukredit.BuildConfig
 import com.bukukredit.bukukredit.R
-import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.BlurOn
 import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.NightsStay
 import androidx.compose.ui.res.stringResource
 import com.bukukredit.bukukredit.service.AppSoundPreferences
 import com.bukukredit.bukukredit.service.BackupBundle
@@ -146,6 +142,17 @@ import com.bukukredit.bukukredit.ui.theme.LocalBottomNavOverlayClearance
 import com.bukukredit.bukukredit.ui.theme.PackButtonIcon
 import com.bukukredit.bukukredit.ui.theme.cardBorderForAppearance
 import com.bukukredit.bukukredit.ui.theme.rememberSmoothVerticalFlingBehavior
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.rounded.Fingerprint
+import androidx.compose.material.icons.rounded.PhonelinkLock
+import androidx.compose.material.icons.rounded.ScreenLockPortrait
+import androidx.compose.material.icons.rounded.Security
+import androidx.compose.material.icons.rounded.WbSunny
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import com.bukukredit.bukukredit.service.AppIntelligenceGuardian
+import com.bukukredit.bukukredit.service.BiometricAuthHelper
+import com.bukukredit.bukukredit.service.BiometricAvailability
 import com.bukukredit.bukukredit.util.CustomerMediaUtils
 import com.bukukredit.bukukredit.util.MasterSecurityPreferences
 import com.bukukredit.bukukredit.util.rememberDecodedImageBitmap
@@ -160,34 +167,22 @@ fun SettingsScreen(
     sdCardManager: SdCardBackupManager,
     appearancePrefs: AppAppearancePreferences,
     soundPrefs: AppSoundPreferences = AppSoundPreferences(),
-    themePackageLibrary: ThemePackageLibraryState = ThemePackageLibraryState(),
-    gestureScrollLibrary: GestureScrollLibraryState = GestureScrollLibraryState(),
     receiptPrefs: ReceiptDisplayPreferences,
     calculatorRates: CalculatorRatePreferences = CalculatorRatePreferences(),
     masterSecurityPrefs: MasterSecurityPreferences = MasterSecurityPreferences(),
+    screenCoverPrefs: ScreenCoverPreferences = ScreenCoverPreferences(),
     onSaveCalculatorRates: (CalculatorRatePreferences, () -> Unit) -> Unit = { _, done -> done() },
-    onRunLocalSelfHeal: () -> com.bukukredit.bukukredit.service.SelfHealCheckResult = {
-        com.bukukredit.bukukredit.service.AppIntelligenceGuardian.runSelfHealingDiagnostics(null, false, {}, {})
-    },
     onConfigureTransactionPin: (
         enable: Boolean,
         newPin: String?,
         requireForSensitive: Boolean,
         onResult: (Boolean, String) -> Unit
-    ) -> Unit = { _, _, _, cb -> cb(false, "") },
+    ) -> Unit = { _, _, _, cb -> cb(false, "Pengaturan PIN tidak tersedia") },
+    onToggleKeepScreenOn: (Boolean) -> Unit = {},
     onToggleFullScreenAntiScreenshot: (Boolean) -> Unit = {},
-    onInstallThemePackage: (ThemePackage) -> Unit = {},
-    onUninstallThemePackage: (ThemePackage) -> Unit = {},
-    onDeleteAllNonBuiltInThemePackages: () -> Unit = {},
-    onImportAndInstallThemePackage: (ThemePackage) -> Unit = {},
-    onRestoreBuiltInThemePackages: () -> Unit = {},
-    onApplyGesturePreset: (GestureScrollPreset) -> Unit = {},
-    onUpdateGestureConfig: (GestureScrollPreferences) -> Unit = {},
-    onSaveNamedGesturePreset: (String, String, GesturePresetCategory, GestureScrollPreferences) -> Unit = { _, _, _, _ -> },
-    onImportAndApplyGesturePreset: (GestureScrollPreset) -> Unit = {},
-    onDeleteGesturePreset: (GestureScrollPreset) -> Unit = {},
-    onDeleteAllNonBuiltInGesturePresets: () -> Unit = {},
-    onRestoreCuratedGesturePresets: () -> Unit = {},
+    onSaveScreenCover: (ScreenCoverPreferences) -> Unit = {},
+    onLaunchScreenCoverNow: () -> Unit = {},
+    onPreviewScreenCoverTheme: (ScreenCoverTheme) -> Unit = {},
     onSaveAppearance: (AppAppearancePreferences) -> Unit,
     onResetAppearance: () -> Unit,
     onSaveSoundPrefs: (AppSoundPreferences) -> Unit = {},
@@ -197,9 +192,6 @@ fun SettingsScreen(
     onSwitchAppMode: (AppOperatingMode) -> Unit = {},
     onOpenSuperAdminMode: () -> Unit = {},
     onOpenRegionDivisionMode: (RegionDivisionTab) -> Unit = {},
-    pendingOnlineApplicationsCount: Int = 0,
-    onOpenOnlinePortalManager: () -> Unit = {},
-    onOpenCustomerPortalMode: () -> Unit = {},
     onToggleManualOfflineMode: (Boolean) -> Unit = {},
     onSyncNow: () -> Unit = {},
     onEditOwnAccount: (
@@ -270,7 +262,7 @@ fun SettingsScreen(
     onToggleMemberActive: (String, Boolean) -> Unit,
     onRemoveMember: (String) -> Unit,
     onLeaveWorkspace: (String) -> Unit,
-    onOpenUxStudio: (AiUxStudioTab) -> Unit = {},
+    onSignOutGoogleAccount: () -> Unit = {},
     onMessage: (String) -> Unit
 ) {
     val context = LocalContext.current
@@ -320,6 +312,7 @@ fun SettingsScreen(
     var showEditTemplateDialog by remember { mutableStateOf(false) }
     var showEditOwnAccountDialog by remember { mutableStateOf(false) }
     var showReceiptCustomizeDialog by remember { mutableStateOf(false) }
+    var showTransactionPinDialog by remember { mutableStateOf(false) }
     var activeAccountSigTarget by remember { mutableStateOf<AccountSignatureTarget?>(null) }
 
     val ownFaceBase64 = if (data.currentRole == WorkspaceRole.SUPER_USER) {
@@ -423,18 +416,6 @@ fun SettingsScreen(
         ) {
             SuperUserAppUpdateCard(
                 releases = data.appUpdateReleases,
-                showHistoryToggle = true,
-                onMessage = onMessage
-            )
-        }
-
-        // APK Pengajuan Online Card (Download in-app, Kirim APK langsung, Pasang & Riwayat) for non-master Super Users
-        if (!data.isMasterGoogleOwner &&
-            data.currentRole == WorkspaceRole.SUPER_USER &&
-            data.onlinePortalApkReleases.any { it.active }
-        ) {
-            SuperUserOnlinePortalApkCard(
-                releases = data.onlinePortalApkReleases,
                 showHistoryToggle = true,
                 onMessage = onMessage
             )
@@ -677,8 +658,20 @@ fun SettingsScreen(
                                                 }
                                             }
                                         }
+                                        val pendingParts = buildList {
+                                            if (data.pendingSuperUserRequests.isNotEmpty()) {
+                                                add("${data.pendingSuperUserRequests.size} pendaftaran Super User baru")
+                                            }
+                                            if (data.pendingSuperUserRenewals.isNotEmpty()) {
+                                                add("${data.pendingSuperUserRenewals.size} perpanjangan sewa")
+                                            }
+                                        }
                                         Text(
-                                            text = "Kelola seluruh Super User, batas fitur, tarif & bukti sewa, siaran, kebijakan cloud & keamanan utama (${data.superUserLicenses.size} Super User).",
+                                            text = if (pendingParts.isNotEmpty()) {
+                                                "Menunggu persetujuan: ${pendingParts.joinToString(" • ")}. Total ${data.superUserLicenses.size} Super User terdaftar."
+                                            } else {
+                                                "Kelola seluruh Super User, batas fitur, tarif & bukti sewa, siaran, kebijakan cloud & keamanan utama (${data.superUserLicenses.size} Super User)."
+                                            },
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
                                         )
@@ -804,300 +797,8 @@ fun SettingsScreen(
                             }
                         }
                     }
-
-                    // Mode Pengajuan Kredit & Hutang Online (Portal Pelanggan + Kelola Pengajuan Toko)
-                    Surface(
-                        color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.65f),
-                        shape = MaterialTheme.shapes.medium,
-                        border = BorderStroke(1.3.dp, MaterialTheme.colorScheme.tertiary.copy(alpha = 0.6f)),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("settings_online_portal_mode_card")
-                    ) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(12.dp)
-                            ) {
-                                Surface(
-                                    color = MaterialTheme.colorScheme.tertiary,
-                                    shape = RoundedCornerShape(12.dp),
-                                    modifier = Modifier.size(44.dp)
-                                ) {
-                                    Box(contentAlignment = Alignment.Center) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Public,
-                                            contentDescription = "Mode Pengajuan Kredit & Hutang Online",
-                                            tint = MaterialTheme.colorScheme.onTertiary,
-                                            modifier = Modifier.size(24.dp)
-                                        )
-                                    }
-                                }
-                                Column(
-                                    modifier = Modifier.weight(1f),
-                                    verticalArrangement = Arrangement.spacedBy(3.dp)
-                                ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                    ) {
-                                        Text(
-                                            text = "Mode Pengajuan Online",
-                                            style = MaterialTheme.typography.titleSmall,
-                                            fontWeight = FontWeight.Bold,
-                                            color = MaterialTheme.colorScheme.onTertiaryContainer,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        if (pendingOnlineApplicationsCount > 0) {
-                                            Surface(
-                                                color = LedgerTokens.OutflowRed,
-                                                shape = RoundedCornerShape(999.dp)
-                                            ) {
-                                                Text(
-                                                    text = "$pendingOnlineApplicationsCount Baru",
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    fontWeight = FontWeight.Bold,
-                                                    color = Color.White,
-                                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
-                                                )
-                                            }
-                                        }
-                                    }
-                                    Text(
-                                        text = "Kelola kode toko, limit kredit & hutang pelanggan, setujui pengajuan masuk, atau buka langsung tampilan Portal Pelanggan Online.",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onTertiaryContainer.copy(alpha = 0.88f)
-                                    )
-                                }
-                            }
-                            if (data.activePortalStoreCode.isNotBlank()) {
-                                val liveCode = data.activePortalStoreCode
-                                Surface(
-                                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
-                                    shape = MaterialTheme.shapes.small,
-                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.tertiary.copy(alpha = 0.35f)),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .testTag("settings_active_portal_store_code_bar")
-                                ) {
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(horizontal = 10.dp, vertical = 6.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.SpaceBetween
-                                    ) {
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(
-                                                text = "Kode Toko Aktif untuk Pelanggan (Otomatis Sinkron)",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                            Text(
-                                                text = liveCode,
-                                                style = MaterialTheme.typography.titleMedium,
-                                                fontWeight = FontWeight.ExtraBold,
-                                                color = MaterialTheme.colorScheme.primary,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                        }
-                                        IconButton(
-                                            onClick = {
-                                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                                                cm?.setPrimaryClip(ClipData.newPlainText("Kode Toko BukuKredit", liveCode))
-                                                Toast.makeText(context, "Kode toko $liveCode disalin", Toast.LENGTH_SHORT).show()
-                                            },
-                                            modifier = Modifier.testTag("settings_copy_active_store_code_button")
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Rounded.ContentCopy,
-                                                contentDescription = "Salin Kode Toko Aktif",
-                                                tint = MaterialTheme.colorScheme.primary
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                if (data.currentRole == WorkspaceRole.SUPER_USER || data.currentRole == WorkspaceRole.USER) {
-                                    Button(
-                                        onClick = onOpenOnlinePortalManager,
-                                        shape = MaterialTheme.shapes.small,
-                                        contentPadding = PaddingValues(horizontal = 10.dp),
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .height(48.dp)
-                                            .testTag("settings_open_online_portal_manager_button")
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Storefront,
-                                            contentDescription = null,
-                                            modifier = Modifier.size(18.dp)
-                                        )
-                                        Spacer(modifier = Modifier.width(6.dp))
-                                        Text(
-                                            text = if (pendingOnlineApplicationsCount > 0) "Kelola ($pendingOnlineApplicationsCount)" else "Kelola Portal",
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
-                                }
-                                FilledTonalButton(
-                                    onClick = onOpenCustomerPortalMode,
-                                    shape = MaterialTheme.shapes.small,
-                                    contentPadding = PaddingValues(horizontal = 10.dp),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .height(48.dp)
-                                        .testTag("settings_open_customer_portal_mode_button")
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.AccountBalanceWallet,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text(
-                                        text = "Mode Pelanggan",
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                            }
-                        }
-                    }
                 }
             }
-
-        val settingsAiAccess = LocalAiFeatureAccess.current
-
-        // Tahap 8: AI Intelligence, Self-Healing, Security, Biometric, ML Kit & Remote Config UI
-        // Diatur melalui Mode Super Admin -> Izin Akses Fitur AI (selalu aktif untuk Super User Utama).
-        if (settingsAiAccess.isEnabled(com.bukukredit.bukukredit.data.model.AiManagedFeature.AI_INTELLIGENCE_GUARDIAN)) {
-            AppIntelligenceSettingsCard(
-                data = data,
-                appearancePrefs = appearancePrefs,
-                masterSecurityPrefs = masterSecurityPrefs,
-                onRunLocalSelfHeal = onRunLocalSelfHeal,
-                onApplyOptimizedAppearance = onSaveAppearance,
-                onConfigureTransactionPin = onConfigureTransactionPin,
-                onToggleFullScreenAntiScreenshot = onToggleFullScreenAntiScreenshot,
-                onMessage = onMessage
-            )
-        } else if (data.currentRole == WorkspaceRole.SUPER_USER && settingsAiAccess.hasAnyEnabled()) {
-            var showSuAppCheckDialog by remember { mutableStateOf(false) }
-            val suAppCheckUi by com.bukukredit.bukukredit.data.firebase.AppCheckState.uiState.collectAsStateWithLifecycle()
-            OutlinedButton(
-                onClick = { showSuAppCheckDialog = true },
-                shape = RoundedCornerShape(14.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(48.dp)
-                    .testTag("settings_super_user_appcheck_token_button")
-            ) {
-                Icon(Icons.Rounded.VerifiedUser, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(6.dp))
-                Text(
-                    text = "Token Firebase AI (App Check: ${suAppCheckUi.providerMode})",
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-            if (showSuAppCheckDialog) {
-                AppCheckPhoneSetupDialog(
-                    onMessage = onMessage,
-                    onDismiss = { showSuAppCheckDialog = false }
-                )
-            }
-        }
-
-        if (settingsAiAccess.isEnabled(com.bukukredit.bukukredit.data.model.AiManagedFeature.AI_PERFORMANCE_BATTERY)) {
-            // AI Performa, Animasi 60/90/120Hz, Pelindung Panas, Foto RAM, Pramuat Tab & Hemat Radio Baterai
-            AiPerformanceBatteryCard(
-                appearancePrefs = appearancePrefs,
-                onApplyAppearance = onSaveAppearance,
-                onMessage = onMessage
-            )
-        }
-
-        if (settingsAiAccess.isEnabled(com.bukukredit.bukukredit.data.model.AiManagedFeature.AI_UX_STUDIO_HUB)) {
-            // AI Studio Tampilan, Kenyamanan Mata, Kwitansi Digital, Perapi Data, Promo WA & Panduan Pemula (Dropdown)
-            CollapsibleSettingsDropdownCard(
-                title = "Studio Tampilan, Kenyamanan & Panduan AI",
-                subtitle = "Tema otomatis, mode nyaman mata, kwitansi, perapi data, promo WA & panduan",
-                icon = Icons.Rounded.AutoAwesome,
-                iconTint = MaterialTheme.colorScheme.primary,
-                badgeText = "AI Studio",
-                badgeContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                badgeContentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                headerTestTag = "settings_dropdown_ai_ux_studio",
-                modifier = Modifier.testTag("settings_ai_ux_studio_card")
-            ) {
-                Text(
-                    text = "Desain tema otomatis dari logo/prompt, mode nyaman mata (lapangan/malam/huruf besar), tata gaya kwitansi, perapi data 1 ketukan, kartu promo WA & panduan pemula.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    FilledTonalButton(
-                        onClick = { onOpenUxStudio(AiUxStudioTab.THEME_COMFORT) },
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.weight(1f).height(46.dp).testTag("settings_open_ai_theme_comfort")
-                    ) {
-                        Text("Tema & Mata", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
-                    OutlinedButton(
-                        onClick = { onOpenUxStudio(AiUxStudioTab.RECEIPT_STYLE) },
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.weight(1f).height(46.dp).testTag("settings_open_ai_receipt_style")
-                    ) {
-                        Text("Gaya Kwitansi", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    OutlinedButton(
-                        onClick = { onOpenUxStudio(AiUxStudioTab.DATA_CLEANER) },
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.weight(1f).height(46.dp).testTag("settings_open_ai_data_cleaner")
-                    ) {
-                        Text("Perapi Data", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
-                    OutlinedButton(
-                        onClick = { onOpenUxStudio(AiUxStudioTab.PROMO_CARD) },
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.weight(1f).height(46.dp).testTag("settings_open_ai_promo_card")
-                    ) {
-                        Text("Promo WA", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
-                }
-                OutlinedButton(
-                    onClick = { onOpenUxStudio(AiUxStudioTab.GUIDE_HELPER) },
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.fillMaxWidth().height(46.dp).testTag("settings_open_ai_guide")
-                ) {
-                    Text("Panduan Pengguna Baru (AI)", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
-            }
-        }
 
         // Direct User & Kolektor Account Management (No Invite Needed + Deep Super User Permissions + Dynamic Wilayah Isolation)
         DirectStaffManagementCard(
@@ -1304,43 +1005,354 @@ fun SettingsScreen(
             }
         }
 
+        // Keamanan Transaksi Sensitif (PIN 6 Digit + Biometrik) & Layar Tetap Menyala
+        run {
+            val isPinConfigured = masterSecurityPrefs.pinEnabled && masterSecurityPrefs.pinHash.isNotBlank()
+            val isSensitivePinActive = isPinConfigured && masterSecurityPrefs.requirePinForSensitiveActions
+            val isKeepScreenOn = appearancePrefs.keepScreenOn
+            val guardianSnap by AppIntelligenceGuardian.snapshot.collectAsStateWithLifecycle()
+            val biometricAvailable = remember(context) {
+                BiometricAuthHelper.checkAvailability(context) == BiometricAvailability.AVAILABLE
+            }
+            val activeBadgeText = when {
+                isSensitivePinActive && isKeepScreenOn -> "PIN & Layar Aktif"
+                isSensitivePinActive -> "PIN Aktif"
+                isKeepScreenOn -> "Layar Menyala"
+                else -> "Standar"
+            }
+            val activeBadgeColor = if (isSensitivePinActive || isKeepScreenOn) {
+                LedgerTokens.InflowGreen
+            } else {
+                MaterialTheme.colorScheme.onSurfaceVariant
+            }
+
+            CollapsibleSettingsDropdownCard(
+                title = "PIN Transaksi Sensitif & Layar Menyala",
+                subtitle = buildString {
+                    append(if (isSensitivePinActive) "PIN 6 digit aktif" else "PIN transaksi nonaktif")
+                    append(" • ")
+                    append(if (isKeepScreenOn) "Layar tetap menyala" else "Layar hemat daya")
+                },
+                icon = Icons.Rounded.Security,
+                iconTint = if (isSensitivePinActive) LedgerTokens.InflowGreen else MaterialTheme.colorScheme.primary,
+                badgeText = activeBadgeText,
+                badgeContainerColor = if (isSensitivePinActive || isKeepScreenOn) {
+                    LedgerTokens.InflowGreen.copy(alpha = 0.14f)
+                } else {
+                    MaterialTheme.colorScheme.surfaceContainerHigh
+                },
+                badgeContentColor = activeBadgeColor,
+                headerTestTag = "settings_dropdown_pin_and_screen"
+            ) {
+                // 1. PIN Transaksi Sensitif (6 Digit)
+                Surface(
+                    color = if (isSensitivePinActive) {
+                        LedgerTokens.InflowGreen.copy(alpha = 0.08f)
+                    } else {
+                        MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.55f)
+                    },
+                    border = BorderStroke(
+                        width = 1.dp,
+                        color = if (isSensitivePinActive) {
+                            LedgerTokens.InflowGreen.copy(alpha = 0.35f)
+                        } else {
+                            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
+                        }
+                    ),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .pointerInput(Unit) {
+                                    awaitPointerEventScope {
+                                        while (true) {
+                                            val event = awaitPointerEvent(PointerEventPass.Main)
+                                            event.changes.forEach { change ->
+                                                if (change.positionChanged()) change.consume()
+                                            }
+                                        }
+                                    }
+                                },
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Lock,
+                                    contentDescription = null,
+                                    tint = if (isSensitivePinActive) LedgerTokens.InflowGreen else MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Column {
+                                    Text(
+                                        text = "PIN Transaksi Sensitif (6 Digit)",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Text(
+                                        text = "Minta PIN sebelum batal cicilan, ubah/hapus kredit, hapus pelanggan/barang, ubah bunga, & pulihkan backup",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Switch(
+                                checked = isSensitivePinActive,
+                                onCheckedChange = { checked ->
+                                    if (checked) {
+                                        if (isPinConfigured) {
+                                            onConfigureTransactionPin(true, null, true) { _, msg ->
+                                                if (msg.isNotBlank()) onMessage(msg)
+                                            }
+                                        } else {
+                                            showTransactionPinDialog = true
+                                        }
+                                    } else {
+                                        onConfigureTransactionPin(true, null, false) { _, msg ->
+                                            if (msg.isNotBlank()) onMessage(msg)
+                                        }
+                                    }
+                                },
+                                modifier = Modifier.testTag("settings_sensitive_pin_switch")
+                            )
+                        }
+
+                        FilledTonalButton(
+                            onClick = { showTransactionPinDialog = true },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(46.dp)
+                                .testTag("settings_configure_transaction_pin_button")
+                        ) {
+                            Icon(Icons.Rounded.Lock, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = if (isPinConfigured) "Kelola / Ganti PIN 6 Digit" else "Buat PIN Transaksi 6 Digit",
+                                maxLines = 1
+                            )
+                        }
+
+                        if (biometricAvailable) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .pointerInput(Unit) {
+                                        awaitPointerEventScope {
+                                            while (true) {
+                                                val event = awaitPointerEvent(PointerEventPass.Main)
+                                                event.changes.forEach { change ->
+                                                    if (change.positionChanged()) change.consume()
+                                                }
+                                            }
+                                        }
+                                    },
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Fingerprint,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                    Column {
+                                        Text(
+                                            text = "Verifikasi Sidik Jari / Wajah",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                        Text(
+                                            text = "Gunakan biometrik perangkat untuk konfirmasi transaksi sensitif",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Switch(
+                                    checked = guardianSnap.settings.biometricPromptEnabled,
+                                    onCheckedChange = { checked ->
+                                        AppIntelligenceGuardian.updateSettings {
+                                            it.copy(biometricPromptEnabled = checked)
+                                        }
+                                        onMessage(
+                                            if (checked) "Verifikasi biometrik transaksi diaktifkan"
+                                            else "Verifikasi biometrik transaksi dimatikan"
+                                        )
+                                    },
+                                    modifier = Modifier.testTag("settings_biometric_tx_switch")
+                                )
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .pointerInput(Unit) {
+                                    awaitPointerEventScope {
+                                        while (true) {
+                                            val event = awaitPointerEvent(PointerEventPass.Main)
+                                            event.changes.forEach { change ->
+                                                if (change.positionChanged()) change.consume()
+                                            }
+                                        }
+                                    }
+                                },
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.PhonelinkLock,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Column {
+                                    Text(
+                                        text = "Anti-Screenshot Seluruh Layar",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    Text(
+                                        text = "Blokir tangkapan & rekaman layar di semua halaman aplikasi",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Switch(
+                                checked = masterSecurityPrefs.screenSecurityFlagEnabled,
+                                onCheckedChange = { checked -> onToggleFullScreenAntiScreenshot(checked) },
+                                modifier = Modifier.testTag("settings_full_anti_screenshot_switch")
+                            )
+                        }
+                    }
+                }
+
+                // 2. Layar Tetap Menyala (Keep Screen On)
+                Surface(
+                    onClick = { onToggleKeepScreenOn(!isKeepScreenOn) },
+                    color = if (isKeepScreenOn) {
+                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.42f)
+                    } else {
+                        MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.55f)
+                    },
+                    border = BorderStroke(
+                        width = 1.dp,
+                        color = if (isKeepScreenOn) {
+                            MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+                        } else {
+                            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
+                        }
+                    ),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .pointerInput(Unit) {
+                            awaitPointerEventScope {
+                                while (true) {
+                                    val event = awaitPointerEvent(PointerEventPass.Main)
+                                    event.changes.forEach { change ->
+                                        if (change.positionChanged()) change.consume()
+                                    }
+                                }
+                            }
+                        }
+                        .testTag("settings_keep_screen_on_row")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.WbSunny,
+                                contentDescription = null,
+                                tint = if (isKeepScreenOn) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Column {
+                                Text(
+                                    text = "Layar Tetap Menyala",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = if (isKeepScreenOn) {
+                                        "Aktif — layar tidak otomatis tidur saat aplikasi dibuka (otomatis hemat bila baterai ≤5% atau panas)"
+                                    } else {
+                                        "Nonaktif — layar mengikuti waktu tidur HP agar baterai lebih hemat"
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Switch(
+                            checked = isKeepScreenOn,
+                            onCheckedChange = { checked -> onToggleKeepScreenOn(checked) },
+                            modifier = Modifier.testTag("settings_keep_screen_on_switch")
+                        )
+                    }
+                }
+            }
+        }
+
+        // Animasi Penutup Layar Penuh (5 Tema Animasi Unik + 1 Tema Jam Digital Hitam AMOLED)
+        CollapsibleSettingsDropdownCard(
+            title = "Animasi Penutup Layar Penuh",
+            subtitle = if (screenCoverPrefs.enabled) {
+                "Aktif • ${screenCoverPrefs.theme.labelId} (${ScreenCoverPreferences.formatTimeoutLabel(screenCoverPrefs.idleTimeoutSeconds)})"
+            } else {
+                "5 tema animasi unik + 1 tema jam digital hitam AMOLED full layar"
+            },
+            icon = Icons.Rounded.NightsStay,
+            badgeText = if (screenCoverPrefs.enabled) "Aktif" else "6 Tema",
+            headerTestTag = "settings_dropdown_screen_cover"
+        ) {
+            ScreenCoverSettingsContent(
+                prefs = screenCoverPrefs,
+                isTransactionPinConfigured = masterSecurityPrefs.pinEnabled && masterSecurityPrefs.pinHash.isNotBlank(),
+                onUpdatePrefs = onSaveScreenCover,
+                onLaunchNow = onLaunchScreenCoverNow,
+                onLaunchThemePreview = onPreviewScreenCoverTheme
+            )
+        }
+
         // Device Permissions & Stability Card (All Roles)
         DevicePermissionsSettingsCard(onMessage = onMessage)
 
-        // Paket Tema (1-klik pasang/copot/ekspor/impor seluruh tampilan & suara + Tema AI + Prompt AI)
-        val isGesturAiActive = gestureScrollLibrary.activePresetId ==
-            com.bukukredit.bukukredit.data.preferences.GestureScrollPresetManager.ID_GESTUR_AI
-        val isTemaAiActive = themePackageLibrary.activePackageId ==
-            com.bukukredit.bukukredit.data.preferences.ThemePackageManager.ID_TEMA_AI
-
-        ThemePackageSettingsSection(
-            libraryState = themePackageLibrary,
-            currentAppearance = appearancePrefs,
-            currentSound = soundPrefs,
-            isGestureAiActive = isGesturAiActive,
-            onInstallPackage = onInstallThemePackage,
-            onUninstallPackage = onUninstallThemePackage,
-            onDeleteAllNonBuiltInPackages = onDeleteAllNonBuiltInThemePackages,
-            onImportAndInstallPackage = onImportAndInstallThemePackage,
-            onRestoreBuiltInPackages = onRestoreBuiltInThemePackages,
-            onMessage = onMessage
-        )
-
-        // Pengaturan Khusus Gestur, Scroll, Refresh Layar, Konflik Scroll-Gestur & Navigasi Ketuk/Geser Bawah (50 Preset Unik + Gestur AI Default)
-        GestureScrollSettingsSection(
-            libraryState = gestureScrollLibrary,
-            isTemaAiActive = isTemaAiActive,
-            onApplyPreset = onApplyGesturePreset,
-            onUpdateLiveConfig = onUpdateGestureConfig,
-            onSaveNamedPreset = onSaveNamedGesturePreset,
-            onImportAndApplyPreset = onImportAndApplyGesturePreset,
-            onDeletePreset = onDeleteGesturePreset,
-            onDeleteAllNonBuiltInPresets = onDeleteAllNonBuiltInGesturePresets,
-            onRestoreCuratedPresets = onRestoreCuratedGesturePresets,
-            onMessage = onMessage
-        )
-
-        // Pengaturan Bunga Kalkulator Harian, Mingguan & Bulanan (Khusus Super User • Proteksi Transaksi Sensitif PIN AI)
+        // Pengaturan Bunga Kalkulator Harian, Mingguan & Bulanan (Khusus Super User)
         if (data.currentRole == WorkspaceRole.SUPER_USER) {
             CalculatorRateSettingsCard(
                 calculatorRates = calculatorRates,
@@ -1666,23 +1678,6 @@ fun SettingsScreen(
                     }
                 }
             }
-        }
-
-        // Additional Feature: 7-Layer Database & Expanded Turbo Cache — visible for ALL Super Users
-        if (data.currentRole == WorkspaceRole.SUPER_USER) {
-            InternalMemoryCacheCard(
-                data = data,
-                appearancePrefs = appearancePrefs,
-                soundPrefs = soundPrefs,
-                receiptPrefs = receiptPrefs,
-                calculatorRates = calculatorRates,
-                onBuildBackupBundle = onBuildBackupBundle,
-                onApplyRestoredUi = { restoredAppearance, restoredSound ->
-                    onSaveAppearance(restoredAppearance)
-                    onSaveSoundPrefs(restoredSound)
-                },
-                onMessage = onMessage
-            )
         }
 
         // Notification Settings (Due Date + Always-On Super User Background Alerts)
@@ -2150,7 +2145,7 @@ fun SettingsScreen(
                 ) {
                     Text(
                         text = if (hasNewerUpdate) {
-                            "Update v${latestUpdate?.versionName}"
+                            "Update v${latestUpdate.versionName}"
                         } else {
                             "v${BuildConfig.VERSION_NAME}"
                         },
@@ -2398,6 +2393,7 @@ fun SettingsScreen(
                         confirmSignOutGoogle = false
                         onLogoutStaffSession()
                         AuthManager.signOut(CredentialManager.create(context), scope)
+                        onSignOutGoogleAccount()
                     }
                 ) { Text("Keluar") }
             },
@@ -2426,6 +2422,197 @@ fun SettingsScreen(
             }
         )
     }
+
+    if (showTransactionPinDialog) {
+        TransactionPinSetupDialog(
+            masterSecurityPrefs = masterSecurityPrefs,
+            onConfigureTransactionPin = onConfigureTransactionPin,
+            onMessage = onMessage,
+            onDismiss = { showTransactionPinDialog = false }
+        )
+    }
+}
+
+@Composable
+private fun TransactionPinSetupDialog(
+    masterSecurityPrefs: MasterSecurityPreferences,
+    onConfigureTransactionPin: (
+        enable: Boolean,
+        newPin: String?,
+        requireForSensitive: Boolean,
+        onResult: (Boolean, String) -> Unit
+    ) -> Unit,
+    onMessage: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val isCurrentlyEnabled = masterSecurityPrefs.pinEnabled && masterSecurityPrefs.pinHash.isNotBlank()
+    var pinInput by remember { mutableStateOf("") }
+    var confirmPinInput by remember { mutableStateOf("") }
+    var requireSensitive by remember(masterSecurityPrefs) {
+        mutableStateOf(if (isCurrentlyEnabled) masterSecurityPrefs.requirePinForSensitiveActions else true)
+    }
+    var errorText by remember { mutableStateOf<String?>(null) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(Icons.Rounded.Lock, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                Text(
+                    text = if (isCurrentlyEnabled) "Kelola PIN Transaksi 6 Digit" else "Buat PIN Transaksi 6 Digit",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        },
+        text = {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    text = "PIN 6 digit dienkripsi PBKDF2-SHA256 lokal dan diminta sebelum transaksi sensitif (batal cicilan, ubah/hapus kredit, ubah bunga kalkulator, hapus pelanggan/barang, atau pulihkan backup).",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                OutlinedTextField(
+                    value = pinInput,
+                    onValueChange = { raw ->
+                        pinInput = raw.filter { it.isDigit() }.take(6)
+                        errorText = null
+                    },
+                    label = {
+                        Text(
+                            if (isCurrentlyEnabled) "PIN Baru 6 Digit (kosongkan jika tidak ubah)"
+                            else "Masukkan PIN 6 Digit"
+                        )
+                    },
+                    singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("transaction_pin_input")
+                )
+
+                OutlinedTextField(
+                    value = confirmPinInput,
+                    onValueChange = { raw ->
+                        confirmPinInput = raw.filter { it.isDigit() }.take(6)
+                        errorText = null
+                    },
+                    label = { Text("Konfirmasi PIN 6 Digit") },
+                    singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("transaction_pin_confirm_input")
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Wajib PIN untuk Transaksi Sensitif",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = "Batal cicilan, edit/hapus kredit, ubah bunga, hapus data, & restore",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Switch(
+                        checked = requireSensitive,
+                        onCheckedChange = { requireSensitive = it },
+                        modifier = Modifier.testTag("transaction_pin_require_sensitive_switch")
+                    )
+                }
+
+                if (!errorText.isNullOrBlank()) {
+                    Text(
+                        text = errorText.orEmpty(),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+
+                if (isCurrentlyEnabled) {
+                    OutlinedButton(
+                        onClick = {
+                            onConfigureTransactionPin(false, null, false) { ok, msg ->
+                                if (ok) {
+                                    onMessage(msg)
+                                    onDismiss()
+                                } else {
+                                    errorText = msg
+                                }
+                            }
+                        },
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            contentColor = MaterialTheme.colorScheme.error
+                        ),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.6f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("transaction_pin_disable_button")
+                    ) {
+                        Text("Nonaktifkan PIN Transaksi")
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    val enteringNewPin = pinInput.isNotEmpty() || !isCurrentlyEnabled
+                    if (enteringNewPin) {
+                        if (pinInput.length != 6) {
+                            errorText = "PIN harus tepat 6 digit angka."
+                            return@Button
+                        }
+                        if (pinInput != confirmPinInput) {
+                            errorText = "Konfirmasi PIN tidak sama."
+                            return@Button
+                        }
+                    }
+                    onConfigureTransactionPin(
+                        true,
+                        pinInput.takeIf { it.isNotEmpty() },
+                        requireSensitive
+                    ) { ok, msg ->
+                        if (ok) {
+                            onMessage(msg)
+                            onDismiss()
+                        } else {
+                            errorText = msg
+                        }
+                    }
+                },
+                modifier = Modifier
+                    .height(48.dp)
+                    .testTag("transaction_pin_save_button")
+            ) {
+                Text("Simpan PIN")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Batal")
+            }
+        }
+    )
 }
 
 private enum class AccountSignatureTarget(val title: String) {

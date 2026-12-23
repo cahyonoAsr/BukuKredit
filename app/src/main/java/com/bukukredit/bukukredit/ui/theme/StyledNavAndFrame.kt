@@ -707,7 +707,6 @@ fun Modifier.glassAndFrameOverlay(
                         style = baseStroke
                     )
                 }
-                else -> Unit
             }
         }
     }
@@ -1027,15 +1026,13 @@ private fun StyledNavItemsRow(
     val density = LocalDensity.current
     val haptic = LocalHapticFeedback.current
     val coroutineScope = rememberCoroutineScope()
-    val gesturePrefs = com.bukukredit.bukukredit.data.preferences.LocalGestureScrollPreferences.current
     val latestTabs by rememberUpdatedState(tabs)
     val latestSelectedIndex by rememberUpdatedState(selectedIndex)
     val latestSlideEffect by rememberUpdatedState(appearance.navSlideEffect)
     val latestIndicatorStyle by rememberUpdatedState(appearance.navIndicatorStyle)
     val latestHapticEnabled by rememberUpdatedState(appearance.hapticFeedbackEnabled)
     val latestAnimPreset by rememberUpdatedState(appearance.animationPreset)
-    val latestGesturePrefs by rememberUpdatedState(gesturePrefs)
-    val flickThresholdPx = with(density) { gesturePrefs.bottomBarFlickThresholdDp.coerceIn(6f, 28f).dp.toPx() }
+    val flickThresholdPx = with(density) { 12f.dp.toPx() }
     val velvetEasing = remember { CubicBezierEasing(0.16f, 1.0f, 0.30f, 1.0f) }
 
     val slideAccent = if (appearance.frameColorPreset == FrameColorPreset.AUTO_THEME) {
@@ -1085,8 +1082,8 @@ private fun StyledNavItemsRow(
         liveSlideVel.floatValue = 0f
         indicatorSlot.snapTo(clampedIdx.toFloat())
         tapPopAlpha.snapTo(1f)
-        val bloomMs = latestGesturePrefs.tapBloomDurationMs.coerceIn(0, 140)
-        val bloomStart = latestGesturePrefs.tapBloomStartScale.coerceIn(0.78f, 1.00f)
+        val bloomMs = 70
+        val bloomStart = 0.90f
         if (latestAnimPreset == AnimationPreset.NONE || bloomMs <= 0 || bloomStart >= 0.995f) {
             tapPopScale.snapTo(1f)
         } else {
@@ -1105,7 +1102,7 @@ private fun StyledNavItemsRow(
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
                     val currentTabsAtDown = latestTabs
-                    if (currentTabsAtDown.size <= 1 || !latestGesturePrefs.bottomBarSwipeTrackEnabled) {
+                    if (currentTabsAtDown.size <= 1) {
                         return@awaitEachGesture
                     }
 
@@ -1243,8 +1240,8 @@ private fun StyledNavItemsRow(
                                                 targetValue = targetSlot,
                                                 initialVelocity = (startSnapVel * 3.6f).coerceIn(-6f, 6f),
                                                 animationSpec = spring(
-                                                    dampingRatio = 0.94f,
-                                                    stiffness = latestGesturePrefs.bottomBarSettleStiffness.coerceIn(600f, 2600f)
+                                                    dampingRatio = 0.98f,
+                                                    stiffness = 1850f
                                                 )
                                             )
                                         }

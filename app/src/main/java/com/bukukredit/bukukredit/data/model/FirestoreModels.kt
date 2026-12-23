@@ -190,6 +190,7 @@ sealed interface SuperUserAccessStatus {
 
 object StaffAuthConstants {
     const val SUPER_USER_ACCOUNT_ID = "SUPER_USER"
+    const val LOCAL_MASTER_UID = "local_master_saputragadel"
     const val SUPER_USER_ID = "saputragadel@gmail.com"
     const val SUPER_USER_CHAT_ALL = "ALL"
     const val SUPER_USER_DEFAULT_PASS = "Cahyono_202406056"
@@ -450,12 +451,6 @@ data class SuperUserLicense(
         StaffAllowedAppMode.entries.firstOrNull { it.name.equals(allowedAppMode.trim(), ignoreCase = true) }
             ?: StaffAllowedAppMode.BOTH
 
-    fun enabledAiFeatureSet(): Set<String> =
-        AiManagedFeature.sanitizeIds(allowedAiFeatures).toSet()
-
-    fun hasAiFeature(feature: AiManagedFeature): Boolean =
-        allowedAiFeatures.any { it.equals(feature.id, ignoreCase = true) }
-
     fun isExpired(nowMillis: Long = System.currentTimeMillis()): Boolean =
         expiresAtMillis <= nowMillis
 
@@ -682,38 +677,6 @@ data class AppUpdateRelease(
             return true
         }
         return false
-    }
-}
-
-@Keep
-@IgnoreExtraProperties
-data class OnlinePortalApkRelease(
-    @DocumentId val id: String = "",
-    val versionName: String = "",
-    val versionCode: Int = 1,
-    val apkFileName: String = "",
-    val apkFileSizeBytes: Long = 0L,
-    val downloadUrl: String = "",
-    val releaseNotes: String = "",
-    val active: Boolean = true,
-    val publishedByEmail: String = StaffAuthConstants.SUPER_USER_ID,
-    val publishedAtMillis: Long = 0L,
-    @ServerTimestamp val createdAt: Timestamp? = null,
-    @ServerTimestamp val updatedAt: Timestamp? = null
-) {
-    fun effectivePublishedMillis(): Long =
-        if (publishedAtMillis > 0L) publishedAtMillis else (createdAt?.toDate()?.time ?: 0L)
-
-    fun formattedFileSize(overrideBytes: Long = 0L): String {
-        val bytes = (if (overrideBytes > 0L) overrideBytes else apkFileSizeBytes).coerceAtLeast(0L)
-        if (bytes <= 0L) return "-"
-        val kb = bytes / 1024.0
-        val mb = kb / 1024.0
-        return when {
-            mb >= 1.0 -> String.format(Locale.US, "%.2f MB", mb)
-            kb >= 1.0 -> String.format(Locale.US, "%.0f KB", kb)
-            else -> "$bytes B"
-        }
     }
 }
 

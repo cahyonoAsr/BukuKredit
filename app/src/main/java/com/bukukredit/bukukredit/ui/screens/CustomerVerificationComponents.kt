@@ -77,14 +77,10 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.bukukredit.bukukredit.data.model.Customer
-import com.bukukredit.bukukredit.service.AppIntelligenceGuardian
-import com.bukukredit.bukukredit.service.MlKitDocumentScanner
-import com.bukukredit.bukukredit.service.MlKitScanResult
 import com.bukukredit.bukukredit.ui.theme.LedgerTokens
 import com.bukukredit.bukukredit.util.CustomerMediaUtils
 import com.bukukredit.bukukredit.util.rememberDecodedImageBitmap
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -181,12 +177,7 @@ fun CustomerKycFormSection(
     signatureBase64: String,
     onFaceChanged: (String) -> Unit,
     onKtpChanged: (String) -> Unit,
-    onSignatureChanged: (String) -> Unit,
-    isScanningKtpOcr: Boolean = false,
-    ktpScanStatusText: String? = null,
-    onKtpScanningChanged: ((Boolean) -> Unit)? = null,
-    onKtpScanned: ((MlKitScanResult) -> Unit)? = null,
-    onRescanKtpNow: (() -> Unit)? = null
+    onSignatureChanged: (String) -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -197,15 +188,7 @@ fun CustomerKycFormSection(
 
     fun processUri(uri: Uri, target: ActivePhotoTarget) {
         scope.launch {
-            val shouldRunMlKitKtp = target == ActivePhotoTarget.KTP &&
-                onKtpScanned != null &&
-                AppIntelligenceGuardian.snapshot.value.settings.mlKitOnDeviceOcrEnabled
-
-            if (shouldRunMlKitKtp) {
-                onKtpScanningChanged?.invoke(true)
-            }
-
-            val encodeDeferred = async(Dispatchers.IO) {
+            val encoded = withContext(Dispatchers.IO) {
                 when (target) {
                     ActivePhotoTarget.FACE -> CustomerMediaUtils.encodeUriToCompressedBase64(
                         context = context,
@@ -223,17 +206,6 @@ fun CustomerKycFormSection(
                     )
                 }
             }
-
-            // Scan the full-resolution original KTP URI directly with on-device ML Kit for highest 16-digit NIK accuracy
-            val ocrDeferred = if (shouldRunMlKitKtp) {
-                async(Dispatchers.Default) {
-                    MlKitDocumentScanner.scanFromUri(context, uri).getOrNull()
-                }
-            } else {
-                null
-            }
-
-            val encoded = encodeDeferred.await()
             if (encoded != null) {
                 statusMessage = null
                 when (target) {
@@ -242,16 +214,6 @@ fun CustomerKycFormSection(
                 }
             } else {
                 statusMessage = "Gagal memproses foto. Coba pilih foto lain."
-            }
-
-            if (ocrDeferred != null) {
-                val scanned = ocrDeferred.await()
-                onKtpScanningChanged?.invoke(false)
-                if (scanned != null) {
-                    onKtpScanned?.invoke(scanned)
-                } else {
-                    onKtpScanned?.invoke(MlKitScanResult(fullText = ""))
-                }
             }
         }
     }
@@ -342,10 +304,6 @@ fun CustomerKycFormSection(
             icon = Icons.Rounded.Badge,
             base64 = ktpPhotoBase64,
             testTagPrefix = "ktp_photo",
-            badgeText = if (onKtpScanned != null) "ML Kit Auto-NIK" else null,
-            isScanning = isScanningKtpOcr,
-            scanStatusText = ktpScanStatusText,
-            onRescanClick = if (ktpPhotoBase64.isNotBlank()) onRescanKtpNow else null,
             onTakePhoto = { launchCamera(ActivePhotoTarget.KTP) },
             onPickGallery = { launchGallery(ActivePhotoTarget.KTP) },
             onClear = { onKtpChanged("") }
@@ -551,10 +509,7 @@ fun PhotoCaptureCard(
     onTakePhoto: () -> Unit,
     onPickGallery: () -> Unit,
     onClear: () -> Unit,
-    badgeText: String? = null,
-    isScanning: Boolean = false,
-    scanStatusText: String? = null,
-    onRescanClick: (() -> Unit)? = null
+    badgeText: String? = null
 ) {
     val bmp = rememberDecodedImageBitmap(base64)
     Surface(
@@ -625,55 +580,6 @@ fun PhotoCaptureCard(
                 )
             }
 
-            if (isScanning) {
-                Surface(
-                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
-                    shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(16.dp),
-                            strokeWidth = 2.dp
-                        )
-                        Text(
-                            text = "ML Kit sedang memindai NIK 16 digit secara offline...",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer
-                        )
-                    }
-                }
-            } else if (!scanStatusText.isNullOrBlank()) {
-                val isDetected = scanStatusText.contains("terisi otomatis", ignoreCase = true)
-                Surface(
-                    color = if (isDetected) LedgerTokens.InflowGreen.copy(alpha = 0.13f) else MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.65f),
-                    shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Icon(
-                            imageVector = if (isDetected) Icons.Rounded.CheckCircle else Icons.Rounded.DocumentScanner,
-                            contentDescription = null,
-                            tint = if (isDetected) LedgerTokens.InflowGreen else MaterialTheme.colorScheme.onSecondaryContainer,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Text(
-                            text = scanStatusText,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (isDetected) LedgerTokens.InflowGreen else MaterialTheme.colorScheme.onSecondaryContainer
-                        )
-                    }
-                }
-            }
-
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -703,22 +609,6 @@ fun PhotoCaptureCard(
                     Icon(Icons.Rounded.PhotoLibrary, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(6.dp))
                     Text("Galeri", maxLines = 1)
-                }
-            }
-
-            if (onRescanClick != null && !isScanning) {
-                OutlinedButton(
-                    onClick = onRescanClick,
-                    shape = RoundedCornerShape(12.dp),
-                    contentPadding = PaddingValues(horizontal = 12.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(44.dp)
-                        .testTag("${testTagPrefix}_rescan_mlkit_button")
-                ) {
-                    Icon(Icons.Rounded.DocumentScanner, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Scan Ulang NIK 16 Digit (ML Kit Offline)", maxLines = 1)
                 }
             }
         }

@@ -870,7 +870,7 @@ fun DigitalReceiptPaperCard(
             }
 
             // === BILLING DETAIL SECTION ===
-            if (hasBillingContent && relatedCredit != null) {
+            if (hasBillingContent) {
                 val totalPaidToHere = (relatedCredit.totalPrice - entry.remainingAfterPayment)
                     .coerceIn(0L, relatedCredit.totalPrice)
                 if (hasTransactionContent) {

@@ -86,7 +86,7 @@ fun CalculatorRateSettingsCard(
         title = "Pengaturan Bunga Kalkulator",
         subtitle = "Harian $dailyLabel% • Mingguan $weeklyLabel% • Bulanan $monthlyLabel%",
         icon = Icons.Rounded.Calculate,
-        badgeText = if (isAiPinActive) "PIN AI Aktif" else "Transaksi Sensitif",
+        badgeText = if (isAiPinActive) "PIN Sensitif Aktif" else "Transaksi Sensitif",
         badgeContainerColor = if (isAiPinActive) {
             LedgerTokens.InflowGreen.copy(alpha = 0.14f)
         } else {
@@ -348,7 +348,7 @@ private fun CalculatorRateEditorDialog(
                             )
                             Text(
                                 text = if (isAiPinActive) {
-                                    "Dilindungi PIN Transaksi Sensitif (PIN AI)"
+                                    "Dilindungi PIN Transaksi Sensitif (6 Digit)"
                                 } else {
                                     "Tarif Harian, Mingguan & Bulanan"
                                 },

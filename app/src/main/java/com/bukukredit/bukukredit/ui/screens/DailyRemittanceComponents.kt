@@ -29,10 +29,9 @@ import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.HourglassTop
+import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Payments
-import androidx.compose.material.icons.rounded.ReceiptLong
-import androidx.compose.material.icons.rounded.Send
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Verified
 import com.bukukredit.bukukredit.ui.theme.MonetAlertDialog as AlertDialog
@@ -224,7 +223,7 @@ fun DailyRemittanceEntryCard(
                     .testTag("open_daily_remittance_button")
             ) {
                 Icon(
-                    imageVector = if (isSuperUser) Icons.Rounded.Verified else Icons.Rounded.Send,
+                    imageVector = if (isSuperUser) Icons.Rounded.Verified else Icons.AutoMirrored.Rounded.Send,
                     contentDescription = null,
                     modifier = Modifier.size(18.dp)
                 )
@@ -620,7 +619,7 @@ fun DailyRemittanceDialog(
                                             .height(48.dp)
                                             .testTag("submit_daily_remittance_button")
                                     ) {
-                                        Icon(Icons.Rounded.Send, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = null, modifier = Modifier.size(18.dp))
                                         Spacer(modifier = Modifier.width(8.dp))
                                         Text("Kirim Setoran Harian")
                                     }

@@ -1,11 +1,13 @@
 package com.bukukredit.bukukredit.ui.screens
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -24,11 +26,14 @@ import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Draw
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Gavel
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.People
 import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.SaveAlt
 import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.VerifiedUser
 import com.bukukredit.bukukredit.ui.theme.MonetAlertDialog as AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
@@ -329,19 +334,27 @@ fun CreditAgreementFormSection(
 ) {
     var showEditAgreementDialog by remember { mutableStateOf(false) }
     var activeSignatureTarget by remember { mutableStateOf<SignatureRoleTarget?>(null) }
+    var isExpanded by remember { mutableStateOf(false) }
+
+    val resolvedCustomerSigPreview = customerSignatureBase64.ifBlank { profileSavedSignatureBase64 }
 
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainerLow,
         shape = RoundedCornerShape(14.dp),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        border = BorderStroke(
+            1.dp,
+            if (isExpanded) MaterialTheme.colorScheme.primary.copy(alpha = 0.65f)
+            else MaterialTheme.colorScheme.outlineVariant
+        ),
         modifier = Modifier.fillMaxWidth()
     ) {
-        Column(
-            modifier = Modifier.padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { isExpanded = !isExpanded }
+                    .padding(12.dp)
+                    .testTag("credit_agreement_dropdown_header"),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -352,203 +365,231 @@ fun CreditAgreementFormSection(
                         tint = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.size(18.dp)
                     )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = "Perjanjian Kredit & Para Pihak",
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-                if (isCustomEdited) {
-                    TextButton(
-                        onClick = onResetFromTemplate,
-                        contentPadding = PaddingValues(horizontal = 6.dp)
-                    ) {
-                        Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(14.dp))
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text("Reset")
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Column {
+                        Text(
+                            text = "Perjanjian Kredit & Para Pihak",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = if (resolvedCustomerSigPreview.isNotBlank()) {
+                                "Siap • Ketuk untuk buka/edit perjanjian & TTD"
+                            } else {
+                                "Ketuk untuk pilih template & tanda tangan"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (resolvedCustomerSigPreview.isNotBlank()) {
+                                LedgerTokens.InflowGreen
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            }
+                        )
                     }
                 }
+                Icon(
+                    imageVector = if (isExpanded) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
+                    contentDescription = if (isExpanded) "Tutup perjanjian" else "Buka perjanjian",
+                    tint = MaterialTheme.colorScheme.primary
+                )
             }
 
-            // Legal Template Selector Chips
-            Text(
-                text = "Pilih Template Hukum Indonesia:",
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                CreditAgreementHelper.LEGAL_TEMPLATES.forEach { tmpl ->
-                    FilterChip(
-                        selected = selectedTemplateId == tmpl.id,
-                        onClick = { onTemplateSelected(tmpl) },
-                        label = { Text(tmpl.shortTitle, maxLines = 1) },
-                        modifier = Modifier.testTag("template_chip_${tmpl.id.lowercase()}")
+            AnimatedVisibility(visible = isExpanded) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 12.dp, end = 12.dp, bottom = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+
+                    if (isCustomEdited) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.End
+                        ) {
+                            TextButton(
+                                onClick = onResetFromTemplate,
+                                contentPadding = PaddingValues(horizontal = 6.dp)
+                            ) {
+                                Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(14.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Reset Template")
+                            }
+                        }
+                    }
+
+                    // Legal Template Selector Chips
+                    Text(
+                        text = "Pilih Template Hukum Indonesia:",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        CreditAgreementHelper.LEGAL_TEMPLATES.forEach { tmpl ->
+                            FilterChip(
+                                selected = selectedTemplateId == tmpl.id,
+                                onClick = { onTemplateSelected(tmpl) },
+                                label = { Text(tmpl.shortTitle, maxLines = 1) },
+                                modifier = Modifier.testTag("template_chip_${tmpl.id.lowercase()}")
+                            )
+                        }
+                    }
+
+                    // Agreement Preview Box
+                    Surface(
+                        color = MaterialTheme.colorScheme.surface,
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = agreementText,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 12,
+                            modifier = Modifier.padding(10.dp)
+                        )
+                    }
+
+                    OutlinedButton(
+                        onClick = { showEditAgreementDialog = true },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("edit_credit_agreement_button")
+                    ) {
+                        Icon(Icons.Rounded.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Ubah / Edit Kata Perjanjian")
+                    }
+
+                    HorizontalDivider()
+
+                    // 1. Pihak Pertama (Kreditur / Toko) — otomatis dari Akun (TTD Pihak Pertama)
+                    val resolvedFirstPartySig = firstPartySignatureBase64.ifBlank { accountFirstPartySignatureBase64 }
+                    val isFirstPartyAutoFromAccount = accountFirstPartySignatureBase64.isNotBlank() &&
+                        resolvedFirstPartySig == accountFirstPartySignatureBase64
+                    SignatureSlotCard(
+                        label = if (isFirstPartyAutoFromAccount) {
+                            "Tanda Tangan Pihak Pertama (Otomatis dari Akun)"
+                        } else {
+                            "Tanda Tangan Pihak Pertama (Toko/Kreditur)"
+                        },
+                        signatureBase64 = resolvedFirstPartySig,
+                        testTag = "credit_sign_first_party_button",
+                        onSignClick = { activeSignatureTarget = SignatureRoleTarget.FIRST_PARTY },
+                        extraActionLabel = if (accountFirstPartySignatureBase64.isNotBlank() && !isFirstPartyAutoFromAccount) {
+                            "TTD Akun"
+                        } else {
+                            null
+                        },
+                        onExtraAction = { onFirstPartySignatureChanged(accountFirstPartySignatureBase64) }
+                    )
+
+                    // 2. Pihak Kedua (Pelanggan) — otomatis diambil dari Data Pelanggan
+                    val resolvedCustomerSig = customerSignatureBase64.ifBlank { profileSavedSignatureBase64 }
+                    val isCustomerSigAutoFromProfile = profileSavedSignatureBase64.isNotBlank() &&
+                        resolvedCustomerSig == profileSavedSignatureBase64
+                    SignatureSlotCard(
+                        label = if (isCustomerSigAutoFromProfile) {
+                            "Tanda Tangan Pihak Kedua (Otomatis dari Data Pelanggan) *"
+                        } else {
+                            "Tanda Tangan Pihak Kedua (Pelanggan) *"
+                        },
+                        signatureBase64 = resolvedCustomerSig,
+                        testTag = "credit_sign_agreement_button",
+                        onSignClick = { activeSignatureTarget = SignatureRoleTarget.CUSTOMER },
+                        extraActionLabel = if (profileSavedSignatureBase64.isNotBlank() && !isCustomerSigAutoFromProfile) {
+                            "TTD Pelanggan"
+                        } else {
+                            null
+                        },
+                        onExtraAction = { onCustomerSignatureChanged(profileSavedSignatureBase64) }
+                    )
+
+                    HorizontalDivider()
+
+                    // 3. Saksi I — otomatis dari Akun (jika sudah diatur)
+                    val resolvedW1Sig = witness1SignatureBase64.ifBlank { accountWitness1SignatureBase64 }
+                    val isW1SigAutoFromAccount = accountWitness1SignatureBase64.isNotBlank() &&
+                        resolvedW1Sig == accountWitness1SignatureBase64
+                    Text("Saksi-Saksi Perjanjian (Otomatis dari Akun)", style = MaterialTheme.typography.labelLarge)
+                    OutlinedTextField(
+                        value = witness1Name,
+                        onValueChange = onWitness1NameChanged,
+                        label = {
+                            Text(
+                                if (accountWitness1Name.isNotBlank() && witness1Name.trim() == accountWitness1Name.trim()) {
+                                    "Nama Saksi I (Otomatis dari Akun)"
+                                } else {
+                                    "Nama Saksi I"
+                                }
+                            )
+                        },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("witness1_name_input")
+                    )
+                    SignatureSlotCard(
+                        label = if (isW1SigAutoFromAccount) {
+                            "Tanda Tangan Saksi I (Otomatis dari Akun)"
+                        } else {
+                            "Tanda Tangan Saksi I"
+                        },
+                        signatureBase64 = resolvedW1Sig,
+                        testTag = "credit_sign_witness1_button",
+                        onSignClick = { activeSignatureTarget = SignatureRoleTarget.WITNESS_1 },
+                        extraActionLabel = if (accountWitness1SignatureBase64.isNotBlank() && !isW1SigAutoFromAccount) {
+                            "TTD Akun"
+                        } else {
+                            null
+                        },
+                        onExtraAction = { onWitness1SignatureChanged(accountWitness1SignatureBase64) }
+                    )
+
+                    // 4. Saksi II — otomatis dari Akun (jika sudah diatur)
+                    val resolvedW2Sig = witness2SignatureBase64.ifBlank { accountWitness2SignatureBase64 }
+                    val isW2SigAutoFromAccount = accountWitness2SignatureBase64.isNotBlank() &&
+                        resolvedW2Sig == accountWitness2SignatureBase64
+                    OutlinedTextField(
+                        value = witness2Name,
+                        onValueChange = onWitness2NameChanged,
+                        label = {
+                            Text(
+                                if (accountWitness2Name.isNotBlank() && witness2Name.trim() == accountWitness2Name.trim()) {
+                                    "Nama Saksi II (Otomatis dari Akun)"
+                                } else {
+                                    "Nama Saksi II (Opsional)"
+                                }
+                            )
+                        },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("witness2_name_input")
+                    )
+                    SignatureSlotCard(
+                        label = if (isW2SigAutoFromAccount) {
+                            "Tanda Tangan Saksi II (Otomatis dari Akun)"
+                        } else {
+                            "Tanda Tangan Saksi II"
+                        },
+                        signatureBase64 = resolvedW2Sig,
+                        testTag = "credit_sign_witness2_button",
+                        onSignClick = { activeSignatureTarget = SignatureRoleTarget.WITNESS_2 },
+                        extraActionLabel = if (accountWitness2SignatureBase64.isNotBlank() && !isW2SigAutoFromAccount) {
+                            "TTD Akun"
+                        } else {
+                            null
+                        },
+                        onExtraAction = { onWitness2SignatureChanged(accountWitness2SignatureBase64) }
                     )
                 }
             }
-
-            // Agreement Preview Box
-            Surface(
-                color = MaterialTheme.colorScheme.surface,
-                shape = RoundedCornerShape(10.dp),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Text(
-                    text = agreementText,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 12,
-                    modifier = Modifier.padding(10.dp)
-                )
-            }
-
-            OutlinedButton(
-                onClick = { showEditAgreementDialog = true },
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(48.dp)
-                    .testTag("edit_credit_agreement_button")
-            ) {
-                Icon(Icons.Rounded.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
-                Spacer(modifier = Modifier.width(6.dp))
-                Text("Ubah / Edit Kata Perjanjian")
-            }
-
-            // Fitur #6 (Baru): AI Penyusun Pasal Perjanjian Khusus
-            if (LocalAiFeatureAccess.current.isEnabled(com.bukukredit.bukukredit.data.model.AiManagedFeature.AI_AGREEMENT_CLAUSE)) {
-                AiAgreementClauseAssistantBar(
-                    agreementText = agreementText,
-                    isHutangMode = selectedTemplateId.contains("HUTANG", ignoreCase = true),
-                    onInsertClause = { updatedAgreement -> onAgreementChanged(updatedAgreement) }
-                )
-            }
-
-            HorizontalDivider()
-
-            // 1. Pihak Pertama (Kreditur / Toko) — otomatis dari Akun (TTD Pihak Pertama)
-            val resolvedFirstPartySig = firstPartySignatureBase64.ifBlank { accountFirstPartySignatureBase64 }
-            val isFirstPartyAutoFromAccount = accountFirstPartySignatureBase64.isNotBlank() &&
-                resolvedFirstPartySig == accountFirstPartySignatureBase64
-            SignatureSlotCard(
-                label = if (isFirstPartyAutoFromAccount) {
-                    "Tanda Tangan Pihak Pertama (Otomatis dari Akun)"
-                } else {
-                    "Tanda Tangan Pihak Pertama (Toko/Kreditur)"
-                },
-                signatureBase64 = resolvedFirstPartySig,
-                testTag = "credit_sign_first_party_button",
-                onSignClick = { activeSignatureTarget = SignatureRoleTarget.FIRST_PARTY },
-                extraActionLabel = if (accountFirstPartySignatureBase64.isNotBlank() && !isFirstPartyAutoFromAccount) {
-                    "TTD Akun"
-                } else {
-                    null
-                },
-                onExtraAction = { onFirstPartySignatureChanged(accountFirstPartySignatureBase64) }
-            )
-
-            // 2. Pihak Kedua (Pelanggan) — otomatis diambil dari Data Pelanggan
-            val resolvedCustomerSig = customerSignatureBase64.ifBlank { profileSavedSignatureBase64 }
-            val isCustomerSigAutoFromProfile = profileSavedSignatureBase64.isNotBlank() &&
-                resolvedCustomerSig == profileSavedSignatureBase64
-            SignatureSlotCard(
-                label = if (isCustomerSigAutoFromProfile) {
-                    "Tanda Tangan Pihak Kedua (Otomatis dari Data Pelanggan) *"
-                } else {
-                    "Tanda Tangan Pihak Kedua (Pelanggan) *"
-                },
-                signatureBase64 = resolvedCustomerSig,
-                testTag = "credit_sign_agreement_button",
-                onSignClick = { activeSignatureTarget = SignatureRoleTarget.CUSTOMER },
-                extraActionLabel = if (profileSavedSignatureBase64.isNotBlank() && !isCustomerSigAutoFromProfile) {
-                    "TTD Pelanggan"
-                } else {
-                    null
-                },
-                onExtraAction = { onCustomerSignatureChanged(profileSavedSignatureBase64) }
-            )
-
-            HorizontalDivider()
-
-            // 3. Saksi I — otomatis dari Akun (jika sudah diatur)
-            val resolvedW1Sig = witness1SignatureBase64.ifBlank { accountWitness1SignatureBase64 }
-            val isW1SigAutoFromAccount = accountWitness1SignatureBase64.isNotBlank() &&
-                resolvedW1Sig == accountWitness1SignatureBase64
-            Text("Saksi-Saksi Perjanjian (Otomatis dari Akun)", style = MaterialTheme.typography.labelLarge)
-            OutlinedTextField(
-                value = witness1Name,
-                onValueChange = onWitness1NameChanged,
-                label = {
-                    Text(
-                        if (accountWitness1Name.isNotBlank() && witness1Name.trim() == accountWitness1Name.trim()) {
-                            "Nama Saksi I (Otomatis dari Akun)"
-                        } else {
-                            "Nama Saksi I"
-                        }
-                    )
-                },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth().testTag("witness1_name_input")
-            )
-            SignatureSlotCard(
-                label = if (isW1SigAutoFromAccount) {
-                    "Tanda Tangan Saksi I (Otomatis dari Akun)"
-                } else {
-                    "Tanda Tangan Saksi I"
-                },
-                signatureBase64 = resolvedW1Sig,
-                testTag = "credit_sign_witness1_button",
-                onSignClick = { activeSignatureTarget = SignatureRoleTarget.WITNESS_1 },
-                extraActionLabel = if (accountWitness1SignatureBase64.isNotBlank() && !isW1SigAutoFromAccount) {
-                    "TTD Akun"
-                } else {
-                    null
-                },
-                onExtraAction = { onWitness1SignatureChanged(accountWitness1SignatureBase64) }
-            )
-
-            // 4. Saksi II — otomatis dari Akun (jika sudah diatur)
-            val resolvedW2Sig = witness2SignatureBase64.ifBlank { accountWitness2SignatureBase64 }
-            val isW2SigAutoFromAccount = accountWitness2SignatureBase64.isNotBlank() &&
-                resolvedW2Sig == accountWitness2SignatureBase64
-            OutlinedTextField(
-                value = witness2Name,
-                onValueChange = onWitness2NameChanged,
-                label = {
-                    Text(
-                        if (accountWitness2Name.isNotBlank() && witness2Name.trim() == accountWitness2Name.trim()) {
-                            "Nama Saksi II (Otomatis dari Akun)"
-                        } else {
-                            "Nama Saksi II (Opsional)"
-                        }
-                    )
-                },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth().testTag("witness2_name_input")
-            )
-            SignatureSlotCard(
-                label = if (isW2SigAutoFromAccount) {
-                    "Tanda Tangan Saksi II (Otomatis dari Akun)"
-                } else {
-                    "Tanda Tangan Saksi II"
-                },
-                signatureBase64 = resolvedW2Sig,
-                testTag = "credit_sign_witness2_button",
-                onSignClick = { activeSignatureTarget = SignatureRoleTarget.WITNESS_2 },
-                extraActionLabel = if (accountWitness2SignatureBase64.isNotBlank() && !isW2SigAutoFromAccount) {
-                    "TTD Akun"
-                } else {
-                    null
-                },
-                onExtraAction = { onWitness2SignatureChanged(accountWitness2SignatureBase64) }
-            )
         }
     }
 
@@ -717,7 +758,19 @@ fun CreditAgreementTabContent(
     var zoomedSignaturePreview by remember { mutableStateOf<Pair<String, androidx.compose.ui.graphics.ImageBitmap>?>(null) }
     var isGeneratingPdf by remember { mutableStateOf(false) }
 
+    val customerFacePhotoBase64 = linkedCustomer?.facePhotoBase64.orEmpty()
+    val customerKtpPhotoBase64 = linkedCustomer?.ktpPhotoBase64.orEmpty()
+
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        // Foto Pelanggan & Foto KTP diambil langsung dari Data Pelanggan (juga otomatis digabung ke PDF)
+        CustomerIdentityPhotosCard(
+            customerName = linkedCustomer?.name?.ifBlank { credit.customerName } ?: credit.customerName,
+            customerKtpNumber = linkedCustomer?.ktpNumber?.ifBlank { credit.customerKtpNumber } ?: credit.customerKtpNumber,
+            facePhotoBase64 = customerFacePhotoBase64,
+            ktpPhotoBase64 = customerKtpPhotoBase64,
+            onZoomPhoto = { title, bmp -> zoomedSignaturePreview = title to bmp }
+        )
+
         // Handover Photo if present
         if (handoverBmp != null) {
             Surface(
@@ -892,7 +945,7 @@ fun CreditAgreementTabContent(
             }
         }
 
-        // PDF Save to Backup Folder & Share PDF Buttons (generated off main thread)
+        // PDF Save to Backup Folder & Share PDF Buttons (generated off main thread, merged with Foto Pelanggan & KTP)
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -912,7 +965,13 @@ fun CreditAgreementTabContent(
                         )
                         val fileName = CreditAgreementPdfGenerator.buildSuggestedFileName(effectiveCredit)
                         val pdfBytes = withContext(Dispatchers.IO) {
-                            CreditAgreementPdfGenerator.generatePdfBytes(effectiveCredit, profile, resolvedText)
+                            CreditAgreementPdfGenerator.generatePdfBytes(
+                                credit = effectiveCredit,
+                                profile = profile,
+                                resolvedAgreementText = resolvedText,
+                                customerFacePhotoBase64 = customerFacePhotoBase64,
+                                customerKtpPhotoBase64 = customerKtpPhotoBase64
+                            )
                         }
                         isGeneratingPdf = false
                         onSavePdfToBackup(fileName, pdfBytes)
@@ -943,7 +1002,13 @@ fun CreditAgreementTabContent(
                         )
                         val fileName = CreditAgreementPdfGenerator.buildSuggestedFileName(effectiveCredit)
                         val pdfBytes = withContext(Dispatchers.IO) {
-                            CreditAgreementPdfGenerator.generatePdfBytes(effectiveCredit, profile, resolvedText)
+                            CreditAgreementPdfGenerator.generatePdfBytes(
+                                credit = effectiveCredit,
+                                profile = profile,
+                                resolvedAgreementText = resolvedText,
+                                customerFacePhotoBase64 = customerFacePhotoBase64,
+                                customerKtpPhotoBase64 = customerKtpPhotoBase64
+                            )
                         }
                         isGeneratingPdf = false
                         CreditAgreementPdfGenerator.sharePdf(context, fileName, pdfBytes)
@@ -1267,4 +1332,155 @@ fun EditAgreementTextDialog(
             }
         }
     )
+}
+
+/**
+ * Displays Customer Face Photo and KTP Photo directly from Data Pelanggan (side-by-side)
+ * with tap-to-zoom preview. Used in Catatan Kredit (CreateCreditDialog / Perjanjian) and Detail Cicilan.
+ */
+@Composable
+fun CustomerIdentityPhotosCard(
+    customerName: String,
+    customerKtpNumber: String,
+    facePhotoBase64: String,
+    ktpPhotoBase64: String,
+    onZoomPhoto: (title: String, bitmap: androidx.compose.ui.graphics.ImageBitmap) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val faceBmp = rememberDecodedImageBitmap(facePhotoBase64)
+    val ktpBmp = rememberDecodedImageBitmap(ktpPhotoBase64)
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        shape = RoundedCornerShape(12.dp),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("customer_identity_photos_card")
+    ) {
+        Column(
+            modifier = Modifier.padding(10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.VerifiedUser,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        text = "Foto Pelanggan & KTP (Data Pelanggan)",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+            if (customerKtpNumber.isNotBlank()) {
+                Text(
+                    text = "NIK: $customerKtpNumber • Otomatis digabung ke PDF Perjanjian",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                CustomerIdentityPhotoTile(
+                    label = "Foto Pelanggan",
+                    emptyHint = "Belum ada foto",
+                    bmp = faceBmp,
+                    onClick = faceBmp?.let { bmp -> { onZoomPhoto("Foto Pelanggan • $customerName", bmp) } },
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("customer_identity_face_tile")
+                )
+                CustomerIdentityPhotoTile(
+                    label = "Foto KTP",
+                    emptyHint = "Belum ada KTP",
+                    bmp = ktpBmp,
+                    onClick = ktpBmp?.let { bmp -> { onZoomPhoto("Foto KTP • $customerName", bmp) } },
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("customer_identity_ktp_tile")
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun CustomerIdentityPhotoTile(
+    label: String,
+    emptyHint: String,
+    bmp: androidx.compose.ui.graphics.ImageBitmap?,
+    onClick: (() -> Unit)?,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.surface,
+        shape = RoundedCornerShape(10.dp),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)),
+        modifier = modifier.then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
+    ) {
+        Column(
+            modifier = Modifier.padding(6.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.primary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (bmp != null) {
+                Image(
+                    bitmap = bmp,
+                    contentDescription = label,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(92.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                )
+                Text(
+                    text = "Ketuk untuk perbesar",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1
+                )
+            } else {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(92.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(MaterialTheme.colorScheme.surfaceContainerHigh),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = emptyHint,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
+    }
 }

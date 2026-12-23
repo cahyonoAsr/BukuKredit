@@ -13,33 +13,15 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
-import android.util.Log
 import android.view.Choreographer
-import com.bukukredit.bukukredit.data.preferences.AmbientMotionStyle
-import com.bukukredit.bukukredit.data.preferences.AnimationSmoothnessPreset
-import com.bukukredit.bukukredit.data.preferences.AppAppearancePreferences
-import com.bukukredit.bukukredit.data.preferences.BlurStylePreset
 import com.bukukredit.bukukredit.ui.LedgerWorkspaceData
 import com.bukukredit.bukukredit.util.CustomerMediaUtils
-import com.google.firebase.Firebase
-import com.google.firebase.ai.GenerativeModel
-import com.google.firebase.ai.ai
-import com.google.firebase.ai.type.Schema
-import com.google.firebase.ai.type.ThinkingLevel
-import com.google.firebase.ai.type.generationConfig
-import com.google.firebase.ai.type.thinkingConfig
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.TimeoutCancellationException
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeout
-import org.json.JSONArray
-import org.json.JSONObject
 import java.util.Calendar
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.roundToInt
@@ -105,30 +87,14 @@ data class PerformanceAiSnapshot(
     val activeStatusNote: String = "Performa layar, suhu, RAM & radio dalam kondisi optimal."
 )
 
-data class AiPerformanceTuningPlan(
-    val healthScore: Int,
-    val diagnosisSummary: String,
-    val recommendedSmoothness: AnimationSmoothnessPreset,
-    val disableHeavyBlur: Boolean,
-    val disableAmbientMotion: Boolean,
-    val enableHighRefreshRate: Boolean,
-    val recommendedPhotoTier: PhotoMemoryTier,
-    val recommendedPollIntervalSec: Int,
-    val actionHighlights: List<String>
-)
-
 /**
- * Mesin AI Performa, Animasi, Kelancaran, Suhu & Hemat Baterai real-time BukuKredit.
- * Menggabungkan sensor Android nyata (`Choreographer`, `BatteryManager`, `PowerManager`,
- * `ActivityManager`, `ConnectivityManager`) dengan penyesuaian otomatis Firebase AI Logic (Gemini).
+ * Mesin Performa, Animasi, Kelancaran, Suhu & Hemat Baterai on-device real-time BukuKredit.
+ * Memantau sensor Android nyata (`Choreographer`, `BatteryManager`, `PowerManager`,
+ * `ActivityManager`, `ConnectivityManager`) untuk menjaga stabilitas FPS, suhu, dan daya.
  */
 object AdaptivePerformanceAiEngine {
-    private const val TAG = "AdaptivePerfAiEngine"
+    private const val TAG = "AdaptivePerfEngine"
     private const val PREFS_NAME = "bukukredit_perf_ai_v1"
-    private const val PRIMARY_MODEL = "gemini-4-neon"
-    private const val FALLBACK_MODEL = "gemini-4-hydrogen"
-    private const val PRIMARY_TIMEOUT_MS = 30_000L
-    private const val FALLBACK_TIMEOUT_MS = 45_000L
 
     private val _snapshot = MutableStateFlow(PerformanceAiSnapshot())
     val snapshot: StateFlow<PerformanceAiSnapshot> = _snapshot.asStateFlow()
@@ -136,13 +102,20 @@ object AdaptivePerformanceAiEngine {
     @Volatile
     private var appPrefs: SharedPreferences? = null
 
-    private val mainHandler = Handler(Looper.getMainLooper())
+    private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
     private val frameMonitorRunning = AtomicBoolean(false)
+    private val frameBurstActive = AtomicBoolean(false)
     private var lastFrameTimeNanos = 0L
     private var windowFrames = 0
     private var windowJankFrames = 0
     private var windowStartNanos = 0L
     private var lastPreloadAtMillis = 0L
+    private var lastInteractionBurstAtMs = 0L
+
+    private const val BURST_WINDOW_NS = 1_500_000_000L
+    private const val BURST_COOLDOWN_NORMAL_MS = 18_000L
+    private const val BURST_COOLDOWN_ECO_MS = 35_000L
+    private const val INTERACTION_BURST_MIN_GAP_MS = 6_500L
 
     @Volatile
     private var latestJankMitigation = false
@@ -150,9 +123,52 @@ object AdaptivePerformanceAiEngine {
     @Volatile
     private var latestThermalThrottle = false
 
+    private val scheduledBurstRunnable = Runnable {
+        if (frameMonitorRunning.get()) {
+            beginFrameBurstOnMain()
+        }
+    }
+
+    private fun beginFrameBurstOnMain() {
+        if (!frameMonitorRunning.get()) return
+        if (!frameBurstActive.compareAndSet(false, true)) return
+        lastFrameTimeNanos = 0L
+        windowFrames = 0
+        windowJankFrames = 0
+        windowStartNanos = 0L
+        Choreographer.getInstance().postFrameCallback(frameCallback)
+    }
+
+    private fun scheduleNextFrameBurstOnMain() {
+        mainHandler.removeCallbacks(scheduledBurstRunnable)
+        if (!frameMonitorRunning.get()) return
+        val cur = _snapshot.value
+        val delayMs = if (cur.isPowerSaveMode || cur.thermalThrottleActive || (!cur.isCharging && cur.batteryPercent <= 25)) {
+            BURST_COOLDOWN_ECO_MS
+        } else {
+            BURST_COOLDOWN_NORMAL_MS
+        }
+        mainHandler.postDelayed(scheduledBurstRunnable, delayMs)
+    }
+
+    /**
+     * Triggers a short burst FPS/jank sample after real user touch/scroll interaction
+     * (rate-limited) so idle screens keep Choreographer completely asleep for LTPO & battery savings.
+     */
+    fun notifyUserInteraction() {
+        if (!frameMonitorRunning.get() || frameBurstActive.get()) return
+        val now = android.os.SystemClock.uptimeMillis()
+        if (now - lastInteractionBurstAtMs < INTERACTION_BURST_MIN_GAP_MS) return
+        lastInteractionBurstAtMs = now
+        mainHandler.post {
+            mainHandler.removeCallbacks(scheduledBurstRunnable)
+            beginFrameBurstOnMain()
+        }
+    }
+
     private val frameCallback = object : Choreographer.FrameCallback {
         override fun doFrame(frameTimeNanos: Long) {
-            if (!frameMonitorRunning.get()) return
+            if (!frameMonitorRunning.get() || !frameBurstActive.get()) return
             if (lastFrameTimeNanos != 0L) {
                 val deltaNs = frameTimeNanos - lastFrameTimeNanos
                 val targetHz = _snapshot.value.displayRefreshRateHz.coerceIn(60, 120)
@@ -169,91 +185,59 @@ object AdaptivePerformanceAiEngine {
             lastFrameTimeNanos = frameTimeNanos
 
             val elapsedWindowNs = frameTimeNanos - windowStartNanos
-            if (elapsedWindowNs >= 1_500_000_000L && windowFrames >= 12) {
-                val measuredFps = ((windowFrames.toDouble() * 1_000_000_000.0) / elapsedWindowNs.toDouble())
-                    .roundToInt()
-                    .coerceIn(1, _snapshot.value.displayRefreshRateHz.coerceAtLeast(60))
-                val jankPct = ((windowJankFrames * 100f) / windowFrames.coerceAtLeast(1))
-                    .roundToInt()
-                    .coerceIn(0, 100)
+            if (elapsedWindowNs >= BURST_WINDOW_NS) {
+                if (windowFrames >= 8) {
+                    val measuredFps = ((windowFrames.toDouble() * 1_000_000_000.0) / elapsedWindowNs.toDouble())
+                        .roundToInt()
+                        .coerceIn(1, _snapshot.value.displayRefreshRateHz.coerceAtLeast(60))
+                    val jankPct = ((windowJankFrames * 100f) / windowFrames.coerceAtLeast(1))
+                        .roundToInt()
+                        .coerceIn(0, 100)
 
-                val cur = _snapshot.value
-                val jankThrottle = if (cur.settings.jankAutoTunerEnabled) {
-                    when {
-                        jankPct >= 15 -> true
-                        jankPct <= 6 -> false
-                        else -> cur.jankMitigationActive
+                    val cur = _snapshot.value
+                    val jankThrottle = if (cur.settings.jankAutoTunerEnabled) {
+                        when {
+                            jankPct >= 15 -> true
+                            jankPct <= 6 -> false
+                            else -> cur.jankMitigationActive
+                        }
+                    } else {
+                        false
                     }
-                } else {
-                    false
+                    latestJankMitigation = jankThrottle
+                    val changedMeaningfully =
+                        kotlin.math.abs(cur.liveFps - measuredFps) >= 3 ||
+                            cur.jankPercent != jankPct ||
+                            cur.jankMitigationActive != jankThrottle
+                    if (changedMeaningfully) {
+                        _snapshot.update { state ->
+                            val updated = state.copy(
+                                liveFps = measuredFps,
+                                jankPercent = jankPct,
+                                jankMitigationActive = jankThrottle
+                            )
+                            updated.copy(
+                                healthScore = computeHealthScore(updated),
+                                activeStatusNote = buildStatusNote(updated)
+                            )
+                        }
+                    }
                 }
-                latestJankMitigation = jankThrottle
-                _snapshot.update { state ->
-                    val updated = state.copy(
-                        liveFps = measuredFps,
-                        jankPercent = jankPct,
-                        jankMitigationActive = jankThrottle
-                    )
-                    updated.copy(
-                        healthScore = computeHealthScore(updated),
-                        activeStatusNote = buildStatusNote(updated)
-                    )
-                }
+                // End burst and release Choreographer so idle CPU & LTPO display can sleep
                 windowFrames = 0
                 windowJankFrames = 0
-                windowStartNanos = frameTimeNanos
+                windowStartNanos = 0L
+                lastFrameTimeNanos = 0L
+                frameBurstActive.set(false)
+                scheduleNextFrameBurstOnMain()
+                return
             }
 
-            if (frameMonitorRunning.get()) {
+            if (frameMonitorRunning.get() && frameBurstActive.get()) {
                 Choreographer.getInstance().postFrameCallback(this)
             }
         }
     }
-
-    private val tuningSchema = Schema.obj(
-        properties = mapOf(
-            "healthScore" to Schema.integer("Skor kesehatan performa & baterai 0 sampai 100"),
-            "diagnosisSummary" to Schema.string("Analisa singkat 2 kalimat dalam Bahasa Indonesia terkait FPS, suhu baterai, RAM, dan jaringan perangkat saat ini"),
-            "recommendedSmoothness" to Schema.enumeration(
-                listOf("ULTRA_SILK", "BALANCED", "SNAPPY", "BATTERY_SAVER"),
-                "Preset animasi terbaik untuk kondisi HP saat ini"
-            ),
-            "disableHeavyBlur" to Schema.boolean("True jika blur berat perlu dimatikan demi kelancaran atau hemat baterai"),
-            "disableAmbientMotion" to Schema.boolean("True jika animasi latar ambient perlu dimatikan demi suhu/baterai"),
-            "enableHighRefreshRate" to Schema.boolean("True jika mode refresh rate tinggi aman diaktifkan"),
-            "recommendedPhotoTier" to Schema.enumeration(
-                listOf("HIGH_QUALITY", "BALANCED", "MEMORY_SAVER"),
-                "Profil resolusi decode foto KYC/katalog paling pas dengan sisa RAM dan jaringan"
-            ),
-            "recommendedPollIntervalSec" to Schema.integer("Interval sinkronisasi latar belakang yang disarankan dalam detik (45 sampai 240)"),
-            "actionHighlights" to Schema.array(
-                items = Schema.string("Langkah optimasi konkret dalam Bahasa Indonesia"),
-                description = "2 hingga 4 poin hasil optimasi"
-            )
-        )
-    )
-
-    private fun buildJsonModel(modelName: String): GenerativeModel {
-        return Firebase.ai.generativeModel(
-            modelName = modelName,
-            generationConfig = generationConfig {
-                temperature = 0.2f
-                maxOutputTokens = 4096
-                responseMimeType = "application/json"
-                responseSchema = tuningSchema
-                thinkingConfig = thinkingConfig {
-                    thinkingLevel = if (modelName.contains("flash-lite", ignoreCase = true)) {
-                        ThinkingLevel.MINIMAL
-                    } else {
-                        ThinkingLevel.LOW
-                    }
-                }
-            }
-        )
-    }
-
-    private val primaryModel by lazy { buildJsonModel(PRIMARY_MODEL) }
-    private val fallbackModel by lazy { buildJsonModel(FALLBACK_MODEL) }
 
     fun initialize(context: Context) {
         val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -288,7 +272,7 @@ object AdaptivePerformanceAiEngine {
     }
 
     /**
-     * Fitur #1: Mulai pemantauan FPS & Jank real-time via Android Choreographer saat aplikasi aktif.
+     * Fitur #1: Mulai pemantauan FPS & Jank burst-sampling via Android Choreographer saat aplikasi aktif.
      */
     fun startFrameMonitor(activity: Activity) {
         val refreshHz = runCatching {
@@ -300,25 +284,36 @@ object AdaptivePerformanceAiEngine {
             }
             display?.refreshRate?.roundToInt()?.coerceIn(60, 144) ?: 60
         }.getOrDefault(60)
-        _snapshot.update { it.copy(displayRefreshRateHz = refreshHz) }
+        if (_snapshot.value.displayRefreshRateHz != refreshHz) {
+            _snapshot.update { it.copy(displayRefreshRateHz = refreshHz) }
+        }
 
         if (frameMonitorRunning.compareAndSet(false, true)) {
             mainHandler.post {
-                lastFrameTimeNanos = 0L
-                windowFrames = 0
-                windowJankFrames = 0
-                windowStartNanos = 0L
-                Choreographer.getInstance().postFrameCallback(frameCallback)
+                mainHandler.removeCallbacks(scheduledBurstRunnable)
+                beginFrameBurstOnMain()
             }
         }
     }
 
     fun stopFrameMonitor() {
         if (frameMonitorRunning.compareAndSet(true, false)) {
+            frameBurstActive.set(false)
             mainHandler.post {
+                mainHandler.removeCallbacks(scheduledBurstRunnable)
                 runCatching { Choreographer.getInstance().removeFrameCallback(frameCallback) }
             }
         }
+    }
+
+    /**
+     * Returns true ONLY during extreme overheating (>=43°C / OS SEVERE thermal) or critical battery
+     * (<=5% and not charging) so FLAG_KEEP_SCREEN_ON safely yields to protect battery & hardware longevity.
+     */
+    fun shouldEmergencyReleaseKeepScreenOn(snap: PerformanceAiSnapshot = _snapshot.value): Boolean {
+        if (!snap.settings.thermalBatteryGuardEnabled) return false
+        return snap.thermalLevel == ThermalGuardLevel.CRITICAL ||
+            (!snap.isCharging && snap.batteryPercent in 1..5)
     }
 
     fun shouldThrottleHighRefreshRate(): Boolean {
@@ -413,28 +408,43 @@ object AdaptivePerformanceAiEngine {
 
         val predictedTab = predictLikelyNextTab(appCtx)
 
-        _snapshot.update { state ->
-            val updated = state.copy(
-                batteryPercent = batteryPct,
-                isCharging = isCharging,
-                batteryTempCelsius = tempC,
-                isPowerSaveMode = isPowerSave,
-                thermalLevel = thermalLevel,
-                thermalThrottleActive = thermalThrottle,
-                heapUsedMb = usedHeapMb,
-                heapMaxMb = maxHeapMb,
-                heapUsagePercent = heapPct,
-                totalRamMb = totalRamMb,
-                isLowRamDevice = isLowRam,
-                photoMemoryTier = photoTier,
-                networkPowerTier = netTier,
-                hardwareTier = hwTier,
-                predictedNextTab = predictedTab
-            )
-            updated.copy(
-                healthScore = computeHealthScore(updated),
-                activeStatusNote = buildStatusNote(updated)
-            )
+        val meaningfulChange =
+            cur.batteryPercent != batteryPct ||
+                cur.isCharging != isCharging ||
+                kotlin.math.abs(cur.batteryTempCelsius - tempC) >= 0.4f ||
+                cur.isPowerSaveMode != isPowerSave ||
+                cur.thermalLevel != thermalLevel ||
+                cur.thermalThrottleActive != thermalThrottle ||
+                kotlin.math.abs(cur.heapUsagePercent - heapPct) >= 3 ||
+                cur.photoMemoryTier != photoTier ||
+                cur.networkPowerTier != netTier ||
+                cur.hardwareTier != hwTier ||
+                cur.predictedNextTab != predictedTab
+
+        if (meaningfulChange || cur.heapUsedMb == 0) {
+            _snapshot.update { state ->
+                val updated = state.copy(
+                    batteryPercent = batteryPct,
+                    isCharging = isCharging,
+                    batteryTempCelsius = tempC,
+                    isPowerSaveMode = isPowerSave,
+                    thermalLevel = thermalLevel,
+                    thermalThrottleActive = thermalThrottle,
+                    heapUsedMb = usedHeapMb,
+                    heapMaxMb = maxHeapMb,
+                    heapUsagePercent = heapPct,
+                    totalRamMb = totalRamMb,
+                    isLowRamDevice = isLowRam,
+                    photoMemoryTier = photoTier,
+                    networkPowerTier = netTier,
+                    hardwareTier = hwTier,
+                    predictedNextTab = predictedTab
+                )
+                updated.copy(
+                    healthScore = computeHealthScore(updated),
+                    activeStatusNote = buildStatusNote(updated)
+                )
+            }
         }
     }
 
@@ -557,117 +567,6 @@ object AdaptivePerformanceAiEngine {
         if (warmed > 0) {
             _snapshot.update { it.copy(lastPrewarmedCount = warmed) }
         }
-    }
-
-    /**
-     * Fitur #5 (Gemini AI Auto-Tuner): Analisa telemetri real-time perangkat dengan Firebase AI Logic
-     * untuk merekomendasikan profil animasi, blur, foto, dan sinkronisasi paling optimal.
-     */
-    suspend fun analyzeAndRecommendWithGemini(
-        context: Context,
-        currentAppearance: AppAppearancePreferences
-    ): BusinessAiResult<AiPerformanceTuningPlan> {
-        sampleDeviceTelemetry(context)
-        val snap = _snapshot.value
-        if (OfflineAiConnectivity.isOfflineNow(context)) {
-            return OfflineUxStudioAiEngine.buildOfflinePerformanceTuningPlan(snap, currentAppearance)
-        }
-        val prompt = buildString {
-            appendLine("Anda adalah insinyur optimasi performa, animasi 60-120Hz, dan ketahanan baterai Android untuk aplikasi BukuKredit.")
-            appendLine("Telemetri perangkat nyata saat ini:")
-            appendLine("- Layar: ${snap.displayRefreshRateHz}Hz | FPS terukur: ${snap.liveFps} fps | Jank: ${snap.jankPercent}%")
-            appendLine("- Baterai: ${snap.batteryPercent}% (${if (snap.isCharging) "Sedang mengisi daya" else "Tidak diisi"}) | Suhu baterai: ${"%.1f".format(snap.batteryTempCelsius)}°C | Status Thermal: ${snap.thermalLevel.labelId} | Power Saver OS: ${snap.isPowerSaveMode}")
-            appendLine("- Memori: Heap ${snap.heapUsedMb}/${snap.heapMaxMb} MB (${snap.heapUsagePercent}%) | Total RAM: ${snap.totalRamMb} MB | Low-RAM device: ${snap.isLowRamDevice}")
-            appendLine("- Jaringan: ${snap.networkPowerTier.labelId}")
-            appendLine("- Pengaturan tampilan saat ini: Smoothness=${currentAppearance.smoothnessPreset.name}, HighHz=${currentAppearance.highFrameRateEnabled}, Ambient=${currentAppearance.ambientMotion.name}, BlurKartu=${currentAppearance.blurCardsEnabled}, BlurDok=${currentAppearance.blurNavBarEnabled}")
-            appendLine("Tugas: Berikan skor kesehatan (0-100), diagnosa 2 kalimat yang jujur & mudah dipahami, serta konfigurasi optimal animasi, blur, ambient, profil foto, dan interval sinkronisasi agar HP tetap mulus dan hemat baterai.")
-        }
-
-        val models = listOf(
-            Triple(PRIMARY_MODEL, PRIMARY_TIMEOUT_MS) { primaryModel },
-            Triple(FALLBACK_MODEL, FALLBACK_TIMEOUT_MS) { fallbackModel }
-        )
-        var lastError = "Gagal menghubungi Gemini AI Performance Tuner."
-        var lastThrowable: Throwable? = null
-        for ((modelName, timeoutMs, provider) in models) {
-            try {
-                val raw = withTimeout(timeoutMs) {
-                    provider().generateContent(prompt).text
-                }
-                if (raw.isNullOrBlank()) {
-                    lastError = "Model AI mengembalikan respons kosong."
-                    continue
-                }
-                val cleanRaw = raw.trim()
-                    .removePrefix("```json")
-                    .removePrefix("```")
-                    .removeSuffix("```")
-                    .trim()
-                val json = JSONObject(cleanRaw)
-                val smoothness = runCatching {
-                    AnimationSmoothnessPreset.valueOf(json.optString("recommendedSmoothness", "BALANCED").uppercase())
-                }.getOrDefault(AnimationSmoothnessPreset.BALANCED)
-                val photoTier = runCatching {
-                    PhotoMemoryTier.valueOf(json.optString("recommendedPhotoTier", "BALANCED").uppercase())
-                }.getOrDefault(PhotoMemoryTier.BALANCED)
-                val highlightsArr: JSONArray? = json.optJSONArray("actionHighlights")
-                val highlights = if (highlightsArr != null) {
-                    (0 until highlightsArr.length()).mapNotNull { i ->
-                        highlightsArr.optString(i, "").trim().takeIf { it.isNotEmpty() }
-                    }
-                } else emptyList()
-
-                val plan = AiPerformanceTuningPlan(
-                    healthScore = json.optInt("healthScore", snap.healthScore).coerceIn(0, 100),
-                    diagnosisSummary = json.optString("diagnosisSummary", ""),
-                    recommendedSmoothness = smoothness,
-                    disableHeavyBlur = json.optBoolean("disableHeavyBlur", false),
-                    disableAmbientMotion = json.optBoolean("disableAmbientMotion", false),
-                    enableHighRefreshRate = json.optBoolean("enableHighRefreshRate", snap.displayRefreshRateHz >= 90),
-                    recommendedPhotoTier = photoTier,
-                    recommendedPollIntervalSec = json.optInt("recommendedPollIntervalSec", 75).coerceIn(45, 240),
-                    actionHighlights = highlights
-                )
-                return BusinessAiResult.Success(plan, PRIMARY_MODEL)
-            } catch (te: TimeoutCancellationException) {
-                Log.w(TAG, "Gemini perf tuner timed out on $modelName after ${timeoutMs}ms; trying fallback if available")
-                lastThrowable = te
-                lastError = "Analisa Gemini AI melebihi batas waktu. Coba lagi saat koneksi internet stabil."
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                Log.w(TAG, "Gemini perf tuner failed on $modelName: ${e.message}")
-                lastThrowable = e
-                val msg = e.localizedMessage.orEmpty()
-                lastError = msg.takeIf { it.isNotBlank() } ?: "Gagal menjalankan analisa performa AI."
-                if (OfflineAiConnectivity.isNetworkFailure(e, context)) break
-                if (!msg.contains("not found", ignoreCase = true) && !msg.contains("404", ignoreCase = true)) {
-                    delay(250L)
-                }
-            }
-        }
-        if (OfflineAiConnectivity.isNetworkFailure(lastThrowable, context)) {
-            return OfflineUxStudioAiEngine.buildOfflinePerformanceTuningPlan(snap, currentAppearance)
-        }
-        return BusinessAiResult.Error(lastError)
-    }
-
-    fun applyTuningPlanToAppearance(
-        current: AppAppearancePreferences,
-        plan: AiPerformanceTuningPlan
-    ): AppAppearancePreferences {
-        CustomerMediaUtils.aiMaxDecodeDimensionPx = plan.recommendedPhotoTier.maxDecodePx
-        CustomerMediaUtils.aiForceRgb565 = plan.recommendedPhotoTier.forceRgb565
-        _snapshot.update { it.copy(photoMemoryTier = plan.recommendedPhotoTier) }
-
-        return current.copy(
-            smoothnessPreset = plan.recommendedSmoothness,
-            highFrameRateEnabled = plan.enableHighRefreshRate,
-            ambientMotion = if (plan.disableAmbientMotion) AmbientMotionStyle.OFF else current.ambientMotion,
-            heroShimmerEnabled = if (plan.disableHeavyBlur || plan.disableAmbientMotion) false else current.heroShimmerEnabled,
-            blurCardsEnabled = if (plan.disableHeavyBlur) false else current.blurCardsEnabled,
-            blurPreset = if (plan.disableHeavyBlur) BlurStylePreset.OFF else current.blurPreset
-        )
     }
 
     private fun computeHealthScore(s: PerformanceAiSnapshot): Int {

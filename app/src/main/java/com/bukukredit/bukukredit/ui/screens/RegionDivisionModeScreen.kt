@@ -29,16 +29,17 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.DriveFileMove
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.DeleteOutline
-import androidx.compose.material.icons.rounded.DriveFileMove
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.FilterAlt
 import androidx.compose.material.icons.rounded.Groups
@@ -109,12 +110,14 @@ import com.bukukredit.bukukredit.service.LocalAppSoundPlayer
 import com.bukukredit.bukukredit.service.SoundEvent
 import com.bukukredit.bukukredit.ui.LedgerWorkspaceData
 import com.bukukredit.bukukredit.ui.theme.Android17UpwardDrawerLayout
+import com.bukukredit.bukukredit.ui.theme.BindScrollPerformanceGate
 import com.bukukredit.bukukredit.ui.theme.JetBrainsMonoFontFamily
 import com.bukukredit.bukukredit.ui.theme.LocalAppAppearance
 import com.bukukredit.bukukredit.ui.theme.SmoothKeepAliveTabHost
 import com.bukukredit.bukukredit.ui.theme.StyledBottomNavBar
 import com.bukukredit.bukukredit.ui.theme.StyledNavTabSpec
 import com.bukukredit.bukukredit.ui.theme.TactileNavItem
+import com.bukukredit.bukukredit.ui.theme.rememberSmoothVerticalFlingBehavior
 
 enum class RegionDivisionTab(val label: String, val icon: ImageVector) {
     OVERVIEW("Wilayah", Icons.Rounded.Map),
@@ -455,11 +458,15 @@ private fun RegionOverviewTab(
     }
     val assignedStaffCount = (allStaff.size - unassignedStaff).coerceAtLeast(0)
     val totalUnassignedRecords = unassignedCustomers + unassignedCredits + unassignedProducts
+    val listState = rememberLazyListState()
+    BindScrollPerformanceGate(listState)
 
     LazyColumn(
+        state = listState,
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 26.dp, bottom = 18.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+        flingBehavior = rememberSmoothVerticalFlingBehavior()
     ) {
         // KPI Summary Row
         item {
@@ -546,7 +553,7 @@ private fun RegionOverviewTab(
                                         .height(44.dp)
                                         .testTag("bulk_move_unassigned_button")
                                 ) {
-                                    Icon(Icons.Rounded.DriveFileMove, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Icon(Icons.AutoMirrored.Rounded.DriveFileMove, contentDescription = null, modifier = Modifier.size(16.dp))
                                     Spacer(modifier = Modifier.width(6.dp))
                                     Text("Pindah Semua")
                                 }
@@ -771,7 +778,7 @@ private fun RegionOverviewTab(
                                     .weight(1f)
                                     .height(40.dp)
                             ) {
-                                Icon(Icons.Rounded.DriveFileMove, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Icon(Icons.AutoMirrored.Rounded.DriveFileMove, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(modifier = Modifier.width(4.dp))
                                 Text("Pindah Semua", style = MaterialTheme.typography.labelMedium, maxLines = 1)
                             }
@@ -1067,11 +1074,15 @@ private fun RegionTransferTab(
 
         HorizontalDivider()
 
+        val listState = rememberLazyListState()
+        BindScrollPerformanceGate(listState)
         LazyColumn(
+            state = listState,
             modifier = Modifier
                 .fillMaxWidth()
                 .weight(1f),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+            flingBehavior = rememberSmoothVerticalFlingBehavior()
         ) {
             when (selectedCategory) {
                 0 -> {
@@ -1287,11 +1298,15 @@ private fun RegionStaffControlTab(
     val allRegionCodes = remember(data.availableRegions) {
         data.availableRegions.map { it.effectiveCode() }.filter { it.isNotEmpty() }
     }
+    val listState = rememberLazyListState()
+    BindScrollPerformanceGate(listState)
 
     LazyColumn(
+        state = listState,
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 26.dp, bottom = 18.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+        flingBehavior = rememberSmoothVerticalFlingBehavior()
     ) {
         item {
             Card(
@@ -1591,10 +1606,15 @@ private fun RegionPolicyControlsTab(
         kolektorFollowsParent != (profile?.kolektorFollowsParentRegion ?: true) ||
         sharedUnassignedProducts != (profile?.allowSharedUnassignedProducts ?: false)
 
+    val rulesScrollState = rememberScrollState()
+    BindScrollPerformanceGate(rulesScrollState)
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .verticalScroll(rememberScrollState())
+            .verticalScroll(
+                state = rulesScrollState,
+                flingBehavior = rememberSmoothVerticalFlingBehavior()
+            )
             .padding(start = 16.dp, end = 16.dp, top = 26.dp, bottom = 18.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
@@ -1733,7 +1753,7 @@ private fun RegionPolicyControlsTab(
                         .fillMaxWidth()
                         .height(46.dp)
                 ) {
-                    Icon(Icons.Rounded.DriveFileMove, contentDescription = null)
+                    Icon(Icons.AutoMirrored.Rounded.DriveFileMove, contentDescription = null)
                     Spacer(modifier = Modifier.width(8.dp))
                     Text("Pindahkan Semua Data 'Belum Diatur' ke Wilayah...")
                 }

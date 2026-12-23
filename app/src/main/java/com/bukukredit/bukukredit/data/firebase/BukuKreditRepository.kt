@@ -16,7 +16,6 @@ import com.bukukredit.bukukredit.data.model.DailyRemittance
 import com.bukukredit.bukukredit.data.model.EntryType
 import com.bukukredit.bukukredit.data.model.FormatUtils
 import com.bukukredit.bukukredit.data.model.InstallmentFrequency
-import com.bukukredit.bukukredit.data.model.OnlineStoreDirectoryEntry
 import com.bukukredit.bukukredit.data.model.PaymentMethod
 import com.bukukredit.bukukredit.data.model.ProductItem
 import com.bukukredit.bukukredit.data.model.RegionCatalog
@@ -43,12 +42,15 @@ import com.google.firebase.firestore.Query
 import com.google.firebase.firestore.Source
 import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
@@ -67,15 +69,24 @@ data class PendingSyncDetails(
 class BukuKreditRepository(
     private val db: FirebaseFirestore,
     private val auth: FirebaseAuth = Firebase.auth,
-    private val isOnlineProvider: () -> Boolean = { true }
+    private val isOnlineProvider: () -> Boolean = { true },
+    private val fallbackLocalUid: String? = null,
+    private val fallbackLocalEmail: String? = null
 ) {
     @Volatile
     private var manualOfflineEnabled: Boolean =
         com.bukukredit.bukukredit.service.OfflineAiConnectivity.isManualOffline()
 
+    private fun isLocalOfflineOnlySession(): Boolean =
+        auth.currentUser == null && !fallbackLocalUid.isNullOrBlank()
+
     init {
-        if (manualOfflineEnabled) {
+        if (manualOfflineEnabled || isLocalOfflineOnlySession()) {
             runCatching { db.disableNetwork() }
+        } else if (!com.bukukredit.bukukredit.service.OfflineAiConnectivity.isManualOffline() &&
+            !com.bukukredit.bukukredit.service.OfflineAiConnectivity.isQuotaExhausted()
+        ) {
+            runCatching { db.enableNetwork() }
         }
     }
 
@@ -84,7 +95,8 @@ class BukuKreditRepository(
     )
 
     private fun isEffectivelyOnline(): Boolean =
-        !manualOfflineEnabled &&
+        !isLocalOfflineOnlySession() &&
+            !manualOfflineEnabled &&
             !com.bukukredit.bukukredit.service.OfflineAiConnectivity.isManualOffline() &&
             !com.bukukredit.bukukredit.service.OfflineAiConnectivity.isQuotaExhausted() &&
             isOnlineProvider()
@@ -104,10 +116,11 @@ class BukuKreditRepository(
     suspend fun setManualOfflineMode(offline: Boolean): Result<Unit> {
         manualOfflineEnabled = offline
         return try {
+            val effectiveOffline = offline || isLocalOfflineOnlySession()
             // Firestore SDK queues disableNetwork()/enableNetwork() synchronously in <1ms on its
             // internal AsyncQueue. Do NOT block unconditionally on .await() because active gRPC
             // streams on slow/offline networks can stall socket teardown for 10-30+ seconds.
-            val task = if (offline) {
+            val task = if (effectiveOffline) {
                 db.disableNetwork()
             } else {
                 db.enableNetwork()
@@ -126,6 +139,9 @@ class BukuKreditRepository(
 
     suspend fun syncPendingWritesNow(): Result<Unit> {
         return try {
+            if (isLocalOfflineOnlySession()) {
+                return Result.failure(IllegalStateException("Sedang dalam Mode Lokal Super User Utama. Hubungkan akun Google terlebih dahulu untuk sinkronisasi cloud."))
+            }
             if (manualOfflineEnabled || com.bukukredit.bukukredit.service.OfflineAiConnectivity.isManualOffline()) {
                 return Result.failure(IllegalStateException("Matikan Mode Offline Manual terlebih dahulu untuk menyinkronkan."))
             }
@@ -162,6 +178,7 @@ class BukuKreditRepository(
 
     private fun requireSignedInUid(): String {
         return auth.currentUser?.uid
+            ?: fallbackLocalUid?.takeIf { it.isNotBlank() }
             ?: throw IllegalStateException("Pengguna harus masuk dengan Google terlebih dahulu.")
     }
 
@@ -173,11 +190,16 @@ class BukuKreditRepository(
         return uid
     }
 
+    private fun currentActorEmail(): String {
+        return (auth.currentUser?.email ?: fallbackLocalEmail).orEmpty().trim()
+    }
+
     private fun currentActorName(overrideName: String = ""): String {
         if (overrideName.isNotBlank()) return overrideName.trim().take(80)
         val u = auth.currentUser
         return (u?.displayName?.takeIf { it.isNotBlank() }
             ?: u?.email?.substringBefore("@")?.takeIf { it.isNotBlank() }
+            ?: fallbackLocalEmail?.substringBefore("@")?.takeIf { it.isNotBlank() }
             ?: "Petugas").take(80)
     }
 
@@ -220,34 +242,51 @@ class BukuKreditRepository(
         putMirror: (String, List<T>) -> Unit,
         trackPending: Boolean = true,
         comparator: Comparator<T>
-    ): Flow<List<T>> = flow {
+    ): Flow<List<T>> = channelFlow {
         val startElapsed = SystemClock.elapsedRealtime()
         var lastEmitted: List<T>? = null
 
-        // Phase 1: Instant Local-First Hydration (RAM mirror -> persistent LevelDB Source.CACHE)
+        // Phase 1: Instant Local-First Hydration (warm RAM mirror -> persistent LevelDB Source.CACHE)
         val warmRam = getMirror(workspaceId)
-        if (warmRam != null) {
+        if (warmRam != null && (warmRam.isNotEmpty() || !isEffectivelyOnline())) {
             lastEmitted = warmRam
             LocalFirstDeltaSyncEngine.recordLocalFirstHydration(
                 workspaceId = workspaceId,
                 elapsedMs = SystemClock.elapsedRealtime() - startElapsed
             )
-            emit(warmRam)
+            send(warmRam)
         } else {
-            val cacheSnap = withTimeoutOrNull(220L) {
+            val cacheSnap = withTimeoutOrNull(1_500L) {
                 runCatching { query.get(Source.CACHE).await() }.getOrNull()
             }
-            val cachedList = cacheSnap?.documents
-                ?.mapNotNull { it.toObject(modelClass, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
-                ?.sortedWith(comparator)
-                .orEmpty()
-            putMirror(workspaceId, cachedList)
-            lastEmitted = cachedList
-            LocalFirstDeltaSyncEngine.recordLocalFirstHydration(
-                workspaceId = workspaceId,
-                elapsedMs = SystemClock.elapsedRealtime() - startElapsed
-            )
-            emit(cachedList)
+            if (cacheSnap != null) {
+                val cachedList = cacheSnap.documents
+                    .mapNotNull { it.toObject(modelClass, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
+                    .sortedWith(comparator)
+                if (cachedList.isNotEmpty() || !isEffectivelyOnline()) {
+                    putMirror(workspaceId, cachedList)
+                    lastEmitted = cachedList
+                    LocalFirstDeltaSyncEngine.recordLocalFirstHydration(
+                        workspaceId = workspaceId,
+                        elapsedMs = SystemClock.elapsedRealtime() - startElapsed
+                    )
+                    send(cachedList)
+                }
+            }
+        }
+
+        // Safety timer: guarantees WorkspaceLoadingSkeleton never hangs indefinitely on stalled/0 kB/s networks
+        val safetyFallbackJob = if (lastEmitted == null) {
+            launch {
+                delay(2_200L)
+                if (lastEmitted == null) {
+                    val fallback = getMirror(workspaceId).orEmpty()
+                    lastEmitted = fallback
+                    send(fallback)
+                }
+            }
+        } else {
+            null
         }
 
         // Phase 2: Real-Time Incremental Delta Patching via DocumentChange
@@ -272,7 +311,8 @@ class BukuKreditRepository(
                 if (lastEmitted == null) {
                     val fallback = getMirror(workspaceId).orEmpty()
                     lastEmitted = fallback
-                    emit(fallback)
+                    safetyFallbackJob?.cancel()
+                    send(fallback)
                 }
             }
             .collect { snapshot ->
@@ -283,6 +323,15 @@ class BukuKreditRepository(
                         snapshot.documents.count { it.metadata.hasPendingWrites() }
                     }
                     LocalFirstDeltaSyncEngine.updatePendingCount(workspaceId, collectionName, pendingCount)
+                }
+
+                // Avoid flashing "Belum ada kontrak kredit" on an initial empty cache-only snapshot while server is fetching
+                val isInitialEmptyCacheWhileOnline = !initialized &&
+                    snapshot.isEmpty &&
+                    snapshot.metadata.isFromCache &&
+                    isEffectivelyOnline()
+                if (isInitialEmptyCacheWhileOnline) {
+                    return@collect
                 }
 
                 if (!initialized) {
@@ -301,9 +350,10 @@ class BukuKreditRepository(
                         changedDocs = docMap.size,
                         totalDocsInCollection = docMap.size
                     )
+                    safetyFallbackJob?.cancel()
                     if (lastEmitted == null || lastEmitted != sorted) {
                         lastEmitted = sorted
-                        emit(sorted)
+                        send(sorted)
                     } else {
                         LocalFirstDeltaSyncEngine.recordSkippedRedundantSnapshot(docMap.size)
                     }
@@ -319,8 +369,9 @@ class BukuKreditRepository(
                         when (change.type) {
                             DocumentChange.Type.ADDED,
                             DocumentChange.Type.MODIFIED -> {
-                                val parsed = doc.toObject(modelClass, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                                if (parsed != null) {
+                                runCatching {
+                                    doc.toObject(modelClass, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                                }.getOrNull()?.let { parsed ->
                                     docMap[doc.id] = parsed
                                 }
                             }
@@ -336,15 +387,16 @@ class BukuKreditRepository(
                         changedDocs = changes.size,
                         totalDocsInCollection = docMap.size
                     )
+                    safetyFallbackJob?.cancel()
                     if (lastEmitted != sorted) {
                         lastEmitted = sorted
-                        emit(sorted)
+                        send(sorted)
                     }
                 }
             }
     }
 
-    fun observeProfile(workspaceId: String): Flow<UserProfile?> = flow {
+    fun observeProfile(workspaceId: String): Flow<UserProfile?> = channelFlow {
         val actorUid = requireSignedInUid()
         require(workspaceId.isNotBlank())
         val path = "users/$workspaceId"
@@ -361,9 +413,9 @@ class BukuKreditRepository(
                 workspaceId = workspaceId,
                 elapsedMs = SystemClock.elapsedRealtime() - startElapsed
             )
-            emit(warmProfile)
+            send(warmProfile)
         } else {
-            val cacheSnap = withTimeoutOrNull(220L) {
+            val cacheSnap = withTimeoutOrNull(1_500L) {
                 runCatching { docRef.get(Source.CACHE).await() }.getOrNull()
             }
             val cached = if (cacheSnap != null && cacheSnap.exists()) {
@@ -373,14 +425,30 @@ class BukuKreditRepository(
             }
             if (cached != null) {
                 LocalFirstDeltaSyncEngine.putCachedProfile(workspaceId, cached)
+                hasEmitted = true
+                lastEmitted = cached
+                LocalFirstDeltaSyncEngine.recordLocalFirstHydration(
+                    workspaceId = workspaceId,
+                    elapsedMs = SystemClock.elapsedRealtime() - startElapsed
+                )
+                send(cached)
+            } else if (!isEffectivelyOnline()) {
+                hasEmitted = true
+                lastEmitted = null
+                send(null)
             }
-            hasEmitted = true
-            lastEmitted = cached
-            LocalFirstDeltaSyncEngine.recordLocalFirstHydration(
-                workspaceId = workspaceId,
-                elapsedMs = SystemClock.elapsedRealtime() - startElapsed
-            )
-            emit(cached)
+        }
+
+        val safetyFallbackJob = if (!hasEmitted) {
+            launch {
+                delay(2_200L)
+                if (!hasEmitted) {
+                    hasEmitted = true
+                    send(lastEmitted)
+                }
+            }
+        } else {
+            null
         }
 
         docRef.snapshots(MetadataChanges.INCLUDE)
@@ -399,7 +467,8 @@ class BukuKreditRepository(
                 }
                 if (!hasEmitted) {
                     hasEmitted = true
-                    emit(lastEmitted)
+                    safetyFallbackJob?.cancel()
+                    send(lastEmitted)
                 }
             }
             .collect { snapshot ->
@@ -413,7 +482,13 @@ class BukuKreditRepository(
                 } else {
                     null
                 }
-                LocalFirstDeltaSyncEngine.putCachedProfile(workspaceId, parsed)
+                if (parsed == null && snapshot.metadata.isFromCache && isEffectivelyOnline() && !hasEmitted) {
+                    return@collect
+                }
+                if (parsed != null) {
+                    LocalFirstDeltaSyncEngine.putCachedProfile(workspaceId, parsed)
+                }
+                safetyFallbackJob?.cancel()
                 if (hasEmitted && parsed == lastEmitted) {
                     LocalFirstDeltaSyncEngine.recordSkippedRedundantSnapshot(1)
                 } else {
@@ -424,7 +499,7 @@ class BukuKreditRepository(
                         changedDocs = 1,
                         totalDocsInCollection = 1
                     )
-                    emit(parsed)
+                    send(parsed)
                 }
             }
     }
@@ -565,77 +640,6 @@ class BukuKreditRepository(
         )
     }
 
-    /**
-     * Observes /onlineStoreDirectory/{workspaceId} with Local-First hydration + real-time updates
-     * for EVERY role logged into the workspace (Super User, User, and Kolektor).
-     * Transient errors never erase a known saved store code.
-     */
-    fun observeOwnStoreDirectory(workspaceId: String): Flow<OnlineStoreDirectoryEntry?> = flow {
-        val actorUid = requireSignedInUid()
-        if (workspaceId.isBlank()) {
-            emit(null)
-            return@flow
-        }
-        val path = "onlineStoreDirectory/$workspaceId"
-        val docRef = db.collection("onlineStoreDirectory").document(workspaceId)
-        var lastEmitted: OnlineStoreDirectoryEntry? = LocalFirstDeltaSyncEngine.getCachedStoreDirectory(workspaceId)
-        if (lastEmitted != null) {
-            emit(lastEmitted)
-        } else {
-            val cacheSnap = withTimeoutOrNull(180L) {
-                runCatching { docRef.get(Source.CACHE).await() }.getOrNull()
-            }
-            if (cacheSnap != null && cacheSnap.exists()) {
-                val cached = cacheSnap.toObject(
-                    OnlineStoreDirectoryEntry::class.java,
-                    DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-                )
-                if (cached != null) {
-                    LocalFirstDeltaSyncEngine.putCachedStoreDirectory(workspaceId, cached)
-                    lastEmitted = cached
-                    emit(cached)
-                }
-            }
-        }
-
-        docRef.snapshots(MetadataChanges.INCLUDE)
-            .catch { error ->
-                val firestoreError = generateSequence(error) { it.cause }
-                    .filterIsInstance<FirebaseFirestoreException>()
-                    .firstOrNull()
-                if (firestoreError == null && error is CancellationException) throw error
-                if (com.bukukredit.bukukredit.service.OfflineAiConnectivity.isQuotaExhaustedError(error)) {
-                    manualOfflineEnabled = true
-                    com.bukukredit.bukukredit.service.OfflineAiConnectivity.onFirestoreQuotaExhausted(db)
-                }
-                val ex = firestoreError ?: (error as? Exception)
-                if (ex != null && auth.currentUser?.uid == actorUid) {
-                    handleFirestoreError(ex, OperationType.GET, path)
-                }
-                // Keep last known store directory instead of resetting to null
-            }
-            .collect { snapshot ->
-                val entry = if (snapshot.exists()) {
-                    snapshot.toObject(
-                        OnlineStoreDirectoryEntry::class.java,
-                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-                    )
-                } else {
-                    null
-                }
-                if (entry != null) {
-                    LocalFirstDeltaSyncEngine.putCachedStoreDirectory(workspaceId, entry)
-                    if (lastEmitted != entry) {
-                        lastEmitted = entry
-                        emit(entry)
-                    }
-                } else if (!snapshot.metadata.isFromCache && lastEmitted != null) {
-                    lastEmitted = null
-                    emit(null)
-                }
-            }
-    }
-
     suspend fun ensureUserProfile(userId: String): Result<Unit> {
         val path = "users/$userId"
         return try {
@@ -648,6 +652,41 @@ class BukuKreditRepository(
                 runCatching { docRef.get(Source.CACHE).await() }.getOrNull()
             }
             if (cacheSnap != null && cacheSnap.exists()) {
+                return Result.success(Unit)
+            }
+            if (isLocalOfflineOnlySession()) {
+                val safeDisplay = "Super User Utama"
+                val safeEmail = currentActorEmail().take(120)
+                val payload = mapOf(
+                    "userId" to uid,
+                    "displayName" to safeDisplay,
+                    "email" to safeEmail,
+                    "storeName" to "BukuKredit",
+                    "storePhone" to "",
+                    "storeAddress" to "",
+                    "storeLogoBase64" to "",
+                    "receiptFooterNote" to "Simpan kwitansi ini sebagai bukti sah",
+                    "agreementTemplate" to "",
+                    "firstPartySignatureBase64" to "",
+                    "defaultWitness1Name" to "",
+                    "defaultWitness1SignatureBase64" to "",
+                    "defaultWitness2Name" to "",
+                    "defaultWitness2SignatureBase64" to "",
+                    "superUserPasswordHash" to "",
+                    "superUserPhone" to "",
+                    "superUserKtpNumber" to "",
+                    "superUserAddress" to "",
+                    "superUserFacePhotoBase64" to "",
+                    "superUserKtpPhotoBase64" to "",
+                    "activeWorkspaceId" to "",
+                    "autoBackupEnabled" to false,
+                    "reminderEnabled" to true,
+                    "lastBackupAtMillis" to 0L,
+                    "lastBackupFileName" to "",
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                docRef.set(payload).awaitOfflineSafe()
                 return Result.success(Unit)
             }
             if (!isEffectivelyOnline() || com.bukukredit.bukukredit.service.OfflineAiConnectivity.isOfflineNow()) {
@@ -1138,8 +1177,8 @@ class BukuKreditRepository(
             val repoIdentities = CustomerIdentityValidator.buildRegisteredIdentityDirectory(
                 workspaceProfile = workspaceOwnerProfile,
                 personalProfile = null,
-                activeGoogleEmail = auth.currentUser?.email.orEmpty(),
-                isMasterGoogleOwner = StaffAuthConstants.isMasterGoogleAccount(auth.currentUser?.email),
+                activeGoogleEmail = currentActorEmail(),
+                isMasterGoogleOwner = StaffAuthConstants.isMasterGoogleAccount(currentActorEmail()),
                 currentRole = WorkspaceRole.SUPER_USER,
                 superUserLicenses = emptyList(),
                 ownSuperUserLicense = null,
@@ -1310,49 +1349,6 @@ class BukuKreditRepository(
                 }
             }
 
-            // Tahap 6 & 7: Keep matching customerPortalAccounts synced with biodata, limit & portal status
-            if (effectiveGoogleEmail.isNotBlank() || effectiveGoogleUid.isNotBlank()) {
-                runCatching {
-                    val portalDocsToSync = linkedMapOf<String, com.google.firebase.firestore.DocumentSnapshot>()
-                    matchingPortalsByEmail.forEach { portalDocsToSync[it.id] = it }
-                    if (effectiveGoogleUid.isNotBlank() && effectiveGoogleUid !in portalDocsToSync) {
-                        val snap = db.collection("customerPortalAccounts").document(effectiveGoogleUid).get().await()
-                        if (snap.exists() && snap.getString("workspaceId") == workspaceId) {
-                            portalDocsToSync[snap.id] = snap
-                        }
-                    }
-                    portalDocsToSync.values.forEach { portalDoc ->
-                        val currentStatus = portalDoc.getString("portalStatus").orEmpty()
-                        val targetStatus = when {
-                            !effectivePortalEnabled -> com.bukukredit.bukukredit.data.model.CustomerPortalStatus.SUSPENDED.name
-                            currentStatus.equals(com.bukukredit.bukukredit.data.model.CustomerPortalStatus.REMOVED.name, ignoreCase = true) ||
-                                currentStatus.equals(com.bukukredit.bukukredit.data.model.CustomerPortalStatus.SUSPENDED.name, ignoreCase = true) ->
-                                com.bukukredit.bukukredit.data.model.CustomerPortalStatus.ACTIVE.name
-                            else -> currentStatus.ifBlank { com.bukukredit.bukukredit.data.model.CustomerPortalStatus.ACTIVE.name }
-                        }
-                        val portalUpdates = mutableMapOf<String, Any>(
-                            "name" to cleanName,
-                            "ktpNumber" to cleanKtp,
-                            "phone" to cleanPhone,
-                            "address" to cleanAddr,
-                            "notes" to cleanNotes,
-                            "facePhotoBase64" to safeFace,
-                            "ktpPhotoBase64" to safeKtp,
-                            "signatureBase64" to safeSig,
-                            "linkedCustomerId" to docRef.id,
-                            "creditLimitRupiah" to effectiveLimit,
-                            "portalStatus" to targetStatus,
-                            "updatedAt" to FieldValue.serverTimestamp()
-                        )
-                        if (effectiveRegion.isNotEmpty()) {
-                            portalUpdates["regionCode"] = effectiveRegion
-                        }
-                        runCatching {
-                            portalDoc.reference.update(portalUpdates).awaitOfflineSafe()
-                        }
-                    }
-                }
-            }
             Result.success(docRef.id)
         } catch (e: CancellationException) {
             throw e
@@ -1374,25 +1370,15 @@ class BukuKreditRepository(
             val existingGoogleUid = existingSnap?.getString("googleUid").orEmpty().trim()
             val existingGoogleEmail = existingSnap?.getString("googleEmail").orEmpty().trim().lowercase()
             val existingKtpNumber = FormatUtils.normalizeKtp(existingSnap?.getString("ktpNumber").orEmpty())
-            val derivedUidFromId = when {
-                customerId.startsWith("portal_kredit_") -> customerId.removePrefix("portal_kredit_").trim()
-                customerId.startsWith("portal_hutang_") -> customerId.removePrefix("portal_hutang_").trim()
-                else -> ""
-            }
-            val portalUidCandidate = existingGoogleUid.ifBlank { derivedUidFromId }
 
-            // Collect ALL linked customer doc IDs across KREDIT & HUTANG_PIUTANG, portal UIDs, and emails
+            // Collect ALL linked customer doc IDs across KREDIT & HUTANG_PIUTANG and emails
             val allCustomerIds = linkedSetOf(customerId)
-            val allPortalUids = linkedSetOf<String>()
             val allEmails = linkedSetOf<String>()
-            if (portalUidCandidate.isNotBlank()) allPortalUids.add(portalUidCandidate)
             if (existingGoogleEmail.isNotBlank()) allEmails.add(existingGoogleEmail)
 
-            if (portalUidCandidate.isNotBlank()) {
-                allCustomerIds.add("portal_kredit_$portalUidCandidate")
-                allCustomerIds.add("portal_hutang_$portalUidCandidate")
+            if (existingGoogleUid.isNotBlank()) {
                 runCatching {
-                    customersCol.whereEqualTo("googleUid", portalUidCandidate).get().await()
+                    customersCol.whereEqualTo("googleUid", existingGoogleUid).get().await()
                         .documents.forEach { doc ->
                             allCustomerIds.add(doc.id)
                             doc.getString("googleEmail").orEmpty().trim().lowercase()
@@ -1403,11 +1389,7 @@ class BukuKreditRepository(
             if (existingGoogleEmail.isNotBlank()) {
                 runCatching {
                     customersCol.whereEqualTo("googleEmail", existingGoogleEmail).get().await()
-                        .documents.forEach { doc ->
-                            allCustomerIds.add(doc.id)
-                            doc.getString("googleUid").orEmpty().trim()
-                                .takeIf { it.isNotBlank() }?.let { allPortalUids.add(it) }
-                        }
+                        .documents.forEach { doc -> allCustomerIds.add(doc.id) }
                 }
             }
             if (existingKtpNumber.length >= 8) {
@@ -1415,29 +1397,8 @@ class BukuKreditRepository(
                     customersCol.whereEqualTo("ktpNumber", existingKtpNumber).get().await()
                         .documents.forEach { doc ->
                             allCustomerIds.add(doc.id)
-                            doc.getString("googleUid").orEmpty().trim()
-                                .takeIf { it.isNotBlank() }?.let { allPortalUids.add(it) }
                             doc.getString("googleEmail").orEmpty().trim().lowercase()
                                 .takeIf { it.isNotBlank() }?.let { allEmails.add(it) }
-                        }
-                }
-            }
-
-            // Also resolve any customerPortalAccounts matching these emails in this workspace
-            allEmails.toList().forEach { email ->
-                runCatching {
-                    db.collection("customerPortalAccounts")
-                        .whereEqualTo("workspaceId", workspaceId)
-                        .whereEqualTo("email", email)
-                        .get()
-                        .await()
-                        .documents
-                        .forEach { portalDoc ->
-                            allPortalUids.add(portalDoc.id)
-                            allCustomerIds.add("portal_kredit_${portalDoc.id}")
-                            allCustomerIds.add("portal_hutang_${portalDoc.id}")
-                            portalDoc.getString("linkedCustomerId").orEmpty().trim()
-                                .takeIf { it.isNotBlank() }?.let { allCustomerIds.add(it) }
                         }
                 }
             }
@@ -1450,7 +1411,7 @@ class BukuKreditRepository(
                 }
             }
 
-            // 2. Tahap 5: Delete ALL credit & loan contracts (even ACTIVE / unfinished)
+            // 2. Delete ALL credit & loan contracts linked to this customer
             val creditsCol = wsRef.collection("credits")
             val creditIdsToDelete = linkedSetOf<String>()
             allCustomerIds.forEach { cid ->
@@ -1465,17 +1426,11 @@ class BukuKreditRepository(
                         .documents.forEach { creditIdsToDelete.add(it.id) }
                 }
             }
-            allPortalUids.forEach { puid ->
-                runCatching {
-                    creditsCol.whereEqualTo("customerGoogleUid", puid).get().await()
-                        .documents.forEach { creditIdsToDelete.add(it.id) }
-                }
-            }
             creditIdsToDelete.forEach { creditId ->
                 runCatching { creditsCol.document(creditId).delete().awaitOfflineSafe() }
             }
 
-            // 3. Tahap 5: Delete ALL payment / cashflow history linked to this customer or deleted contracts
+            // 3. Delete ALL payment / cashflow history linked to this customer or deleted contracts
             val paymentsCol = wsRef.collection("payments")
             val paymentIdsToDelete = linkedSetOf<String>()
             allCustomerIds.forEach { cid ->
@@ -1496,76 +1451,8 @@ class BukuKreditRepository(
                         .documents.forEach { paymentIdsToDelete.add(it.id) }
                 }
             }
-            allPortalUids.forEach { puid ->
-                runCatching {
-                    paymentsCol.whereEqualTo("customerGoogleUid", puid).get().await()
-                        .documents.forEach { paymentIdsToDelete.add(it.id) }
-                }
-            }
             paymentIdsToDelete.forEach { paymentId ->
                 runCatching { paymentsCol.document(paymentId).delete().awaitOfflineSafe() }
-            }
-
-            // 4. Tahap 5: Delete ALL online application history (including PENDING / APPROVED / REJECTED / CANCELLED)
-            val appsCol = wsRef.collection("onlineApplications")
-            val appIdsToDelete = linkedSetOf<String>()
-            allPortalUids.forEach { puid ->
-                runCatching {
-                    appsCol.whereEqualTo("applicantUid", puid).get().await()
-                        .documents.forEach { appIdsToDelete.add(it.id) }
-                }
-            }
-            allEmails.forEach { email ->
-                runCatching {
-                    appsCol.whereEqualTo("applicantEmail", email).get().await()
-                        .documents.forEach { appIdsToDelete.add(it.id) }
-                }
-            }
-            allCustomerIds.forEach { cid ->
-                runCatching {
-                    appsCol.whereEqualTo("linkedCustomerId", cid).get().await()
-                        .documents.forEach { appIdsToDelete.add(it.id) }
-                }
-            }
-            appIdsToDelete.forEach { appId ->
-                runCatching { appsCol.document(appId).delete().awaitOfflineSafe() }
-            }
-
-            // 5. Tahap 5: Delete ALL biodata change request history (including PENDING / APPROVED / REJECTED / CANCELLED)
-            val profileReqCol = wsRef.collection("profileChangeRequests")
-            val reqIdsToDelete = linkedSetOf<String>()
-            allPortalUids.forEach { puid ->
-                runCatching {
-                    profileReqCol.whereEqualTo("customerUid", puid).get().await()
-                        .documents.forEach { reqIdsToDelete.add(it.id) }
-                }
-            }
-            allEmails.forEach { email ->
-                runCatching {
-                    profileReqCol.whereEqualTo("customerEmail", email).get().await()
-                        .documents.forEach { reqIdsToDelete.add(it.id) }
-                }
-            }
-            reqIdsToDelete.forEach { reqId ->
-                runCatching { profileReqCol.document(reqId).delete().awaitOfflineSafe() }
-            }
-
-            // 6. Revoke linked Mode Pelanggan portal account(s) so customer is automatically logged out with unregistered notice
-            allPortalUids.forEach { puid ->
-                runCatching {
-                    val portalRef = db.collection("customerPortalAccounts").document(puid)
-                    val portalSnap = portalRef.get().await()
-                    if (portalSnap.exists() && portalSnap.getString("workspaceId") == workspaceId) {
-                        portalRef.update(
-                            mapOf(
-                                "linkedCustomerId" to "",
-                                "creditLimitRupiah" to 0L,
-                                "portalStatus" to com.bukukredit.bukukredit.data.model.CustomerPortalStatus.REMOVED.name,
-                                "updatedAt" to FieldValue.serverTimestamp()
-                            )
-                        ).awaitOfflineSafe()
-                    }
-                }
             }
 
             Result.success(Unit)

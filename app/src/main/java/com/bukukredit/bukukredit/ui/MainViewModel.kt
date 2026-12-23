@@ -10,7 +10,6 @@ import com.bukukredit.bukukredit.data.firebase.NetworkSyncMonitor
 import com.bukukredit.bukukredit.data.firebase.SyncConnectionState
 import com.bukukredit.bukukredit.data.firebase.SyncStatusInfo
 import com.bukukredit.bukukredit.data.firebase.WorkspaceAccessRepository
-import com.bukukredit.bukukredit.data.model.AiManagedFeature
 import com.bukukredit.bukukredit.data.model.AppOperatingMode
 import com.bukukredit.bukukredit.data.model.AppUpdateRelease
 import com.bukukredit.bukukredit.data.model.CashDirection
@@ -30,9 +29,6 @@ import com.bukukredit.bukukredit.data.model.FormatUtils
 import com.bukukredit.bukukredit.data.model.InstallmentFrequency
 import com.bukukredit.bukukredit.data.model.InviteStatus
 import com.bukukredit.bukukredit.data.model.JoinedWorkspace
-import com.bukukredit.bukukredit.data.model.OnlinePortalApkRelease
-import com.bukukredit.bukukredit.data.model.OnlineStoreCodeUtils
-import com.bukukredit.bukukredit.data.model.OnlineStoreDirectoryEntry
 import com.bukukredit.bukukredit.data.model.PaymentMethod
 import com.bukukredit.bukukredit.data.model.ProductItem
 import com.bukukredit.bukukredit.data.model.RegionCatalog
@@ -131,7 +127,6 @@ data class LedgerWorkspaceData(
     val allSuperUserRenewals: List<SuperUserRenewalRequest> = emptyList(),
     val ownSuperUserRenewals: List<SuperUserRenewalRequest>,
     val appUpdateReleases: List<AppUpdateRelease> = emptyList(),
-    val onlinePortalApkReleases: List<OnlinePortalApkRelease> = emptyList(),
     val permissions: EffectivePermissions,
     val allStaffAccounts: List<StaffAccount>,
     val visibleStaffAccounts: List<StaffAccount>,
@@ -189,15 +184,10 @@ data class LedgerWorkspaceData(
     val registeredLoginRole: WorkspaceRole = WorkspaceRole.SUPER_USER,
     val linkedStaffUsernameHint: String = "",
     val isLinkingGoogleInvite: Boolean = false,
-    val registeredIdentities: List<RegisteredIdentityEntry> = emptyList(),
-    val onlineStoreDirectory: OnlineStoreDirectoryEntry? = null,
-    val activePortalStoreCode: String = ""
+    val registeredIdentities: List<RegisteredIdentityEntry> = emptyList()
 ) {
     val latestActiveAppUpdate: AppUpdateRelease?
         get() = appUpdateReleases.firstOrNull { it.active }
-
-    val latestActiveOnlinePortalApk: OnlinePortalApkRelease?
-        get() = onlinePortalApkReleases.firstOrNull { it.active }
 }
 
 private data class LedgerCoreStreams(
@@ -207,8 +197,7 @@ private data class LedgerCoreStreams(
     val credits: List<CreditContract>,
     val payments: List<CashflowEntry>,
     val dailyRemittances: List<DailyRemittance> = emptyList(),
-    val regions: List<RegionItem> = emptyList(),
-    val onlineStoreDirectory: OnlineStoreDirectoryEntry? = null
+    val regions: List<RegionItem> = emptyList()
 )
 
 private data class TeamMetaStreams(
@@ -229,7 +218,6 @@ private data class TeamMetaStreams(
     val allSuperUserRenewals: List<SuperUserRenewalRequest> = emptyList(),
     val ownSuperUserRenewals: List<SuperUserRenewalRequest> = emptyList(),
     val appUpdateReleases: List<AppUpdateRelease> = emptyList(),
-    val onlinePortalApkReleases: List<OnlinePortalApkRelease> = emptyList(),
     val isOwnLicenseExpiredNow: Boolean = false
 )
 
@@ -336,7 +324,6 @@ class MainViewModel(
     private val allSuperUserRenewalsFlow = accessRepository.observeAllSuperUserRenewals(isMasterGoogleOwner).onStart { emit(emptyList()) }
     private val ownSuperUserRenewalsFlow = accessRepository.observeOwnSuperUserRenewals(currentUserId, isMasterGoogleOwner).onStart { emit(emptyList()) }
     private val appUpdateReleasesFlow = accessRepository.observeAppUpdateReleases().onStart { emit(emptyList()) }
-    private val onlinePortalApkReleasesFlow = accessRepository.observeOnlinePortalApkReleases().onStart { emit(emptyList()) }
 
     @Volatile
     private var lastObservedOnlineState: Boolean = networkMonitor.checkCurrentlyOnline()
@@ -457,11 +444,6 @@ class MainViewModel(
                 core.copy(dailyRemittances = remittances)
             }.combine(repository.observeRegions(workspaceId).onStart { emit(emptyList()) }) { core, regions ->
                 core.copy(regions = regions)
-            }.combine(
-                repository.observeOwnStoreDirectory(workspaceId)
-                    .onStart { emit(LocalFirstDeltaSyncEngine.getCachedStoreDirectory(workspaceId)) }
-            ) { core, storeDirectory ->
-                core.copy(onlineStoreDirectory = storeDirectory)
             }.distinctUntilChanged()
 
             // Smart deadline-based expiry check: sleeps until exact license expiry deadline
@@ -545,8 +527,6 @@ class MainViewModel(
                 )
             }.combine(appUpdateReleasesFlow) { teamMeta, releases ->
                 teamMeta.copy(appUpdateReleases = releases)
-            }.combine(onlinePortalApkReleasesFlow) { teamMeta, portalApks ->
-                teamMeta.copy(onlinePortalApkReleases = portalApks)
             }.distinctUntilChanged()
 
             val syncStatusFlow = combine(
@@ -629,8 +609,7 @@ class MainViewModel(
                 credits = LocalFirstDeltaSyncEngine.getCachedCredits(fallbackWsId).orEmpty(),
                 payments = LocalFirstDeltaSyncEngine.getCachedPayments(fallbackWsId).orEmpty(),
                 dailyRemittances = LocalFirstDeltaSyncEngine.getCachedRemittances(fallbackWsId).orEmpty(),
-                regions = LocalFirstDeltaSyncEngine.getCachedRegions(fallbackWsId).orEmpty(),
-                onlineStoreDirectory = LocalFirstDeltaSyncEngine.getCachedStoreDirectory(fallbackWsId)
+                regions = LocalFirstDeltaSyncEngine.getCachedRegions(fallbackWsId).orEmpty()
             )
             val fallbackTeam = TeamMetaStreams(
                 personalProfile = LocalFirstDeltaSyncEngine.getCachedProfile(currentUserId),
@@ -664,7 +643,7 @@ class MainViewModel(
         }
         .stateIn(
             scope = viewModelScope,
-            started = SharingStarted.Lazily,
+            started = SharingStarted.Eagerly,
             initialValue = UiState.Loading
         )
 
@@ -1133,24 +1112,6 @@ class MainViewModel(
         )
         latestRegisteredIdentities = registeredIdentities
 
-        val liveDirectoryCode = core.onlineStoreDirectory?.storeCode?.trim().orEmpty()
-        val liveProfileCode = core.profile?.activePortalStoreCode?.trim().orEmpty()
-        val resolvedPortalStoreCode = when {
-            liveDirectoryCode.isNotBlank() -> {
-                LocalFirstDeltaSyncEngine.putCachedPortalStoreCode(workspaceId, liveDirectoryCode)
-                liveDirectoryCode
-            }
-            liveProfileCode.isNotBlank() -> {
-                LocalFirstDeltaSyncEngine.putCachedPortalStoreCode(workspaceId, liveProfileCode)
-                liveProfileCode
-            }
-            else -> {
-                LocalFirstDeltaSyncEngine.getCachedPortalStoreCode(workspaceId).ifBlank {
-                    OnlineStoreCodeUtils.generateDefaultCode(core.profile?.storeName.orEmpty(), workspaceId)
-                }
-            }
-        }
-
         return LedgerWorkspaceData(
             profile = core.profile,
             personalProfile = team.personalProfile,
@@ -1172,7 +1133,6 @@ class MainViewModel(
             allSuperUserRenewals = if (isMasterGoogleOwner) team.allSuperUserRenewals else emptyList(),
             ownSuperUserRenewals = if (!isMasterGoogleOwner) team.ownSuperUserRenewals else emptyList(),
             appUpdateReleases = team.appUpdateReleases,
-            onlinePortalApkReleases = team.onlinePortalApkReleases,
             permissions = permissions,
             allStaffAccounts = scoped.exposedAllStaffAccounts,
             visibleStaffAccounts = visibleStaff,
@@ -1230,9 +1190,7 @@ class MainViewModel(
             registeredLoginRole = registeredLoginRole,
             linkedStaffUsernameHint = linkedStaffUsernameHint,
             isLinkingGoogleInvite = isLinkingGoogleInvite,
-            registeredIdentities = registeredIdentities,
-            onlineStoreDirectory = core.onlineStoreDirectory,
-            activePortalStoreCode = resolvedPortalStoreCode
+            registeredIdentities = registeredIdentities
         )
     }
 
@@ -3552,81 +3510,6 @@ class MainViewModel(
         }
     }
 
-    fun updateSuperUserAiFeatures(
-        license: SuperUserLicense,
-        allowedFeatures: List<String>,
-        onDone: () -> Unit = {}
-    ) {
-        if (!isMasterGoogleOwner || currentRole() != WorkspaceRole.SUPER_USER) {
-            _snackbarMessage.value = "Fitur ini khusus untuk admin utama (${StaffAuthConstants.SUPER_USER_ID})."
-            return
-        }
-        viewModelScope.launch {
-            _isMutating.value = true
-            val res = accessRepository.updateSuperUserAiFeatures(license.id, allowedFeatures)
-            _isMutating.value = false
-            res.onSuccess { saved ->
-                emitSound(SoundEvent.RECORD_SAVED)
-                val targetLabel = license.displayName.ifBlank { license.email }
-                customizationStore.appendMasterAuditEvent(
-                    action = "Atur Izin Fitur AI",
-                    detail = "$targetLabel (${license.email}) • ${saved.size}/${AiManagedFeature.entries.size} fitur AI aktif"
-                )
-                _snackbarMessage.value = if (saved.isEmpty()) {
-                    "Semua fitur AI baru disembunyikan untuk $targetLabel"
-                } else {
-                    "Izin AI $targetLabel disimpan (${saved.size}/${AiManagedFeature.entries.size} fitur aktif)"
-                }
-                onDone()
-            }.onFailure { err ->
-                emitSound(SoundEvent.WARNING_ERROR)
-                _snackbarMessage.value = err.localizedMessage ?: "Gagal menyimpan izin fitur AI Super User"
-            }
-        }
-    }
-
-    fun bulkUpdateSuperUserAiFeatures(
-        allowedFeatures: List<String>,
-        onlyActive: Boolean = true,
-        onDone: () -> Unit = {}
-    ) {
-        if (!isMasterGoogleOwner || currentRole() != WorkspaceRole.SUPER_USER) {
-            _snackbarMessage.value = "Fitur ini khusus untuk admin utama (${StaffAuthConstants.SUPER_USER_ID})."
-            return
-        }
-        val currentLicenses = currentSuccessData()?.superUserLicenses.orEmpty()
-        if (currentLicenses.isEmpty()) {
-            _snackbarMessage.value = "Belum ada akun Super User lain yang terdaftar."
-            return
-        }
-        viewModelScope.launch {
-            _isMutating.value = true
-            val res = accessRepository.bulkUpdateSuperUserAiFeatures(
-                licenses = currentLicenses,
-                allowedAiFeatures = allowedFeatures,
-                onlyActive = onlyActive
-            )
-            _isMutating.value = false
-            res.onSuccess { count ->
-                emitSound(SoundEvent.RECORD_SAVED)
-                val cleanCount = AiManagedFeature.sanitizeIds(allowedFeatures).size
-                customizationStore.appendMasterAuditEvent(
-                    action = "Atur Izin AI Massal",
-                    detail = "$count Super User • $cleanCount/${AiManagedFeature.entries.size} fitur AI aktif"
-                )
-                _snackbarMessage.value = if (count == 0) {
-                    "Tidak ada Super User aktif yang memenuhi syarat."
-                } else {
-                    "Izin AI ($cleanCount/${AiManagedFeature.entries.size} fitur) diterapkan ke $count Super User"
-                }
-                onDone()
-            }.onFailure { err ->
-                emitSound(SoundEvent.WARNING_ERROR)
-                _snackbarMessage.value = err.localizedMessage ?: "Gagal menerapkan izin AI massal"
-            }
-        }
-    }
-
     fun updateSuperUserFirebaseAppCheckToken(
         license: SuperUserLicense,
         rawToken: String,
@@ -4038,7 +3921,13 @@ class MainViewModel(
 
     fun approveSuperUserRequest(
         request: SuperUserRegistrationRequest,
-        overrideDays: Int? = null
+        overrideDays: Int? = null,
+        allowedAppMode: StaffAllowedAppMode = StaffAllowedAppMode.BOTH,
+        maxStaffAccounts: Int = 0,
+        canExportBackup: Boolean = true,
+        canUseCalculator: Boolean = true,
+        adminTag: String = "",
+        adminNotes: String = ""
     ) {
         if (!isMasterGoogleOwner || currentRole() != WorkspaceRole.SUPER_USER) {
             _snackbarMessage.value = "Hanya admin utama (${StaffAuthConstants.SUPER_USER_ID}) yang dapat menyetujui pendaftaran."
@@ -4046,16 +3935,25 @@ class MainViewModel(
         }
         viewModelScope.launch {
             _isMutating.value = true
-            val res = accessRepository.approveSuperUserRequest(request, overrideDays)
+            val res = accessRepository.approveSuperUserRequest(
+                request = request,
+                overrideDays = overrideDays,
+                allowedAppMode = allowedAppMode,
+                maxStaffAccounts = maxStaffAccounts,
+                canExportBackup = canExportBackup,
+                canUseCalculator = canUseCalculator,
+                adminTag = adminTag,
+                adminNotes = adminNotes
+            )
             _isMutating.value = false
             res.onSuccess { expiry ->
                 val daysUsed = overrideDays ?: request.requestedDays
                 emitSound(SoundEvent.RECORD_SAVED)
                 customizationStore.appendMasterAuditEvent(
                     action = "Setujui Pendaftaran Super User",
-                    detail = "${request.displayName} (${request.email}) +$daysUsed hari"
+                    detail = "${request.displayName} (${request.email}) +$daysUsed hari • ${allowedAppMode.labelId}"
                 )
-                _snackbarMessage.value = "Super User ${request.displayName} diterima & ditambahkan ($daysUsed hari, s/d ${FormatUtils.formatDate(expiry)})"
+                _snackbarMessage.value = "Super User ${request.displayName} diterima & aktif ($daysUsed hari, s/d ${FormatUtils.formatDate(expiry)})"
             }.onFailure { err ->
                 emitSound(SoundEvent.WARNING_ERROR)
                 _snackbarMessage.value = err.localizedMessage ?: "Gagal menyetujui pendaftaran Super User"
@@ -4063,7 +3961,7 @@ class MainViewModel(
         }
     }
 
-    fun rejectSuperUserRequest(request: SuperUserRegistrationRequest) {
+    fun rejectSuperUserRequest(request: SuperUserRegistrationRequest, reason: String = "") {
         if (!isMasterGoogleOwner || currentRole() != WorkspaceRole.SUPER_USER) {
             _snackbarMessage.value = "Hanya admin utama (${StaffAuthConstants.SUPER_USER_ID}) yang dapat menolak pendaftaran."
             return
@@ -4073,12 +3971,20 @@ class MainViewModel(
             val res = accessRepository.rejectSuperUserRequest(request.id)
             _isMutating.value = false
             res.onSuccess {
+                val cleanReason = reason.trim()
                 emitSound(SoundEvent.WARNING_ERROR)
                 customizationStore.appendMasterAuditEvent(
                     action = "Tolak Pendaftaran Super User",
-                    detail = "${request.displayName} (${request.email})"
+                    detail = buildString {
+                        append("${request.displayName} (${request.email})")
+                        if (cleanReason.isNotBlank()) append(" • Alasan: $cleanReason")
+                    }
                 )
-                _snackbarMessage.value = "Pendaftaran Super User ${request.displayName} ditolak"
+                _snackbarMessage.value = if (cleanReason.isNotBlank()) {
+                    "Pendaftaran ${request.displayName} ditolak ($cleanReason)"
+                } else {
+                    "Pendaftaran Super User ${request.displayName} ditolak"
+                }
             }.onFailure { err ->
                 emitSound(SoundEvent.WARNING_ERROR)
                 _snackbarMessage.value = err.localizedMessage ?: "Gagal menolak pendaftaran Super User"
@@ -4102,6 +4008,35 @@ class MainViewModel(
             }.onFailure { err ->
                 emitSound(SoundEvent.WARNING_ERROR)
                 _snackbarMessage.value = err.localizedMessage ?: "Gagal menghapus riwayat pendaftaran"
+            }
+        }
+    }
+
+    fun deleteProcessedSuperUserRequests() {
+        if (!isMasterGoogleOwner || currentRole() != WorkspaceRole.SUPER_USER) return
+        val targets = currentSuccessData()?.allSuperUserRequests
+            ?.filter { it.statusEnum() != SuperUserRequestStatus.PENDING }
+            .orEmpty()
+        if (targets.isEmpty()) return
+        viewModelScope.launch {
+            _isMutating.value = true
+            var deleted = 0
+            targets.forEach { req ->
+                if (accessRepository.deleteSuperUserRegistrationRequest(req.id).isSuccess) {
+                    deleted += 1
+                }
+            }
+            _isMutating.value = false
+            if (deleted > 0) {
+                emitSound(SoundEvent.RECORD_SAVED)
+                customizationStore.appendMasterAuditEvent(
+                    action = "Bersihkan Riwayat Pendaftaran",
+                    detail = "$deleted riwayat pendaftaran selesai dihapus"
+                )
+                _snackbarMessage.value = "$deleted riwayat pendaftaran selesai dibersihkan"
+            } else {
+                emitSound(SoundEvent.WARNING_ERROR)
+                _snackbarMessage.value = "Gagal membersihkan riwayat pendaftaran"
             }
         }
     }
@@ -4676,120 +4611,6 @@ class MainViewModel(
             }.onFailure { err ->
                 emitSound(SoundEvent.WARNING_ERROR)
                 _snackbarMessage.value = err.localizedMessage ?: "Gagal menghapus riwayat update APK"
-            }
-        }
-    }
-
-    // --- Exclusive Master Super User Online Portal APK Distribution, In-App Download & History ---
-
-    fun publishOnlinePortalApkRelease(
-        versionName: String,
-        versionCode: Int,
-        apkFileName: String,
-        apkFileSizeBytes: Long,
-        downloadUrl: String,
-        releaseNotes: String,
-        active: Boolean,
-        onDone: (OnlinePortalApkRelease) -> Unit = {}
-    ) {
-        if (!isMasterGoogleOwner || currentRole() != WorkspaceRole.SUPER_USER) {
-            _snackbarMessage.value = "Hanya Super User Utama yang dapat mengelola APK Pengajuan Online."
-            return
-        }
-        val safeUrl = InputSanitizer.sanitizeHttpsUrl(downloadUrl) ?: run {
-            emitSound(SoundEvent.WARNING_ERROR)
-            _snackbarMessage.value = "Tautan Google Drive / APK harus menggunakan alamat HTTPS yang valid."
-            return
-        }
-        val safeVersionName = InputSanitizer.sanitizeText(versionName, maxLength = 40)
-        val safeApkName = InputSanitizer.sanitizeFileName(apkFileName, maxLength = 120)
-        val safeReleaseNotes = InputSanitizer.sanitizeText(releaseNotes, maxLength = 1_500, allowNewlines = true)
-        viewModelScope.launch {
-            _isMutating.value = true
-            val res = accessRepository.publishOnlinePortalApkRelease(
-                versionName = safeVersionName,
-                versionCode = versionCode,
-                apkFileName = safeApkName,
-                apkFileSizeBytes = apkFileSizeBytes,
-                downloadUrl = safeUrl,
-                releaseNotes = safeReleaseNotes,
-                active = active
-            )
-            _isMutating.value = false
-            res.onSuccess { created ->
-                emitSound(SoundEvent.RECORD_SAVED)
-                customizationStore.appendMasterAuditEvent(
-                    action = "Simpan APK Pengajuan Online",
-                    detail = "v${created.versionName} (kode ${created.versionCode}) • ${created.apkFileName}"
-                )
-                _snackbarMessage.value = "Link APK Pengajuan Online v${created.versionName} berhasil dikirim ke Super User lain!"
-                onDone(created)
-            }.onFailure { err ->
-                emitSound(SoundEvent.WARNING_ERROR)
-                _snackbarMessage.value = err.localizedMessage ?: "Gagal menyimpan APK Pengajuan Online"
-            }
-        }
-    }
-
-    fun updateOnlinePortalApkReleaseActive(
-        release: OnlinePortalApkRelease,
-        active: Boolean
-    ) {
-        if (!isMasterGoogleOwner || currentRole() != WorkspaceRole.SUPER_USER) {
-            _snackbarMessage.value = "Hanya Super User Utama yang dapat mengubah status APK Pengajuan Online."
-            return
-        }
-        viewModelScope.launch {
-            _isMutating.value = true
-            val res = accessRepository.updateOnlinePortalApkRelease(
-                releaseId = release.id,
-                active = active
-            )
-            _isMutating.value = false
-            res.onSuccess {
-                emitSound(SoundEvent.RECORD_SAVED)
-                customizationStore.appendMasterAuditEvent(
-                    action = "Ubah Status APK Pengajuan Online",
-                    detail = "v${release.versionName} • Aktif=${if (active) "Ya" else "Tidak"}"
-                )
-                _snackbarMessage.value = "Status APK Pengajuan Online v${release.versionName} diperbarui"
-            }.onFailure { err ->
-                emitSound(SoundEvent.WARNING_ERROR)
-                _snackbarMessage.value = err.localizedMessage ?: "Gagal mengubah status APK Pengajuan Online"
-            }
-        }
-    }
-
-    fun updateOnlinePortalApkResolvedSize(releaseId: String, resolvedSizeBytes: Long) {
-        if (!isMasterGoogleOwner || currentRole() != WorkspaceRole.SUPER_USER) return
-        if (releaseId.isBlank() || resolvedSizeBytes <= 0L) return
-        viewModelScope.launch {
-            accessRepository.updateOnlinePortalApkRelease(
-                releaseId = releaseId,
-                apkFileSizeBytes = resolvedSizeBytes
-            )
-        }
-    }
-
-    fun deleteOnlinePortalApkRelease(release: OnlinePortalApkRelease) {
-        if (!isMasterGoogleOwner || currentRole() != WorkspaceRole.SUPER_USER) {
-            _snackbarMessage.value = "Hanya Super User Utama yang dapat menghapus riwayat APK Pengajuan Online."
-            return
-        }
-        viewModelScope.launch {
-            _isMutating.value = true
-            val res = accessRepository.deleteOnlinePortalApkRelease(release.id)
-            _isMutating.value = false
-            res.onSuccess {
-                emitSound(SoundEvent.RECORD_SAVED)
-                customizationStore.appendMasterAuditEvent(
-                    action = "Hapus Riwayat APK Pengajuan Online",
-                    detail = "v${release.versionName} (${release.apkFileName})"
-                )
-                _snackbarMessage.value = "Riwayat APK Pengajuan Online v${release.versionName} berhasil dihapus"
-            }.onFailure { err ->
-                emitSound(SoundEvent.WARNING_ERROR)
-                _snackbarMessage.value = err.localizedMessage ?: "Gagal menghapus riwayat APK Pengajuan Online"
             }
         }
     }

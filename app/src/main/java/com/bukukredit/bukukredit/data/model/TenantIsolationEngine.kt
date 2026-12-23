@@ -536,7 +536,7 @@ object TenantIsolationEngine {
             ownerNamesByAccountId = myOwnerMap,
             parentUserDisplayName = "",
             activeFilterId = if (activeRegionFilterApplied) cleanFilter else null,
-            activeRegionCode = if (activeRegionFilterApplied) requestedRegionCode!! else myPrimaryRegion,
+            activeRegionCode = if (activeRegionFilterApplied) requestedRegionCode.orEmpty() else myPrimaryRegion,
             activeAllowedRegionCodes = myRegionCodes
         )
     }
@@ -645,7 +645,7 @@ object TenantIsolationEngine {
             ownerNamesByAccountId = mapOf(myCollectorId to myDisplayName.ifBlank { "Kolektor" }),
             parentUserDisplayName = parentName,
             activeFilterId = if (activeRegionFilterApplied) cleanFilter else null,
-            activeRegionCode = if (activeRegionFilterApplied) requestedRegionCode!! else primaryRegion,
+            activeRegionCode = if (activeRegionFilterApplied) requestedRegionCode.orEmpty() else primaryRegion,
             activeAllowedRegionCodes = effectiveRegionCodes
         )
     }

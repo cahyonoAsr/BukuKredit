@@ -1,12 +1,15 @@
 package com.bukukredit.bukukredit.service
 
+import android.app.Activity
 import android.app.Application
 import android.content.Context
 import android.content.Intent
+import android.os.Bundle
 import android.util.Log
 import com.bukukredit.bukukredit.MainActivity
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 data class CrashRecoveryStatus(
     val installed: Boolean = false,
@@ -20,7 +23,8 @@ data class CrashRecoveryStatus(
  * Application-level Global Exception Handler & Crash-Loop Self-Healing engine.
  * - Captures fatal uncaught exceptions right from Application.onCreate().
  * - Automatically purges corrupted local temp caches if rapid consecutive crashes (crash loop) occur.
- * - Safely performs a rate-limited one-shot restart to MainActivity so users are never stuck on a blank screen.
+ * - Tracks foreground activity state so rate-limited one-shot restarts only launch MainActivity
+ *   when the app is actually visible (Android 10+ BAL compliant, never hijacks background focus).
  * - Strictly Google Play compliant (zero dynamic code loading / DEX execution).
  */
 object GlobalCrashRecoveryManager {
@@ -37,8 +41,11 @@ object GlobalCrashRecoveryManager {
     private const val AUTO_RESTART_COOLDOWN_MS = 35_000L
 
     private val installedFlag = AtomicBoolean(false)
+    private val startedActivityCount = AtomicInteger(0)
     @Volatile
     private var installed = false
+
+    fun isAppCurrentlyForeground(): Boolean = startedActivityCount.get() > 0
 
     fun isEnabled(context: Context): Boolean {
         return context.applicationContext
@@ -71,6 +78,20 @@ object GlobalCrashRecoveryManager {
         val appCtx = application.applicationContext
         val previousHandler = Thread.getDefaultUncaughtExceptionHandler()
 
+        application.registerActivityLifecycleCallbacks(object : Application.ActivityLifecycleCallbacks {
+            override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) = Unit
+            override fun onActivityStarted(activity: Activity) {
+                startedActivityCount.incrementAndGet()
+            }
+            override fun onActivityResumed(activity: Activity) = Unit
+            override fun onActivityPaused(activity: Activity) = Unit
+            override fun onActivityStopped(activity: Activity) {
+                startedActivityCount.updateAndGet { (it - 1).coerceAtLeast(0) }
+            }
+            override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) = Unit
+            override fun onActivityDestroyed(activity: Activity) = Unit
+        })
+
         Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
             var didSelfRestart = false
             try {
@@ -99,10 +120,18 @@ object GlobalCrashRecoveryManager {
                     .putString("pending_crash_recovery_note", summary)
                     .commit()
 
-                Log.e(TAG, "Uncaught exception on ${thread.name} (loop=$isCrashLoop, clearedCache=$clearedCache): $summary", throwable)
+                Log.e(
+                    TAG,
+                    "Uncaught exception on ${thread.name} (fg=${isAppCurrentlyForeground()}, loop=$isCrashLoop, clearedCache=$clearedCache): $summary",
+                    throwable
+                )
 
-                // Rate-limited safe recovery restart (max once per 35 seconds to prevent infinite restart loop)
-                if (recoveryEnabled && !isCrashLoop && (now - lastRestartAt) > AUTO_RESTART_COOLDOWN_MS) {
+                // Rate-limited safe recovery restart ONLY when app is in foreground (Android 10+ BAL safe)
+                val canAutoRestart = recoveryEnabled &&
+                    isAppCurrentlyForeground() &&
+                    !isCrashLoop &&
+                    (now - lastRestartAt) > AUTO_RESTART_COOLDOWN_MS
+                if (canAutoRestart) {
                     editor.putLong(KEY_LAST_RESTART_AT, now)
                     editor.commit()
                     val restartIntent = Intent(appCtx, MainActivity::class.java).apply {

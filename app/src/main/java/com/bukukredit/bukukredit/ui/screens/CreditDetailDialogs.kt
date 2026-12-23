@@ -1,5 +1,6 @@
 package com.bukukredit.bukukredit.ui.screens
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -20,14 +21,15 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.material.icons.rounded.Badge
 import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Edit
-import androidx.compose.material.icons.rounded.Handshake
+import androidx.compose.material.icons.rounded.Gavel
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Refresh
 import com.bukukredit.bukukredit.ui.theme.MonetAlertDialog as AlertDialog
 import androidx.compose.material3.Button
@@ -88,13 +90,14 @@ import com.bukukredit.bukukredit.ui.theme.JetBrainsMonoFontFamily
 import com.bukukredit.bukukredit.ui.theme.BindScrollPerformanceGate
 import com.bukukredit.bukukredit.ui.theme.LedgerTokens
 
+private val DETAIL_DISPLAY_LIMIT_OPTIONS = listOf(5, 10, 15, 20)
+
 @Composable
 fun PayInstallmentDialog(
     credit: CreditContract,
     initialAmount: Long? = null,
     initialMethod: PaymentMethod? = null,
     initialNotes: String = "",
-    openedByVoiceAi: Boolean = false,
     onDismiss: () -> Unit,
     onConfirm: (amount: Long, method: PaymentMethod, notes: String) -> Unit
 ) {
@@ -115,22 +118,6 @@ fun PayInstallmentDialog(
         },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                if (openedByVoiceAi) {
-                    Surface(
-                        color = LedgerTokens.InflowBg,
-                        shape = RoundedCornerShape(10.dp),
-                        border = BorderStroke(1.dp, LedgerTokens.InflowGreen.copy(alpha = 0.42f)),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text(
-                            text = "Dibuka otomatis oleh Asisten Suara AI Bayar (Offline)",
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = LedgerTokens.InflowGreen,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
-                        )
-                    }
-                }
                 Text(
                     text = "${credit.customerName} — ${credit.productName}",
                     style = MaterialTheme.typography.titleSmall
@@ -210,6 +197,50 @@ fun PayInstallmentDialog(
 }
 
 @Composable
+private fun DetailCountFilterRow(
+    selectedLimit: Int,
+    totalCount: Int,
+    testTagPrefix: String,
+    onSelectLimit: (Int) -> Unit
+) {
+    val shownCount = totalCount.coerceAtMost(selectedLimit)
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "Filter Tampilan:",
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Text(
+                text = "Menampilkan $shownCount dari $totalCount",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.primary
+            )
+        }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            DETAIL_DISPLAY_LIMIT_OPTIONS.forEach { limit ->
+                FilterChip(
+                    selected = selectedLimit == limit,
+                    onClick = { onSelectLimit(limit) },
+                    label = { Text("$limit", fontWeight = FontWeight.SemiBold) },
+                    modifier = Modifier.testTag("${testTagPrefix}_limit_$limit")
+                )
+            }
+        }
+    }
+}
+
+@Composable
 fun CreditDetailDialog(
     credit: CreditContract,
     linkedCustomer: Customer? = null,
@@ -256,11 +287,11 @@ fun CreditDetailDialog(
     val isHutang = credit.isHutang()
     var confirmDelete by remember { mutableStateOf(false) }
     var showEditDetailDialog by remember { mutableStateOf(false) }
-    var showAiWhatsAppDialog by remember { mutableStateOf(false) }
-    var showAiRestructureDialog by remember { mutableStateOf(false) }
     var cancelTargetPayment by remember { mutableStateOf<CashflowEntry?>(null) }
-    var selectedTab by remember { mutableIntStateOf(0) } // 0 = Jadwal, 1 = Kwitansi, 2 = Perjanjian
-    var showAllSchedule by remember { mutableStateOf(false) }
+    var selectedTab by remember { mutableIntStateOf(0) } // 0 = Jadwal, 1 = Kwitansi
+    var showAgreementDropdown by remember(credit.id) { mutableStateOf(false) }
+    var scheduleLimit by remember(credit.id) { mutableIntStateOf(5) }
+    var receiptsLimit by remember(credit.id) { mutableIntStateOf(5) }
 
     val schedule = remember(credit) {
         val anchor = if (credit.nextDueDateMillis > 0L) {
@@ -327,275 +358,85 @@ fun CreditDetailDialog(
                     .verticalScroll(dialogScrollState),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                // Dropdown Perjanjian (berisi Foto Pelanggan & KTP, Teks Perjanjian, Tanda Tangan & PDF)
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(
+                        1.dp,
+                        if (showAgreementDropdown) MaterialTheme.colorScheme.primary.copy(alpha = 0.65f)
+                        else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)
+                    ),
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    Text(
-                        text = credit.productName,
-                        style = MaterialTheme.typography.titleSmall,
-                        modifier = Modifier.weight(1f)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    RegionBadgeChip(
-                        regionCode = credit.regionCode,
-                        regions = availableRegions,
-                        compact = true
-                    )
-                }
-                val masterCustomerKtp = linkedCustomer?.ktpNumber.orEmpty().trim()
-                val resolvedKtpNumber = credit.customerKtpNumber.trim().ifBlank { masterCustomerKtp }
-                val isKtpAutoFromCustomer = credit.customerKtpNumber.isBlank() && masterCustomerKtp.isNotBlank()
-                if (resolvedKtpNumber.isNotBlank()) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Badge,
-                            contentDescription = "Nomor KTP Pelanggan",
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(15.dp)
-                        )
-                        Text(
-                            text = if (isKtpAutoFromCustomer) {
-                                "No. KTP (NIK): $resolvedKtpNumber (Data Pelanggan)"
-                            } else {
-                                "No. KTP (NIK): $resolvedKtpNumber"
-                            },
-                            fontFamily = JetBrainsMonoFontFamily,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.testTag("credit_detail_ktp_number")
-                        )
-                    }
-                }
-                Text(
-                    text = if (isHutang) {
-                        "Total Pinjaman: ${FormatUtils.formatRupiah(credit.totalPrice)} • Bayar Awal: ${FormatUtils.formatRupiah(credit.downPayment)}"
-                    } else {
-                        "Harga Kredit: ${FormatUtils.formatRupiah(credit.totalPrice)} • DP: ${FormatUtils.formatRupiah(credit.downPayment)}"
-                    },
-                    style = MaterialTheme.typography.bodySmall
-                )
-                Text(
-                    text = if (isHutang) {
-                        "Pola Angsuran: ${credit.frequencyEnum().labelId} • ${FormatUtils.formatRupiah(credit.installmentAmount)} / ${credit.frequencyEnum().unitLabel} (${credit.paidInstallments}/${credit.totalInstallments})"
-                    } else {
-                        "Pola Cicilan: ${credit.frequencyEnum().labelId} • ${FormatUtils.formatRupiah(credit.installmentAmount)} / ${credit.frequencyEnum().unitLabel} (${credit.paidInstallments}/${credit.totalInstallments})"
-                    },
-                    style = MaterialTheme.typography.bodySmall
-                )
-                val finalDueMillis = credit.effectiveFinalDueDateMillis()
-                if (finalDueMillis > 0L) {
-                    Text(
-                        text = "Jatuh Tempo Akhir (Harus Lunas): ${FormatUtils.formatDate(finalDueMillis)}",
-                        style = MaterialTheme.typography.bodySmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = LedgerTokens.DueSoonAmber,
-                        modifier = Modifier.testTag("credit_detail_final_due_date")
-                    )
-                }
-                Text(
-                    text = if (isHutang) {
-                        "Sisa Hutang: ${FormatUtils.formatRupiah(credit.remainingBalance)}"
-                    } else {
-                        "Sisa Tagihan: ${FormatUtils.formatRupiah(credit.remainingBalance)}"
-                    },
-                    fontFamily = JetBrainsMonoFontFamily,
-                    fontWeight = FontWeight.Bold,
-                    color = if (credit.remainingBalance == 0L) LedgerTokens.InflowGreen else MaterialTheme.colorScheme.primary
-                )
-
-                val accountFirstPartySig = storeProfile?.firstPartySignatureBase64.orEmpty()
-                val effectiveFirstPartySig = accountFirstPartySig.ifBlank { credit.firstPartySignatureBase64 }
-                val detailFirstPartyBmp = rememberDecodedImageBitmap(effectiveFirstPartySig)
-
-                val customerProfileSig = linkedCustomer?.signatureBase64.orEmpty()
-                val effectiveCustomerSig = customerProfileSig.ifBlank { credit.customerSignatureBase64 }
-                val detailCustomerBmp = rememberDecodedImageBitmap(effectiveCustomerSig)
-
-                val accountW1Name = storeProfile?.defaultWitness1Name.orEmpty().trim()
-                val accountW1Sig = storeProfile?.defaultWitness1SignatureBase64.orEmpty()
-                val effectiveW1Name = credit.witness1Name.ifBlank { accountW1Name }
-                val effectiveW1Sig = credit.witness1SignatureBase64.ifBlank { accountW1Sig }
-                val detailW1Bmp = rememberDecodedImageBitmap(effectiveW1Sig)
-
-                val accountW2Name = storeProfile?.defaultWitness2Name.orEmpty().trim()
-                val accountW2Sig = storeProfile?.defaultWitness2SignatureBase64.orEmpty()
-                val effectiveW2Name = credit.witness2Name.ifBlank { accountW2Name }
-                val effectiveW2Sig = credit.witness2SignatureBase64.ifBlank { accountW2Sig }
-                val detailW2Bmp = rememberDecodedImageBitmap(effectiveW2Sig)
-
-                val hasAnyDetailSignature = detailFirstPartyBmp != null ||
-                    detailCustomerBmp != null ||
-                    effectiveW1Name.isNotBlank() || detailW1Bmp != null ||
-                    effectiveW2Name.isNotBlank() || detailW2Bmp != null
-
-                var zoomedDetailSig by remember { mutableStateOf<Pair<String, androidx.compose.ui.graphics.ImageBitmap>?>(null) }
-
-                if (hasAnyDetailSignature) {
-                    Surface(
-                        color = MaterialTheme.colorScheme.surfaceContainerLow,
-                        shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("credit_detail_first_party_signature_card")
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(10.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { showAgreementDropdown = !showAgreementDropdown }
+                                .padding(horizontal = 12.dp, vertical = 10.dp)
+                                .testTag("credit_detail_agreement_tab"),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.weight(1f)
                             ) {
                                 Icon(
-                                    imageVector = Icons.Rounded.CheckCircle,
+                                    imageVector = Icons.Rounded.Gavel,
                                     contentDescription = null,
-                                    tint = LedgerTokens.InflowGreen,
-                                    modifier = Modifier.size(15.dp)
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(18.dp)
                                 )
-                                Text(
-                                    text = "Tanda Tangan Para Pihak & Saksi",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                            }
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                val storeTitle = storeProfile?.storeName?.ifBlank { "Toko" } ?: "Toko"
-                                DetailSignatureMiniCard(
-                                    roleLabel = "Pihak Pertama",
-                                    personName = storeTitle,
-                                    sourceHint = if (accountFirstPartySig.isNotBlank()) "Otomatis dari Akun" else null,
-                                    bmp = detailFirstPartyBmp,
-                                    onClick = detailFirstPartyBmp?.let { bmp -> { zoomedDetailSig = "Pihak Pertama • $storeTitle" to bmp } },
-                                    modifier = Modifier.weight(1f)
-                                )
-                                DetailSignatureMiniCard(
-                                    roleLabel = "Pihak Kedua",
-                                    personName = credit.customerName,
-                                    sourceHint = if (customerProfileSig.isNotBlank()) "Data Pelanggan" else null,
-                                    bmp = detailCustomerBmp,
-                                    onClick = detailCustomerBmp?.let { bmp -> { zoomedDetailSig = "Pihak Kedua • ${credit.customerName}" to bmp } },
-                                    modifier = Modifier.weight(1f)
-                                )
-                            }
-                            if (effectiveW1Name.isNotBlank() || detailW1Bmp != null ||
-                                effectiveW2Name.isNotBlank() || detailW2Bmp != null
-                            ) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    val w1Display = effectiveW1Name.ifBlank { "-" }
-                                    DetailSignatureMiniCard(
-                                        roleLabel = "Saksi I",
-                                        personName = w1Display,
-                                        sourceHint = if ((credit.witness1Name.isBlank() && accountW1Name.isNotBlank()) ||
-                                            (credit.witness1SignatureBase64.isBlank() && accountW1Sig.isNotBlank())
-                                        ) "Otomatis dari Akun" else null,
-                                        bmp = detailW1Bmp,
-                                        onClick = detailW1Bmp?.let { bmp -> { zoomedDetailSig = "Saksi I • $w1Display" to bmp } },
-                                        modifier = Modifier.weight(1f)
+                                Column {
+                                    Text(
+                                        text = if (isHutang) "Perjanjian Hutang & PDF" else "Perjanjian Kredit & PDF",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onSurface
                                     )
-                                    val w2Display = effectiveW2Name.ifBlank { "-" }
-                                    DetailSignatureMiniCard(
-                                        roleLabel = "Saksi II",
-                                        personName = w2Display,
-                                        sourceHint = if ((credit.witness2Name.isBlank() && accountW2Name.isNotBlank()) ||
-                                            (credit.witness2SignatureBase64.isBlank() && accountW2Sig.isNotBlank())
-                                        ) "Otomatis dari Akun" else null,
-                                        bmp = detailW2Bmp,
-                                        onClick = detailW2Bmp?.let { bmp -> { zoomedDetailSig = "Saksi II • $w2Display" to bmp } },
-                                        modifier = Modifier.weight(1f)
+                                    Text(
+                                        text = if (showAgreementDropdown) "Ketuk untuk tutup" else "Ketuk untuk lihat foto, TTD & PDF",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 }
                             }
+                            Icon(
+                                imageVector = if (showAgreementDropdown) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
+                                contentDescription = if (showAgreementDropdown) "Tutup perjanjian" else "Buka perjanjian",
+                                tint = MaterialTheme.colorScheme.primary
+                            )
                         }
-                    }
-                }
-
-                val zoomed = zoomedDetailSig
-                if (zoomed != null) {
-                    AlertDialog(
-                        onDismissRequest = { zoomedDetailSig = null },
-                        title = { Text(zoomed.first, maxLines = 2, overflow = TextOverflow.Ellipsis) },
-                        text = {
-                            Image(
-                                bitmap = zoomed.second,
-                                contentDescription = zoomed.first,
-                                contentScale = ContentScale.Fit,
+                        AnimatedVisibility(visible = showAgreementDropdown) {
+                            Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(240.dp)
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(Color.White)
-                            )
-                        },
-                        confirmButton = {
-                            TextButton(onClick = { zoomedDetailSig = null }) { Text("Tutup") }
-                        }
-                    )
-                }
-
-                if (credit.statusEnum() == CreditStatus.ACTIVE &&
-                    LocalAiFeatureAccess.current.isEnabled(com.bukukredit.bukukredit.data.model.AiManagedFeature.AI_WHATSAPP_COLLECT)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        OutlinedButton(
-                            onClick = { showAiWhatsAppDialog = true },
-                            shape = RoundedCornerShape(12.dp),
-                            contentPadding = PaddingValues(horizontal = 8.dp),
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(48.dp)
-                                .testTag("credit_detail_ai_whatsapp_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Rounded.Send,
-                                contentDescription = "Buat Pesan Penagihan WhatsApp AI",
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("Tagih WA (AI)", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
-                        OutlinedButton(
-                            onClick = { showAiRestructureDialog = true },
-                            shape = RoundedCornerShape(12.dp),
-                            contentPadding = PaddingValues(horizontal = 8.dp),
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(48.dp)
-                                .testTag("credit_detail_ai_restructure_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Handshake,
-                                contentDescription = "Opsi Restrukturisasi Kredit Macet AI",
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("Restruktur AI", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    .padding(start = 10.dp, end = 10.dp, bottom = 10.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                                CreditAgreementTabContent(
+                                    credit = credit,
+                                    profile = storeProfile,
+                                    linkedCustomer = linkedCustomer,
+                                    canEditAgreement = canEditAgreement,
+                                    onUpdateAgreement = onUpdateAgreement,
+                                    onSavePdfToBackup = onSavePdfToBackup,
+                                    onMessage = onMessage
+                                )
+                            }
                         }
                     }
                 }
-
-                HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
 
                 SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
                     SegmentedButton(
                         selected = selectedTab == 0,
                         onClick = { selectedTab = 0 },
-                        shape = SegmentedButtonDefaults.itemShape(index = 0, count = 3),
+                        shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
                         modifier = Modifier.testTag("credit_detail_schedule_tab")
                     ) {
                         Text("Jadwal", maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -603,18 +444,10 @@ fun CreditDetailDialog(
                     SegmentedButton(
                         selected = selectedTab == 1,
                         onClick = { selectedTab = 1 },
-                        shape = SegmentedButtonDefaults.itemShape(index = 1, count = 3),
+                        shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
                         modifier = Modifier.testTag("credit_detail_receipts_tab")
                     ) {
                         Text("Kwitansi", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
-                    SegmentedButton(
-                        selected = selectedTab == 2,
-                        onClick = { selectedTab = 2 },
-                        shape = SegmentedButtonDefaults.itemShape(index = 2, count = 3),
-                        modifier = Modifier.testTag("credit_detail_agreement_tab")
-                    ) {
-                        Text("Perjanjian", maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
 
@@ -628,7 +461,13 @@ fun CreditDetailDialog(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     } else {
-                        val visibleItems = if (showAllSchedule) schedule.take(120) else schedule.take(24)
+                        DetailCountFilterRow(
+                            selectedLimit = scheduleLimit,
+                            totalCount = schedule.size,
+                            testTagPrefix = "detail_schedule",
+                            onSelectLimit = { scheduleLimit = it }
+                        )
+                        val visibleItems = schedule.take(scheduleLimit)
                         visibleItems.forEach { item ->
                             val (badgeBg, badgeFg) = when (item.status) {
                                 ScheduleItemStatus.PAID -> LedgerTokens.InflowBg to LedgerTokens.InflowGreen
@@ -682,16 +521,8 @@ fun CreditDetailDialog(
                                 }
                             }
                         }
-                        if (schedule.size > 24 && !showAllSchedule) {
-                            TextButton(
-                                onClick = { showAllSchedule = true },
-                                modifier = Modifier.align(Alignment.End)
-                            ) {
-                                Text("Tampilkan semua (${schedule.size.coerceAtMost(120)} dari ${schedule.size})")
-                            }
-                        }
                     }
-                } else if (selectedTab == 1) {
+                } else {
                     if (payments.isEmpty()) {
                         Text(
                             text = if (isHutang) "Belum ada angsuran hutang masuk." else "Belum ada cicilan masuk.",
@@ -699,7 +530,14 @@ fun CreditDetailDialog(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     } else {
-                        payments.forEach { p ->
+                        DetailCountFilterRow(
+                            selectedLimit = receiptsLimit,
+                            totalCount = payments.size,
+                            testTagPrefix = "detail_receipts",
+                            onSelectLimit = { receiptsLimit = it }
+                        )
+                        val visiblePayments = payments.take(receiptsLimit)
+                        visiblePayments.forEach { p ->
                             val entryLabel = when {
                                 isHutang && p.entryTypeEnum() == EntryType.INSTALLMENT -> "Angsuran Hutang"
                                 isHutang && p.entryTypeEnum() == EntryType.DOWN_PAYMENT -> "Bayar Awal / Potongan"
@@ -764,16 +602,6 @@ fun CreditDetailDialog(
                             }
                         }
                     }
-                } else {
-                    CreditAgreementTabContent(
-                        credit = credit,
-                        profile = storeProfile,
-                        linkedCustomer = linkedCustomer,
-                        canEditAgreement = canEditAgreement,
-                        onUpdateAgreement = onUpdateAgreement,
-                        onSavePdfToBackup = onSavePdfToBackup,
-                        onMessage = onMessage
-                    )
                 }
             }
         },
@@ -876,53 +704,6 @@ fun CreditDetailDialog(
                     showEditDetailDialog = false
                 }
             }
-        )
-    }
-
-    if (showAiWhatsAppDialog) {
-        AiWhatsAppReminderDialog(
-            credit = credit,
-            storeName = storeProfile?.storeName.orEmpty(),
-            onDismiss = { showAiWhatsAppDialog = false },
-            onMessage = onMessage
-        )
-    }
-
-    if (showAiRestructureDialog) {
-        AiRestructuringAdvisorDialog(
-            credit = credit,
-            storeName = storeProfile?.storeName.orEmpty(),
-            canApplyToContract = canEditCreditDetail,
-            onApplyOption = { opt ->
-                val newTotalInstallments = (credit.paidInstallments + opt.newRemainingInstallments).coerceAtLeast(1L)
-                val paidSoFar = (credit.totalPrice - credit.remainingBalance).coerceAtLeast(0L)
-                val newTotalPrice = (credit.totalPrice - opt.discountRupiah).coerceAtLeast(paidSoFar)
-                val anchor = if (credit.nextDueDateMillis > 0L) credit.nextDueDateMillis else System.currentTimeMillis()
-                val newFinalDue = computeDefaultFinalDueDateMillis(
-                    firstDueDateMillis = anchor,
-                    frequency = credit.frequencyEnum(),
-                    totalInstallments = opt.newRemainingInstallments
-                )
-                onEditCreditDetail(
-                    credit.productName,
-                    credit.customerPhone,
-                    credit.customerKtpNumber.ifBlank { linkedCustomer?.ktpNumber.orEmpty().trim() },
-                    newTotalPrice,
-                    credit.downPayment,
-                    credit.frequencyEnum(),
-                    newTotalInstallments,
-                    opt.suggestedInstallmentRupiah,
-                    anchor,
-                    newFinalDue,
-                    credit.regionCode,
-                    credit.assignedCollectorId
-                ) {
-                    showAiRestructureDialog = false
-                    onMessage("Opsi restrukturisasi '${opt.optionTitle}' berhasil diterapkan ke kontrak.")
-                }
-            },
-            onDismiss = { showAiRestructureDialog = false },
-            onMessage = onMessage
         )
     }
 }

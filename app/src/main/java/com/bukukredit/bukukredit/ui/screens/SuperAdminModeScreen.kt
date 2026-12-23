@@ -26,9 +26,11 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ExitToApp
+import androidx.compose.material.icons.automirrored.rounded.ReceiptLong
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AdminPanelSettings
 import androidx.compose.material.icons.rounded.AutoAwesome
@@ -41,7 +43,6 @@ import androidx.compose.material.icons.rounded.HowToReg
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Payments
-import androidx.compose.material.icons.rounded.ReceiptLong
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Settings
@@ -91,7 +92,6 @@ import androidx.compose.ui.unit.dp
 import com.bukukredit.bukukredit.data.model.AppOperatingMode
 import com.bukukredit.bukukredit.data.model.AppUpdateRelease
 import com.bukukredit.bukukredit.data.model.FormatUtils
-import com.bukukredit.bukukredit.data.model.OnlinePortalApkRelease
 import com.bukukredit.bukukredit.data.model.StaffAllowedAppMode
 import com.bukukredit.bukukredit.data.model.SuperUserLicense
 import com.bukukredit.bukukredit.data.model.SuperUserRegistrationRequest
@@ -102,19 +102,20 @@ import com.bukukredit.bukukredit.service.LocalAppSoundPlayer
 import com.bukukredit.bukukredit.service.SoundEvent
 import com.bukukredit.bukukredit.ui.LedgerWorkspaceData
 import com.bukukredit.bukukredit.ui.theme.Android17UpwardDrawerLayout
+import com.bukukredit.bukukredit.ui.theme.BindScrollPerformanceGate
 import com.bukukredit.bukukredit.ui.theme.LedgerTokens
 import com.bukukredit.bukukredit.ui.theme.LocalAppAppearance
 import com.bukukredit.bukukredit.ui.theme.SmoothKeepAliveTabHost
 import com.bukukredit.bukukredit.ui.theme.StyledBottomNavBar
 import com.bukukredit.bukukredit.ui.theme.StyledNavTabSpec
 import com.bukukredit.bukukredit.ui.theme.TactileNavItem
+import com.bukukredit.bukukredit.ui.theme.rememberSmoothVerticalFlingBehavior
 import com.bukukredit.bukukredit.util.MasterSecurityPreferences
 
 enum class SuperAdminTab(val label: String, val icon: ImageVector) {
     OVERVIEW("Ringkas", Icons.Rounded.Dashboard),
     USERS("User", Icons.Rounded.Group),
-    AI_STUDIO("AI Studio", Icons.Rounded.AutoAwesome),
-    BILLING("Sewa", Icons.Rounded.ReceiptLong),
+    BILLING("Sewa", Icons.AutoMirrored.Rounded.ReceiptLong),
     BROADCAST("Siaran", Icons.Rounded.Campaign),
     CONTROLS("Kontrol", Icons.Rounded.Security)
 }
@@ -160,9 +161,10 @@ fun SuperAdminModeScreen(
     onBulkDeactivateExpired: () -> Unit,
     onSendExpiryReminders: (Int) -> Unit,
     onSaveBillingConfig: (String, String, String, String, String, Long, String, String, () -> Unit) -> Unit,
-    onApproveRequest: (SuperUserRegistrationRequest, Int?) -> Unit,
-    onRejectRequest: (SuperUserRegistrationRequest) -> Unit,
+    onApproveRequest: (SuperUserRegistrationRequest, SuperUserApprovalConfig) -> Unit,
+    onRejectRequest: (SuperUserRegistrationRequest, String) -> Unit,
     onDeleteRequest: (SuperUserRegistrationRequest) -> Unit,
+    onClearProcessedRequests: () -> Unit = {},
     onApproveRenewal: (SuperUserRenewalRequest, Int?) -> Unit,
     onRejectRenewal: (SuperUserRenewalRequest) -> Unit,
     onDeleteRenewal: (SuperUserRenewalRequest) -> Unit,
@@ -174,36 +176,11 @@ fun SuperAdminModeScreen(
     onToggleAppUpdateActive: (AppUpdateRelease, Boolean) -> Unit,
     onToggleAppUpdateMandatory: (AppUpdateRelease, Boolean) -> Unit,
     onDeleteAppUpdate: (AppUpdateRelease) -> Unit,
-    onPublishOnlinePortalApk: (String, Int, String, Long, String, String, Boolean, (OnlinePortalApkRelease) -> Unit) -> Unit,
-    onToggleOnlinePortalApkActive: (OnlinePortalApkRelease, Boolean) -> Unit,
-    onResolvedOnlinePortalApkSize: (String, Long) -> Unit,
-    onDeleteOnlinePortalApk: (OnlinePortalApkRelease) -> Unit,
     onMessage: (String) -> Unit,
     onChangeMasterPassword: (String, String, (Boolean, String) -> Unit) -> Unit,
     onConfigureMasterPin: (Boolean, String?, (Boolean, String) -> Unit) -> Unit,
     onUpdateSecurityToggles: (Boolean, Int, Boolean) -> Unit,
-    onClearAuditLog: () -> Unit,
-    onUpdateSuperUserAiFeatures: (SuperUserLicense, List<String>, () -> Unit) -> Unit = { _, _, _ -> },
-    onBulkUpdateSuperUserAiFeatures: (List<String>, Boolean, () -> Unit) -> Unit = { _, _, _ -> },
-    onUpdateSuperUserFirebaseAppCheckToken: (SuperUserLicense, String, () -> Unit) -> Unit = { _, _, _ -> },
-    onBulkUpdateSuperUserFirebaseAppCheckToken: (String, Boolean, () -> Unit) -> Unit = { _, _, _ -> },
-    onOpenAiBusinessHub: (AiBusinessHubTab) -> Unit = {},
-    onOpenAiUxStudio: (AiUxStudioTab) -> Unit = {},
-    onOpenHeatCalendar: () -> Unit = {},
-    onOpenPasteWaTransaction: () -> Unit = {},
-    onOpenPhotoToForm: () -> Unit = {},
-    onToggleHideBalances: (Boolean) -> Unit = {},
-    onApplyAppearance: (com.bukukredit.bukukredit.data.preferences.AppAppearancePreferences) -> Unit = {},
-    onRunLocalSelfHeal: () -> com.bukukredit.bukukredit.service.SelfHealCheckResult = {
-        com.bukukredit.bukukredit.service.AppIntelligenceGuardian.runSelfHealingDiagnostics(null, false, {}, {})
-    },
-    onConfigureTransactionPin: (
-        enable: Boolean,
-        newPin: String?,
-        requireForSensitive: Boolean,
-        onResult: (Boolean, String) -> Unit
-    ) -> Unit = { _, _, _, cb -> cb(false, "") },
-    onToggleFullScreenAntiScreenshot: (Boolean) -> Unit = {}
+    onClearAuditLog: () -> Unit
 ) {
     // Hard fail-closed guard: Mode Super Admin is EXCLUSIVELY for Super User Utama
     if (!data.isMasterGoogleOwner || data.currentRole != WorkspaceRole.SUPER_USER) {
@@ -214,7 +191,6 @@ fun SuperAdminModeScreen(
     val tabs = SuperAdminTab.entries
     var currentTab by rememberSaveable(initialTab) { mutableStateOf(initialTab) }
     var openAddUserOnSwitch by remember { mutableStateOf(false) }
-    var preselectedAiLicenseId by remember { mutableStateOf<String?>(null) }
 
     val appearance = LocalAppAppearance.current
     val haptic = LocalHapticFeedback.current
@@ -403,6 +379,8 @@ fun SuperAdminModeScreen(
                             },
                             onGoToTab = { selectAdminTab(it) },
                             onSwitchToAppMode = onSwitchToAppMode,
+                            onApproveRequest = onApproveRequest,
+                            onRejectRequest = onRejectRequest,
                             onExtendDays = { lic, days -> onExtendDays(lic, days) {} },
                             onSendExpiryReminders = onSendExpiryReminders,
                             onOpenDirectChat = { email -> onOpenChat(email) }
@@ -423,38 +401,8 @@ fun SuperAdminModeScreen(
                             onBulkDeactivateExpired = onBulkDeactivateExpired,
                             onSendExpiryReminders = onSendExpiryReminders,
                             onOpenDirectChat = { email -> onOpenChat(email) },
-                            onOpenAiAccessForLicense = { lic ->
-                                preselectedAiLicenseId = lic.id
-                                selectAdminTab(SuperAdminTab.AI_STUDIO)
-                            },
                             openAddDialogInitially = openAddUserOnSwitch,
                             onConsumedOpenAdd = { openAddUserOnSwitch = false }
-                        )
-
-                        SuperAdminTab.AI_STUDIO -> SuperAdminAiAccessStudioTab(
-                            data = data,
-                            appearancePrefs = appearance,
-                            masterSecurityPrefs = masterSecurityPrefs,
-                            isMutating = isMutating,
-                            preselectedLicenseId = preselectedAiLicenseId,
-                            onConsumedPreselectedLicense = { preselectedAiLicenseId = null },
-                            onUpdateSuperUserAiFeatures = onUpdateSuperUserAiFeatures,
-                            onBulkUpdateSuperUserAiFeatures = onBulkUpdateSuperUserAiFeatures,
-                            onUpdateSuperUserFirebaseAppCheckToken = onUpdateSuperUserFirebaseAppCheckToken,
-                            onBulkUpdateSuperUserFirebaseAppCheckToken = onBulkUpdateSuperUserFirebaseAppCheckToken,
-                            onOpenAiBusinessHub = onOpenAiBusinessHub,
-                            onOpenAiUxStudio = onOpenAiUxStudio,
-                            onOpenHeatCalendar = onOpenHeatCalendar,
-                            onOpenPasteWaTransaction = onOpenPasteWaTransaction,
-                            onOpenPhotoToForm = onOpenPhotoToForm,
-                            onToggleHideBalances = onToggleHideBalances,
-                            onApplyAppearance = onApplyAppearance,
-                            onRunLocalSelfHeal = onRunLocalSelfHeal,
-                            onConfigureTransactionPin = onConfigureTransactionPin,
-                            onToggleFullScreenAntiScreenshot = onToggleFullScreenAntiScreenshot,
-                            onOpenChat = onOpenChat,
-                            onExitToWorkspace = onExitSuperAdmin,
-                            onMessage = onMessage
                         )
 
                         SuperAdminTab.BILLING -> SuperAdminBillingAndRequestsTab(
@@ -468,6 +416,7 @@ fun SuperAdminModeScreen(
                             onApproveRequest = onApproveRequest,
                             onRejectRequest = onRejectRequest,
                             onDeleteRequest = onDeleteRequest,
+                            onClearProcessedRequests = onClearProcessedRequests,
                             onApproveRenewal = onApproveRenewal,
                             onRejectRenewal = onRejectRenewal,
                             onDeleteRenewal = onDeleteRenewal,
@@ -490,7 +439,6 @@ fun SuperAdminModeScreen(
                             billingConfig = data.superUserBillingConfig,
                             masterSecurityPrefs = masterSecurityPrefs,
                             appUpdateReleases = data.appUpdateReleases,
-                            onlinePortalApkReleases = data.onlinePortalApkReleases,
                             isMutating = isMutating,
                             onSaveGlobalControls = onSaveGlobalControls,
                             onSaveAutoReply = onSaveAutoReply,
@@ -498,10 +446,6 @@ fun SuperAdminModeScreen(
                             onToggleAppUpdateActive = onToggleAppUpdateActive,
                             onToggleAppUpdateMandatory = onToggleAppUpdateMandatory,
                             onDeleteAppUpdate = onDeleteAppUpdate,
-                            onPublishOnlinePortalApk = onPublishOnlinePortalApk,
-                            onToggleOnlinePortalApkActive = onToggleOnlinePortalApkActive,
-                            onResolvedOnlinePortalApkSize = onResolvedOnlinePortalApkSize,
-                            onDeleteOnlinePortalApk = onDeleteOnlinePortalApk,
                             onMessage = onMessage,
                             onChangeMasterPassword = onChangeMasterPassword,
                             onConfigureMasterPin = onConfigureMasterPin,
@@ -524,6 +468,8 @@ private fun SuperAdminOverviewTab(
     onGoToUsersAdd: () -> Unit,
     onGoToTab: (SuperAdminTab) -> Unit,
     onSwitchToAppMode: (AppOperatingMode) -> Unit,
+    onApproveRequest: (SuperUserRegistrationRequest, SuperUserApprovalConfig) -> Unit,
+    onRejectRequest: (SuperUserRegistrationRequest, String) -> Unit,
     onExtendDays: (SuperUserLicense, Int) -> Unit,
     onSendExpiryReminders: (Int) -> Unit,
     onOpenDirectChat: (String) -> Unit
@@ -546,13 +492,17 @@ private fun SuperAdminOverviewTab(
             .sumOf { it.amountPaid }
     }
     val maintenanceOn = data.superUserBillingConfig?.maintenanceMode == true
+    val listState = rememberLazyListState()
+    BindScrollPerformanceGate(listState)
 
     LazyColumn(
+        state = listState,
         modifier = Modifier
             .fillMaxSize()
             .testTag("super_admin_overview_list"),
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 26.dp, bottom = 18.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+        flingBehavior = rememberSmoothVerticalFlingBehavior()
     ) {
         // Executive Hero Header Card
         item(key = "overview_hero") {
@@ -749,7 +699,7 @@ private fun SuperAdminOverviewTab(
                             onClick = { onGoToTab(SuperAdminTab.BILLING) },
                             modifier = Modifier.weight(1f)
                         ) {
-                            Icon(Icons.Rounded.ReceiptLong, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Icon(Icons.AutoMirrored.Rounded.ReceiptLong, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(4.dp))
                             Text("Sewa & Tarif")
                         }
@@ -761,20 +711,6 @@ private fun SuperAdminOverviewTab(
                             Spacer(Modifier.width(4.dp))
                             Text("Kontrol Global")
                         }
-                    }
-                    Button(
-                        onClick = { onGoToTab(SuperAdminTab.AI_STUDIO) },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(48.dp)
-                            .testTag("sa_overview_ai_studio")
-                    ) {
-                        Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text(
-                            text = "AI Studio • Izin Akses & ${com.bukukredit.bukukredit.data.model.AiManagedFeature.entries.size} Fitur AI",
-                            fontWeight = FontWeight.Bold
-                        )
                     }
                     FilledTonalButton(
                         onClick = { onGoToTab(SuperAdminTab.CONTROLS) },
@@ -795,8 +731,20 @@ private fun SuperAdminOverviewTab(
             }
         }
 
-        // Pending Alert Banner if any registrations/renewals await review
-        if (pendingQueueCount > 0) {
+        // Actionable pending Super User registrations card (approve/configure/reject directly)
+        if (data.pendingSuperUserRequests.isNotEmpty()) {
+            item(key = "overview_pending_registrations_card") {
+                MasterSuperUserRequestNotificationCard(
+                    requests = data.pendingSuperUserRequests,
+                    onApproveWithConfig = onApproveRequest,
+                    onRejectWithReason = onRejectRequest,
+                    onOpenSuperAdminQueue = { onGoToTab(SuperAdminTab.BILLING) }
+                )
+            }
+        }
+
+        // Pending Renewal Banner if any renewals await review
+        if (data.pendingSuperUserRenewals.isNotEmpty()) {
             item(key = "overview_pending_banner") {
                 Card(
                     onClick = { onGoToTab(SuperAdminTab.BILLING) },
@@ -817,13 +765,13 @@ private fun SuperAdminOverviewTab(
                             Icon(Icons.Rounded.Warning, contentDescription = null, tint = MaterialTheme.colorScheme.error)
                             Column {
                                 Text(
-                                    "$pendingQueueCount Pengajuan Menunggu Persetujuan",
+                                    "${data.pendingSuperUserRenewals.size} Bukti Perpanjangan Sewa Menunggu",
                                     style = MaterialTheme.typography.titleSmall,
                                     fontWeight = FontWeight.Bold,
                                     color = MaterialTheme.colorScheme.onErrorContainer
                                 )
                                 Text(
-                                    "${data.pendingSuperUserRequests.size} pendaftaran baru • ${data.pendingSuperUserRenewals.size} bukti transfer sewa",
+                                    "Ketuk untuk memeriksa bukti transfer & memperpanjang masa aktif",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onErrorContainer
                                 )

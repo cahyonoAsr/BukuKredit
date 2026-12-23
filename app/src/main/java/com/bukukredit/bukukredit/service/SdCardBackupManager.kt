@@ -688,8 +688,8 @@ class SdCardBackupManager(private val context: Context) {
         if (existingUri != null && existingSize == photo.bytes.size.toLong()) {
             return true
         }
-        if (existingUri != null) {
-            runCatching { resolver.delete(existingUri!!, null, null) }
+        existingUri?.let { uriToDelete ->
+            runCatching { resolver.delete(uriToDelete, null, null) }
         }
 
         val values = ContentValues().apply {

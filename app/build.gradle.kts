@@ -16,8 +16,8 @@ android {
     applicationId = "com.bukukredit.bukukredit"
     minSdk = 24
     targetSdk = 36
-    versionCode = 41
-    versionName = "2.32.0"
+    versionCode = 47
+    versionName = "2.37.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
@@ -54,6 +54,11 @@ android {
       // Do not remove or modify this signingConfig assignment. It is necessary for Android apps in
       // AI Studio.
       signingConfig = signingConfigs.getByName("debugConfig")
+    }
+    create("r8") {
+      initWith(getByName("release"))
+      signingConfig = signingConfigs.getByName("debugConfig")
+      matchingFallbacks += listOf("release", "debug")
     }
   }
   androidResources {
@@ -131,15 +136,12 @@ dependencies {
   // implementation(libs.androidx.room.runtime)
   // implementation(libs.coil.compose)
   // implementation(libs.converter.moshi)
-  implementation(libs.firebase.ai)
   implementation(libs.firebase.firestore)
   implementation(libs.firebase.auth)
   implementation(libs.firebase.config)
   implementation(libs.firebase.messaging)
   implementation(libs.androidx.biometric)
   implementation(libs.androidx.fragment.ktx)
-  // implementation(libs.mlkit.text.recognition) // Diganti ke versi Unbundled Play Services (-10 MB APK)
-  implementation(libs.play.services.mlkit.text.recognition)
   implementation(libs.androidx.profileinstaller)
   implementation(libs.androidx.credentials)
   implementation(libs.androidx.credentials.play.services)

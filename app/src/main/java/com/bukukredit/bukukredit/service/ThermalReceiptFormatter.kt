@@ -191,9 +191,9 @@ object ThermalReceiptFormatter {
             sb.appendLine("Petugas      : ${entry.recordedByName}")
         }
 
-        val hasAnyBillingVisible = entry.creditId.isNotBlank() && relatedCredit != null &&
+        val showBillingSection = entry.creditId.isNotBlank() &&
             receiptPrefs.hasAnyVisibleInSection(ReceiptElementSection.BILLING)
-        if (hasAnyBillingVisible && relatedCredit != null) {
+        if (showBillingSection && relatedCredit != null) {
             val totalPaidToHere = (relatedCredit.totalPrice - entry.remainingAfterPayment)
                 .coerceIn(0L, relatedCredit.totalPrice)
             sb.appendLine(divider)

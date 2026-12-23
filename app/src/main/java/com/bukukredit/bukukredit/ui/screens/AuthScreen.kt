@@ -18,9 +18,11 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AccountCircle
+import androidx.compose.material.icons.rounded.AdminPanelSettings
 import androidx.compose.material.icons.rounded.Backup
 import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.NotificationsActive
@@ -33,6 +35,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -59,12 +62,15 @@ import androidx.credentials.CredentialManager
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.lifecycleScope
 import com.bukukredit.bukukredit.data.firebase.AuthManager
+import com.bukukredit.bukukredit.ui.theme.BindScrollPerformanceGate
+import com.bukukredit.bukukredit.ui.theme.rememberSmoothVerticalFlingBehavior
 
 import kotlinx.coroutines.launch
 
 @Composable
 fun AuthScreen(
     onBeforeGoogleSignIn: suspend () -> Unit = {},
+    onContinueAsMasterSuperUser: (() -> Unit)? = null,
     onAuthSuccess: () -> Unit
 ) {
     val context = LocalContext.current
@@ -72,6 +78,8 @@ fun AuthScreen(
     val credentialManager = remember(context) { CredentialManager.create(context) }
     var isLoading by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
+    val scrollState = rememberScrollState()
+    BindScrollPerformanceGate(scrollState)
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
@@ -81,7 +89,10 @@ fun AuthScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
-                .verticalScroll(rememberScrollState()),
+                .verticalScroll(
+                    state = scrollState,
+                    flingBehavior = rememberSmoothVerticalFlingBehavior()
+                ),
             contentAlignment = Alignment.Center
         ) {
             Column(
@@ -178,12 +189,14 @@ fun AuthScreen(
                             .fillMaxWidth()
                             .padding(bottom = 12.dp)
                     ) {
-                        Text(
-                            text = errorMessage!!,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onErrorContainer,
-                            modifier = Modifier.padding(14.dp)
-                        )
+                        SelectionContainer {
+                            Text(
+                                text = errorMessage!!,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                                modifier = Modifier.padding(14.dp)
+                            )
+                        }
                     }
                 }
 
@@ -240,6 +253,36 @@ fun AuthScreen(
                         Spacer(modifier = Modifier.width(10.dp))
                         Text(
                             text = "Masuk dengan Google",
+                            style = MaterialTheme.typography.labelLarge
+                        )
+                    }
+                }
+
+                if (onContinueAsMasterSuperUser != null) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    OutlinedButton(
+                        onClick = {
+                            errorMessage = null
+                            lifecycleScope.launch {
+                                onBeforeGoogleSignIn()
+                                onContinueAsMasterSuperUser()
+                            }
+                        },
+                        enabled = !isLoading,
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(52.dp)
+                            .testTag("master_super_user_direct_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.AdminPanelSettings,
+                            contentDescription = null,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "Masuk Super User Utama (saputragadel@gmail.com)",
                             style = MaterialTheme.typography.labelLarge
                         )
                     }

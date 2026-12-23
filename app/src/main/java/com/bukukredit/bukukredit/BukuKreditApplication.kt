@@ -4,8 +4,6 @@ import android.app.Application
 import android.content.ComponentCallbacks2
 import com.bukukredit.bukukredit.data.firebase.LocalFirstDeltaSyncEngine
 import com.bukukredit.bukukredit.data.preferences.MmkvEngine
-import com.bukukredit.bukukredit.data.sqlite.BukuKreditSevenLayerEngine
-import com.bukukredit.bukukredit.data.sqlite.BukuKreditSqliteVault
 import com.bukukredit.bukukredit.service.AppIntelligenceGuardian
 import com.bukukredit.bukukredit.service.GlobalCrashRecoveryManager
 import com.bukukredit.bukukredit.service.OfflineAiConnectivity
@@ -19,21 +17,19 @@ class BukuKreditApplication : Application() {
         super.onCreate()
         // Install Application-level Global Exception Handler + Crash-Loop Auto-Recovery immediately
         GlobalCrashRecoveryManager.install(this)
-        // Initialize Tencent MMKV (memory-mapped native storage) before any UI/Preferences reads (<1ms)
+        // Database #2: Tencent MMKV (memory-mapped native local storage); Database #1 is Cloud Firestore
         MmkvEngine.initialize(this)
         LocalFirstDeltaSyncEngine.initialize(this)
         OfflineAiConnectivity.init(this)
         // NOTE: Do NOT initialize Firebase or App Check here!
         // MainActivity.onCreate() must run configureAppCheck(this, intent) first
         // so the FIREBASE_APPCHECK_DEBUG_TOKEN launch intent extra is committed
-        // before any Firebase SDK component (Auth, Firestore, AI Logic) initializes.
-        // Defer non-critical notification channel & alarm setup off the Main Thread for instant cold start.
+        // before any Firebase SDK component (Auth, Firestore) initializes.
         val appCtx = applicationContext
         val initExecutor = Executors.newSingleThreadExecutor()
         try {
             initExecutor.execute {
                 runCatching { CustomerMediaUtils.bindPersistentCacheDirs(appCtx) }
-                runCatching { BukuKreditSqliteVault.initializeAsync(appCtx) }
                 runCatching { ReminderNotificationHelper.ensureChannel(appCtx) }
                 runCatching {
                     if (SuperUserNotificationStateStore.isBackgroundAlertsEnabled(appCtx)) {
@@ -50,8 +46,7 @@ class BukuKreditApplication : Application() {
         super.onTrimMemory(level)
         runCatching {
             CustomerMediaUtils.trimRamImageCache(level)
-            if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
-                BukuKreditSevenLayerEngine.trimVolatilePrefixBucketsOnLowMemory()
+            if (level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {
                 AppIntelligenceGuardian.sampleMemoryAndPeakGuard(applicationContext, forceOptimize = true)
             }
         }
@@ -61,7 +56,6 @@ class BukuKreditApplication : Application() {
         super.onLowMemory()
         runCatching {
             CustomerMediaUtils.clearRamImageCache()
-            BukuKreditSevenLayerEngine.trimVolatilePrefixBucketsOnLowMemory()
             AppIntelligenceGuardian.sampleMemoryAndPeakGuard(applicationContext, forceOptimize = true)
         }
     }

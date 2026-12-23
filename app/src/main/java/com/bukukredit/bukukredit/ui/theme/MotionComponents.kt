@@ -118,9 +118,7 @@ import com.bukukredit.bukukredit.data.preferences.CardStylePreset
 import com.bukukredit.bukukredit.data.preferences.FrameColorPreset
 import com.bukukredit.bukukredit.data.preferences.FramePressEffectPreset
 import com.bukukredit.bukukredit.data.preferences.FrameStylePreset
-import com.bukukredit.bukukredit.data.preferences.GestureScrollRuntime
 import com.bukukredit.bukukredit.data.preferences.GlassMaterialStyle
-import com.bukukredit.bukukredit.data.preferences.LocalGestureScrollPreferences
 import com.bukukredit.bukukredit.data.preferences.NavIndicatorStylePreset
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -174,9 +172,7 @@ object ScrollPerformanceGate {
 
     internal fun onScrollStarted() {
         if (activeScrollCount.incrementAndGet() > 0) {
-            if (GestureScrollRuntime.current.shaderFreezeDuringScroll) {
-                isActivelyScrolling = true
-            }
+            isActivelyScrolling = true
             DisplayRefreshCoordinator.pulseInteractionBoost()
         }
     }
@@ -202,11 +198,11 @@ object TabTransitionGate {
 
 /**
  * Adaptive High Refresh Rate (LTPO / VRR) coordinator:
- * Requests full 90/120Hz display refresh instantly on any touch, scroll, fling, or screen transition,
- * and honors the user's [GestureScrollPreferences.touchBoostHoldMs] and [GestureScrollPreferences.framePacingMode].
+ * Requests full 90/120Hz display refresh instantly on any touch, scroll, fling, or screen transition.
  */
 object DisplayRefreshCoordinator {
     const val BOOST_WINDOW_MS = 1_100L
+    private const val BOOST_COALESCE_MS = 90L
     private val lastInteractionUptimeMs = AtomicLong(0L)
     private val _interactionTick = MutableStateFlow(0L)
     val interactionTick: StateFlow<Long> = _interactionTick.asStateFlow()
@@ -217,31 +213,28 @@ object DisplayRefreshCoordinator {
         }
         val now = SystemClock.uptimeMillis()
         val prev = lastInteractionUptimeMs.get()
-        val coalesceMs = GestureScrollRuntime.current.framePacingMode.boostCoalesceMs
-        if (now - prev >= coalesceMs) {
+        if (now - prev >= BOOST_COALESCE_MS) {
             lastInteractionUptimeMs.set(now)
             _interactionTick.value = now
         }
     }
 
     fun remainingBoostMillis(): Long {
-        val holdWindow = GestureScrollRuntime.current.touchBoostHoldMs.coerceIn(300L, 3000L)
         val elapsed = SystemClock.uptimeMillis() - lastInteractionUptimeMs.get()
-        return (holdWindow - elapsed).coerceAtLeast(0L)
+        return (BOOST_WINDOW_MS - elapsed).coerceAtLeast(0L)
     }
 }
 
 /**
- * Tracks a [LazyListState]'s scroll activity and notifies [ScrollPerformanceGate] with the user's
- * configured [GestureScrollPreferences.scrollSettleCooldownMs] margin so rapid consecutive swipes
- * stay completely stutter-free.
+ * Tracks a [LazyListState]'s scroll activity and notifies [ScrollPerformanceGate]
+ * so rapid consecutive swipes stay completely stutter-free.
  */
 @Composable
 fun BindScrollPerformanceGate(listState: LazyListState) {
     var reportedActive by remember(listState) { mutableStateOf(false) }
-    val settleCooldownMs = LocalGestureScrollPreferences.current.scrollSettleCooldownMs.coerceIn(40L, 260L)
+    val settleCooldownMs = 90L
 
-    LaunchedEffect(listState, settleCooldownMs) {
+    LaunchedEffect(listState) {
         snapshotFlow { listState.isScrollInProgress }
             .distinctUntilChanged()
             .collect { scrolling ->
@@ -273,9 +266,9 @@ fun BindScrollPerformanceGate(listState: LazyListState) {
 @Composable
 fun BindScrollPerformanceGate(scrollState: ScrollState) {
     var reportedActive by remember(scrollState) { mutableStateOf(false) }
-    val settleCooldownMs = LocalGestureScrollPreferences.current.scrollSettleCooldownMs.coerceIn(40L, 260L)
+    val settleCooldownMs = 90L
 
-    LaunchedEffect(scrollState, settleCooldownMs) {
+    LaunchedEffect(scrollState) {
         snapshotFlow { scrollState.isScrollInProgress }
             .distinctUntilChanged()
             .collect { scrolling ->
@@ -1296,6 +1289,11 @@ fun HeroShimmerOverlay(
                     }.first { !it }
                     continue
                 }
+                if (com.bukukredit.bukukredit.service.AdaptivePerformanceAiEngine.shouldPauseAmbientMotion()) {
+                    lastStepUptimeMs = 0L
+                    delay(1_000L)
+                    continue
+                }
                 val currentProgress = progressState.floatValue
                 if (currentProgress < 0.08f || currentProgress > 0.92f) {
                     val restMs = ((cycleMs * 0.16f).toLong()).coerceIn(300L, 1_300L)
@@ -1304,9 +1302,9 @@ fun HeroShimmerOverlay(
                     lastStepUptimeMs = SystemClock.uptimeMillis()
                     continue
                 }
-                if (powerManager?.isPowerSaveMode == true) {
-                    delay(24L)
-                }
+                // Pace subtle shimmer sweep at ~30fps (or ~18fps in OS Power Save) to save GPU & battery
+                val shimmerStepMs = if (powerManager?.isPowerSaveMode == true) 56L else 33L
+                delay(shimmerStepMs)
                 withFrameNanos {
                     val nowMs = SystemClock.uptimeMillis()
                     if (lastStepUptimeMs != 0L) {
@@ -2404,7 +2402,7 @@ fun Modifier.tactilePressScale(): Modifier = composed {
                     val down = awaitFirstDown(requireUnconsumed = false)
                     val downPos = down.position
                     val downTimeMs = SystemClock.uptimeMillis()
-                    val guardMs = GestureScrollRuntime.current.prePressScrollGuardMs.coerceIn(18L, 95L)
+                    val guardMs = 28L
                     var triggeredPress = false
                     var dragging = false
                     var lifted = false
@@ -2571,28 +2569,18 @@ fun cardElevationForAppearance(appearance: AppAppearancePreferences): CardElevat
 
 /**
  * Low-friction, high-momentum vertical [FlingBehavior] calibrated for effortless 60/120Hz
- * up-and-down list gliding (matching WhatsApp's native chat list momentum feel).
+ * up-and-down list gliding (identical across Akun, Beranda, Kredit, Data, and Laporan).
  */
 @Composable
 fun rememberSmoothVerticalFlingBehavior(): FlingBehavior {
-    val gesturePrefs = LocalGestureScrollPreferences.current
     val density = LocalDensity.current
-    return remember(
-        gesturePrefs.scrollFrictionMultiplier,
-        gesturePrefs.scrollVelocityBoost,
-        gesturePrefs.maxFlingVelocityDpPerSec,
-        gesturePrefs.microMomentumPreserve,
-        density.density
-    ) {
-        val friction = gesturePrefs.scrollFrictionMultiplier.coerceIn(0.35f, 1.35f)
-        val velocityBoost = gesturePrefs.scrollVelocityBoost.coerceIn(0.80f, 1.65f)
-        val maxVelPx = with(density) {
-            gesturePrefs.maxFlingVelocityDpPerSec.coerceIn(4000f, 32000f).dp.toPx()
-        }
-        val preserveMomentum = gesturePrefs.microMomentumPreserve
+    return remember(density.density) {
+        val friction = 0.58f
+        val velocityBoost = 1.15f
+        val maxVelPx = with(density) { 18000f.dp.toPx() }
         val decaySpec = exponentialDecay<Float>(
             frictionMultiplier = friction,
-            absVelocityThreshold = 0.5f
+            absVelocityThreshold = 0.35f
         )
         var lastFlingEndMs = 0L
         var lastResidualVelocity = 0f
@@ -2603,15 +2591,14 @@ fun rememberSmoothVerticalFlingBehavior(): FlingBehavior {
                 DisplayRefreshCoordinator.pulseInteractionBoost()
                 val nowMs = SystemClock.uptimeMillis()
                 val carryMomentum = if (
-                    preserveMomentum &&
-                    (nowMs - lastFlingEndMs) < 280L &&
+                    (nowMs - lastFlingEndMs) < 260L &&
                     (initialVelocity * lastResidualVelocity) > 0f
                 ) {
-                    lastResidualVelocity * 0.25f
+                    lastResidualVelocity * 0.22f
                 } else {
                     0f
                 }
-                val rawBoosted = if (initialVelocity.absoluteValue > 340f) {
+                val rawBoosted = if (initialVelocity.absoluteValue > 320f) {
                     (initialVelocity * velocityBoost) + carryMomentum
                 } else {
                     initialVelocity
@@ -2619,18 +2606,29 @@ fun rememberSmoothVerticalFlingBehavior(): FlingBehavior {
                 val boostedVelocity = rawBoosted.coerceIn(-maxVelPx, maxVelPx)
                 var velocityLeft = boostedVelocity
                 var lastValue = 0f
-                AnimationState(
-                    initialValue = 0f,
-                    initialVelocity = boostedVelocity
-                ).animateDecay(decaySpec) {
-                    val delta = value - lastValue
-                    val consumed = scrollBy(delta)
-                    lastValue = value
-                    velocityLeft = this.velocity
-                    lastResidualVelocity = this.velocity
-                    lastFlingEndMs = SystemClock.uptimeMillis()
-                    if ((delta - consumed).absoluteValue > 0.5f) {
-                        this.cancelAnimation()
+                var completedNaturally = false
+                try {
+                    AnimationState(
+                        initialValue = 0f,
+                        initialVelocity = boostedVelocity
+                    ).animateDecay(decaySpec) {
+                        val delta = value - lastValue
+                        val consumed = scrollBy(delta)
+                        lastValue = value
+                        velocityLeft = this.velocity
+                        lastResidualVelocity = this.velocity
+                        lastFlingEndMs = SystemClock.uptimeMillis()
+                        if ((delta - consumed).absoluteValue > 0.5f) {
+                            lastResidualVelocity = 0f
+                            this.cancelAnimation()
+                        }
+                    }
+                    completedNaturally = true
+                } finally {
+                    if (!completedNaturally) {
+                        // User tapped or grabbed the list mid-fling: discard residual momentum cleanly
+                        lastResidualVelocity = 0f
+                        lastFlingEndMs = 0L
                     }
                 }
                 return velocityLeft

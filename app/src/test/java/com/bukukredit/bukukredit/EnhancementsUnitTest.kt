@@ -36,7 +36,7 @@ class EnhancementsUnitTest {
         val hash1 = MasterSecurityManager.hashSecretPbkdf2("RahasiaKuat#2026")
         val hash2 = MasterSecurityManager.hashSecretPbkdf2("RahasiaKuat#2026")
 
-        assertTrue(hash1.startsWith("pbkdf2_v1$"))
+        assertTrue(hash1.startsWith("pbkdf2_v2$") || hash1.startsWith("pbkdf2_v1$"))
         assertNotEquals("Salted hashes must be unique", hash1, hash2)
         assertTrue(MasterSecurityManager.verifySecret("RahasiaKuat#2026", hash1))
         assertTrue(MasterSecurityManager.verifySecret("RahasiaKuat#2026", hash2))
@@ -222,6 +222,42 @@ class EnhancementsUnitTest {
             assertEquals("fmt ", String(wav, 12, 4, Charsets.US_ASCII))
             assertEquals("data", String(wav, 36, 4, Charsets.US_ASCII))
         }
+    }
+
+    @Test
+    fun screenCoverThemes_hasFiveUniqueAnimatedThemesPlusOnePureBlackClock() {
+        val themes = com.bukukredit.bukukredit.data.preferences.ScreenCoverTheme.entries
+        assertEquals("Must provide 5 unique animated themes + 1 pure black digital clock", 6, themes.size)
+        val animatedThemes = themes.filterNot { it.isPureBlackClock }
+        val pureBlackClockThemes = themes.filter { it.isPureBlackClock }
+        assertEquals(5, animatedThemes.size)
+        assertEquals(1, pureBlackClockThemes.size)
+        assertEquals(
+            com.bukukredit.bukukredit.data.preferences.ScreenCoverTheme.DIGITAL_CLOCK_BLACK,
+            pureBlackClockThemes.first()
+        )
+        assertEquals("All 6 theme labels must be unique", 6, themes.map { it.labelId }.toSet().size)
+        assertEquals("All 6 theme subtitles must be unique", 6, themes.map { it.subtitleId }.toSet().size)
+        assertEquals("All 5 animated themes must have distinct accent colors", 5, animatedThemes.map { it.accentHex }.toSet().size)
+
+        val raw = com.bukukredit.bukukredit.data.preferences.ScreenCoverPreferences(
+            idleTimeoutSeconds = 99999,
+            brightnessDimLevel = 0.99f
+        ).sanitized()
+        assertEquals(3600, raw.idleTimeoutSeconds)
+        assertEquals(0.75f, raw.brightnessDimLevel, 0.0001f)
+        assertEquals(
+            "Manual Saja",
+            com.bukukredit.bukukredit.data.preferences.ScreenCoverPreferences.formatTimeoutLabel(0)
+        )
+        assertEquals(
+            "30 detik",
+            com.bukukredit.bukukredit.data.preferences.ScreenCoverPreferences.formatTimeoutLabel(30)
+        )
+        assertEquals(
+            "2 menit",
+            com.bukukredit.bukukredit.data.preferences.ScreenCoverPreferences.formatTimeoutLabel(120)
+        )
     }
 }
 

@@ -126,8 +126,7 @@ object CustomerIdentityValidator {
         staffAccounts: List<StaffAccount>,
         members: List<WorkspaceMember>,
         invites: List<WorkspaceInvite>,
-        allCustomers: List<Customer>,
-        portalAccounts: List<CustomerPortalAccount> = emptyList()
+        allCustomers: List<Customer>
     ): List<RegisteredIdentityEntry> {
         val entries = ArrayList<RegisteredIdentityEntry>()
 
@@ -351,23 +350,6 @@ object CustomerIdentityValidator {
                 )
             )
         }
-
-        // 10. Active Customer Portal Accounts
-        portalAccounts
-            .filter { it.portalStatusEnum() != CustomerPortalStatus.REMOVED }
-            .forEach { acc ->
-                entries.add(
-                    RegisteredIdentityEntry(
-                        recordId = "portal_acc_${acc.uid}",
-                        role = RegisteredIdentityRole.PELANGGAN_DAN_DEBITUR,
-                        displayName = acc.name,
-                        ktpNumber = acc.ktpNumber,
-                        phone = acc.phone,
-                        email = acc.email,
-                        googleUid = acc.uid
-                    )
-                )
-            }
 
         return entries
     }

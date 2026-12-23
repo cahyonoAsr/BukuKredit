@@ -5,7 +5,6 @@ import com.bukukredit.bukukredit.data.model.AppOperatingMode
 import com.bukukredit.bukukredit.data.model.InstallmentFrequency
 import com.bukukredit.bukukredit.data.model.WorkspaceRole
 import com.bukukredit.bukukredit.service.AppSoundPreferences
-import com.bukukredit.bukukredit.service.InternalMemoryCacheEngine
 import com.bukukredit.bukukredit.service.SoundClip
 import com.bukukredit.bukukredit.service.SoundPackPreset
 import com.bukukredit.bukukredit.util.MasterSecurityManager
@@ -1105,6 +1104,23 @@ class AppCustomizationStore(context: Context) {
 
         // One-time migration to make Gestur AI + Tema AI the active defaults
         const val AI_DEFAULT_SUITE_MIGRATED_V1 = "ai_default_suite_migrated_v1"
+
+        // Full-Screen Animated Cover (Penutup Layar Penuh)
+        const val SCOVER_ENABLED = "scover_enabled"
+        const val SCOVER_THEME = "scover_theme"
+        const val SCOVER_TIMEOUT_SEC = "scover_timeout_sec"
+        const val SCOVER_UNLOCK_MODE = "scover_unlock_mode"
+        const val SCOVER_SPEED = "scover_speed"
+        const val SCOVER_DIM_LEVEL = "scover_dim_level"
+        const val SCOVER_SHOW_CLOCK = "scover_show_clock"
+        const val SCOVER_USE_24H = "scover_use_24h"
+        const val SCOVER_SHOW_SECONDS = "scover_show_seconds"
+        const val SCOVER_SHOW_DATE = "scover_show_date"
+        const val SCOVER_SHOW_BATTERY = "scover_show_battery"
+        const val SCOVER_SHOW_STORE = "scover_show_store"
+        const val SCOVER_REQUIRE_PIN = "scover_require_pin"
+        const val SCOVER_KEEP_AWAKE = "scover_keep_awake"
+        const val SCOVER_HIDE_BARS = "scover_hide_bars"
     }
 
     val appearanceFlow: StateFlow<AppAppearancePreferences>
@@ -1131,11 +1147,8 @@ class AppCustomizationStore(context: Context) {
     val calculatorRatesFlow: StateFlow<CalculatorRatePreferences>
         get() = stateHolder.calculatorRatesState.asStateFlow()
 
-    val themePackageLibraryFlow: StateFlow<ThemePackageLibraryState>
-        get() = stateHolder.themePackageLibraryState.asStateFlow()
-
-    val gestureScrollLibraryFlow: StateFlow<GestureScrollLibraryState>
-        get() = stateHolder.gestureScrollLibraryState.asStateFlow()
+    val screenCoverFlow: StateFlow<ScreenCoverPreferences>
+        get() = stateHolder.screenCoverState.asStateFlow()
 
     suspend fun saveAppearance(prefs: AppAppearancePreferences) {
         val sanitized = writeAppearanceToBucket(kv, prefs)
@@ -1269,385 +1282,6 @@ class AppCustomizationStore(context: Context) {
         saveAppearance(AppAppearancePreferences())
     }
 
-    suspend fun installAndApplyThemePackage(pkg: ThemePackage) {
-        val isGesturAiActive = stateHolder.gestureScrollLibraryState.value.activePresetId == GestureScrollPresetManager.ID_GESTUR_AI
-        val effectivePkg = if (pkg.id == ThemePackageManager.ID_TEMA_AI) {
-            ThemePackageManager.buildHardwareAdaptedTemaAiPackage(
-                context = appContext,
-                isGestureAiActive = isGesturAiActive,
-                basePreferences = stateHolder.appearanceState.value
-            )
-        } else {
-            pkg
-        }
-        saveAppearance(effectivePkg.appearance)
-        saveSoundPreferences(effectivePkg.sound)
-        val library = kv.withLock {
-            kv.write {
-                if (effectivePkg.id !in ThemePackageManager.BUILT_IN_IDS && effectivePkg.id !in CuratedThemePackages.EXTRA_PACKAGE_IDS) {
-                    val existing = ThemePackageManager.decodeCustomPackagesJson(kv.getStringOrNull(Keys.THEME_PKG_CUSTOM_JSON))
-                        .filterNot { it.id == effectivePkg.id }
-                    putString(Keys.THEME_PKG_CUSTOM_JSON, ThemePackageManager.encodeCustomPackagesJson(existing + effectivePkg))
-                }
-                putString(Keys.THEME_PKG_ACTIVE_ID, effectivePkg.id)
-            }
-            readThemePackageLibraryFromBucket(kv, appContext)
-        }
-        stateHolder.themePackageLibraryState.value = library
-        if (isGesturAiActive) {
-            syncGesturAiHardwareAdaptation()
-        }
-    }
-
-    suspend fun uninstallThemePackage(packageId: String) {
-        // Built-in Tema AI, Terang & Gelap CANNOT be deleted
-        if (packageId in ThemePackageManager.BUILT_IN_IDS) return
-
-        var wasActive = false
-        val library = kv.withLock {
-            val currentActive = kv.getString(Keys.THEME_PKG_ACTIVE_ID, ThemePackageManager.ID_TEMA_AI)
-            if (currentActive == packageId) {
-                wasActive = true
-            }
-            kv.write {
-                if (packageId in CuratedThemePackages.EXTRA_PACKAGE_IDS) {
-                    val deleted = kv.getString(Keys.THEME_PKG_PERMANENTLY_DELETED, "")
-                        .split(",")
-                        .map { it.trim() }
-                        .filter { it.isNotEmpty() }
-                        .toMutableSet()
-                    deleted.add(packageId)
-                    putString(Keys.THEME_PKG_PERMANENTLY_DELETED, deleted.joinToString(","))
-                }
-                val remaining = ThemePackageManager.decodeCustomPackagesJson(kv.getStringOrNull(Keys.THEME_PKG_CUSTOM_JSON))
-                    .filterNot { it.id == packageId }
-                putString(Keys.THEME_PKG_CUSTOM_JSON, ThemePackageManager.encodeCustomPackagesJson(remaining))
-
-                if (wasActive) {
-                    putString(Keys.THEME_PKG_ACTIVE_ID, ThemePackageManager.ID_TEMA_AI)
-                }
-            }
-            readThemePackageLibraryFromBucket(kv, appContext)
-        }
-        stateHolder.themePackageLibraryState.value = library
-        if (wasActive) {
-            val isGesturAiActive = stateHolder.gestureScrollLibraryState.value.activePresetId == GestureScrollPresetManager.ID_GESTUR_AI
-            val aiTema = ThemePackageManager.buildHardwareAdaptedTemaAiPackage(
-                context = appContext,
-                isGestureAiActive = isGesturAiActive,
-                basePreferences = stateHolder.appearanceState.value
-            )
-            saveAppearance(aiTema.appearance)
-            saveSoundPreferences(aiTema.sound)
-            if (isGesturAiActive) {
-                syncGesturAiHardwareAdaptation()
-            }
-        }
-    }
-
-    suspend fun deleteAllNonBuiltInThemePackages() {
-        var resetNeeded = false
-        val library = kv.withLock {
-            val currentActive = kv.getString(Keys.THEME_PKG_ACTIVE_ID, ThemePackageManager.ID_TEMA_AI)
-            kv.write {
-                putString(Keys.THEME_PKG_CUSTOM_JSON, "[]")
-                putString(Keys.THEME_PKG_PERMANENTLY_DELETED, CuratedThemePackages.EXTRA_PACKAGE_IDS.joinToString(","))
-                if (currentActive !in ThemePackageManager.BUILT_IN_IDS) {
-                    resetNeeded = true
-                    putString(Keys.THEME_PKG_ACTIVE_ID, ThemePackageManager.ID_TEMA_AI)
-                }
-            }
-            readThemePackageLibraryFromBucket(kv, appContext)
-        }
-        stateHolder.themePackageLibraryState.value = library
-        if (resetNeeded) {
-            val isGesturAiActive = stateHolder.gestureScrollLibraryState.value.activePresetId == GestureScrollPresetManager.ID_GESTUR_AI
-            val aiTema = ThemePackageManager.buildHardwareAdaptedTemaAiPackage(
-                context = appContext,
-                isGestureAiActive = isGesturAiActive,
-                basePreferences = stateHolder.appearanceState.value
-            )
-            saveAppearance(aiTema.appearance)
-            saveSoundPreferences(aiTema.sound)
-            if (isGesturAiActive) {
-                syncGesturAiHardwareAdaptation()
-            }
-        }
-    }
-
-    suspend fun importThemePackage(pkg: ThemePackage, applyImmediately: Boolean = true) {
-        val library = kv.withLock {
-            kv.write {
-                val existing = ThemePackageManager.decodeCustomPackagesJson(kv.getStringOrNull(Keys.THEME_PKG_CUSTOM_JSON))
-                    .filterNot { it.id == pkg.id }
-                putString(Keys.THEME_PKG_CUSTOM_JSON, ThemePackageManager.encodeCustomPackagesJson(existing + pkg))
-                if (applyImmediately) {
-                    putString(Keys.THEME_PKG_ACTIVE_ID, pkg.id)
-                }
-            }
-            readThemePackageLibraryFromBucket(kv, appContext)
-        }
-        stateHolder.themePackageLibraryState.value = library
-        if (applyImmediately) {
-            saveAppearance(pkg.appearance)
-            saveSoundPreferences(pkg.sound)
-        }
-    }
-
-    suspend fun restoreBuiltInThemePackages() {
-        val library = kv.withLock {
-            kv.write { putString(Keys.THEME_PKG_REMOVED_BUILTINS, "") }
-            readThemePackageLibraryFromBucket(kv, appContext)
-        }
-        stateHolder.themePackageLibraryState.value = library
-    }
-
-    suspend fun applyGestureScrollPreset(preset: GestureScrollPreset) {
-        val isTemaAiActive = stateHolder.themePackageLibraryState.value.activePackageId == ThemePackageManager.ID_TEMA_AI
-        val adaptedIfAi = if (preset.id == GestureScrollPresetManager.ID_GESTUR_AI) {
-            GestureScrollPresetManager.buildHardwareAdaptedGesturAiPreset(
-                context = appContext,
-                temaAiSynergyActive = isTemaAiActive
-            ).config
-        } else {
-            preset.config
-        }
-        val sanitizedConfig = GestureScrollPresetManager.sanitizeConfig(adaptedIfAi)
-        val library = kv.withLock {
-            kv.write {
-                if (!preset.isBuiltIn &&
-                    !GestureScrollPresetManager.isPermanentBuiltIn(preset.id) &&
-                    preset.id !in GestureScrollPresetManager.CURATED_49_IDS
-                ) {
-                    val existing = GestureScrollPresetManager.decodeCustomPresetsJson(
-                        kv.getStringOrNull(Keys.GESTURE_PRESET_CUSTOM_JSON)
-                    ).filterNot { it.id == preset.id }
-                    putString(
-                        Keys.GESTURE_PRESET_CUSTOM_JSON,
-                        GestureScrollPresetManager.encodeCustomPresetsJson(existing + preset.copy(config = sanitizedConfig))
-                    )
-                }
-                putString(Keys.GESTURE_PRESET_ACTIVE_ID, preset.id)
-                putString(
-                    Keys.GESTURE_ACTIVE_CONFIG_JSON,
-                    GestureScrollPresetManager.encodeConfig(sanitizedConfig).toString()
-                )
-            }
-            readGestureScrollLibraryFromBucket(kv, appContext)
-        }
-        GestureScrollRuntime.current = library.activeConfig
-        stateHolder.gestureScrollLibraryState.value = library
-        if (isTemaAiActive) {
-            syncTemaAiHardwareAdaptation()
-        }
-    }
-
-    /**
-     * Saat preset spesial "Gestur AI" aktif, kalibrasi ulang seluruh parameter 5-domain
-     * secara otomatis mengikuti kemampuan maksimal hardware HP saat ini (Hz layar, Core CPU, RAM, DPI)
-     * dan membuka profil Sinergi Maksimal saat "Tema AI" juga aktif.
-     */
-    suspend fun syncGesturAiHardwareAdaptation(): GestureScrollPreferences {
-        val isTemaAiActive = stateHolder.themePackageLibraryState.value.activePackageId == ThemePackageManager.ID_TEMA_AI
-        val adaptedPreset = GestureScrollPresetManager.buildHardwareAdaptedGesturAiPreset(
-            context = appContext,
-            temaAiSynergyActive = isTemaAiActive
-        )
-        val sanitized = GestureScrollPresetManager.sanitizeConfig(adaptedPreset.config)
-        val library = kv.withLock {
-            val currentActive = kv.getString(
-                Keys.GESTURE_PRESET_ACTIVE_ID,
-                GestureScrollPresetManager.ID_GESTUR_AI
-            )
-            if (currentActive == GestureScrollPresetManager.ID_GESTUR_AI) {
-                kv.write {
-                    putString(
-                        Keys.GESTURE_ACTIVE_CONFIG_JSON,
-                        GestureScrollPresetManager.encodeConfig(sanitized).toString()
-                    )
-                }
-            }
-            readGestureScrollLibraryFromBucket(kv, appContext)
-        }
-        GestureScrollRuntime.current = library.activeConfig
-        stateHolder.gestureScrollLibraryState.value = library
-        return library.activeConfig
-    }
-
-    /**
-     * Saat preset spesial "Tema AI" aktif, kalibrasi ulang seluruh parameter tampilan & GPU
-     * secara otomatis mengikuti kemampuan maksimal hardware HP dan status sinergi dengan "Gestur AI".
-     */
-    suspend fun syncTemaAiHardwareAdaptation(): AppAppearancePreferences {
-        val isGesturAiActive = stateHolder.gestureScrollLibraryState.value.activePresetId == GestureScrollPresetManager.ID_GESTUR_AI
-        val currentActiveTheme = kv.getString(Keys.THEME_PKG_ACTIVE_ID, ThemePackageManager.ID_TEMA_AI)
-        if (currentActiveTheme == ThemePackageManager.ID_TEMA_AI) {
-            val adaptedPkg = ThemePackageManager.buildHardwareAdaptedTemaAiPackage(
-                context = appContext,
-                isGestureAiActive = isGesturAiActive,
-                basePreferences = stateHolder.appearanceState.value
-            )
-            if (adaptedPkg.appearance != stateHolder.appearanceState.value) {
-                saveAppearance(adaptedPkg.appearance)
-            }
-        }
-        val refreshedLibrary = kv.withLock {
-            readThemePackageLibraryFromBucket(kv, appContext)
-        }
-        stateHolder.themePackageLibraryState.value = refreshedLibrary
-        return stateHolder.appearanceState.value
-    }
-
-    /**
-     * Sinkronisasi terpadu Tahap 3: mengoptimalkan "Tema AI" dan "Gestur AI" secara bersamaan
-     * berdasarkan telemetri hardware nyata agar keduanya bekerja pada performa maksimal, halus & mulus.
-     */
-    suspend fun syncAiPerformanceSynergy() {
-        val activeThemeId = stateHolder.themePackageLibraryState.value.activePackageId
-        val activeGestureId = stateHolder.gestureScrollLibraryState.value.activePresetId
-        if (activeThemeId == ThemePackageManager.ID_TEMA_AI) {
-            syncTemaAiHardwareAdaptation()
-        }
-        if (activeGestureId == GestureScrollPresetManager.ID_GESTUR_AI) {
-            syncGesturAiHardwareAdaptation()
-        }
-    }
-
-    suspend fun saveCustomGestureScrollConfig(config: GestureScrollPreferences) {
-        val sanitized = GestureScrollPresetManager.sanitizeConfig(config)
-        val library = kv.withLock {
-            kv.write {
-                putString(
-                    Keys.GESTURE_ACTIVE_CONFIG_JSON,
-                    GestureScrollPresetManager.encodeConfig(sanitized).toString()
-                )
-            }
-            readGestureScrollLibraryFromBucket(kv, appContext)
-        }
-        GestureScrollRuntime.current = library.activeConfig
-        stateHolder.gestureScrollLibraryState.value = library
-    }
-
-    suspend fun saveNamedCustomGestureScrollPreset(
-        name: String,
-        description: String,
-        config: GestureScrollPreferences
-    ): GestureScrollPreset {
-        val cleanName = name.trim().take(44).ifBlank { "Gestur Kustom" }
-        val cleanDesc = description.trim().take(180).ifBlank {
-            "Preset kustom pengaturan refresh layar, scroll atas-bawah, gestur layar, anti-konflik & navigasi bawah."
-        }
-        val sanitized = GestureScrollPresetManager.sanitizeConfig(config)
-        val newPreset = GestureScrollPreset(
-            id = "custom_gesture_${System.currentTimeMillis()}",
-            name = cleanName,
-            description = cleanDesc,
-            category = GesturePresetCategory.KUSTOM,
-            author = "Kustom Akun",
-            version = "1.0",
-            isBuiltIn = false,
-            accentHex = 0xFF0E7C5B,
-            config = sanitized
-        )
-        applyGestureScrollPreset(newPreset)
-        return newPreset
-    }
-
-    suspend fun deleteGestureScrollPreset(presetId: String) {
-        // "Gestur AI" dan "Gestur Standart" bersifat permanen dan TIDAK BISA dihapus
-        if (GestureScrollPresetManager.isPermanentBuiltIn(presetId)) return
-
-        val library = kv.withLock {
-            val currentActive = kv.getString(
-                Keys.GESTURE_PRESET_ACTIVE_ID,
-                GestureScrollPresetManager.ID_GESTUR_AI
-            )
-            val wasActive = (currentActive == presetId)
-            val isTemaAiActive = kv.getString(Keys.THEME_PKG_ACTIVE_ID, ThemePackageManager.ID_TEMA_AI) == ThemePackageManager.ID_TEMA_AI
-            kv.write {
-                if (presetId in GestureScrollPresetManager.CURATED_49_IDS) {
-                    val deleted = kv.getString(Keys.GESTURE_PRESET_DELETED_IDS, "")
-                        .split(",")
-                        .map { it.trim() }
-                        .filter { it.isNotEmpty() }
-                        .toMutableSet()
-                    deleted.add(presetId)
-                    putString(Keys.GESTURE_PRESET_DELETED_IDS, deleted.joinToString(","))
-                }
-                val remainingCustom = GestureScrollPresetManager.decodeCustomPresetsJson(
-                    kv.getStringOrNull(Keys.GESTURE_PRESET_CUSTOM_JSON)
-                ).filterNot { it.id == presetId }
-                putString(
-                    Keys.GESTURE_PRESET_CUSTOM_JSON,
-                    GestureScrollPresetManager.encodeCustomPresetsJson(remainingCustom)
-                )
-                if (wasActive) {
-                    val aiCfg = GestureScrollPresetManager.buildHardwareAdaptedGesturAiPreset(
-                        context = appContext,
-                        temaAiSynergyActive = isTemaAiActive
-                    ).config
-                    putString(Keys.GESTURE_PRESET_ACTIVE_ID, GestureScrollPresetManager.ID_GESTUR_AI)
-                    putString(
-                        Keys.GESTURE_ACTIVE_CONFIG_JSON,
-                        GestureScrollPresetManager.encodeConfig(aiCfg).toString()
-                    )
-                }
-            }
-            readGestureScrollLibraryFromBucket(kv, appContext)
-        }
-        GestureScrollRuntime.current = library.activeConfig
-        stateHolder.gestureScrollLibraryState.value = library
-    }
-
-    suspend fun deleteAllNonBuiltInGestureScrollPresets() {
-        val library = kv.withLock {
-            val currentActive = kv.getString(
-                Keys.GESTURE_PRESET_ACTIVE_ID,
-                GestureScrollPresetManager.ID_GESTUR_AI
-            )
-            val keepStandartActive = currentActive == GestureScrollPresetManager.ID_GESTUR_STANDART
-            val isTemaAiActive = kv.getString(Keys.THEME_PKG_ACTIVE_ID, ThemePackageManager.ID_TEMA_AI) == ThemePackageManager.ID_TEMA_AI
-            kv.write {
-                putString(Keys.GESTURE_PRESET_CUSTOM_JSON, "[]")
-                putString(
-                    Keys.GESTURE_PRESET_DELETED_IDS,
-                    GestureScrollPresetManager.CURATED_49_IDS.joinToString(",")
-                )
-                if (keepStandartActive) {
-                    putString(Keys.GESTURE_PRESET_ACTIVE_ID, GestureScrollPresetManager.ID_GESTUR_STANDART)
-                    putString(
-                        Keys.GESTURE_ACTIVE_CONFIG_JSON,
-                        GestureScrollPresetManager.encodeConfig(GestureScrollPresetManager.GESTUR_STANDART.config).toString()
-                    )
-                } else {
-                    val aiCfg = GestureScrollPresetManager.buildHardwareAdaptedGesturAiPreset(
-                        context = appContext,
-                        temaAiSynergyActive = isTemaAiActive
-                    ).config
-                    putString(Keys.GESTURE_PRESET_ACTIVE_ID, GestureScrollPresetManager.ID_GESTUR_AI)
-                    putString(
-                        Keys.GESTURE_ACTIVE_CONFIG_JSON,
-                        GestureScrollPresetManager.encodeConfig(aiCfg).toString()
-                    )
-                }
-            }
-            readGestureScrollLibraryFromBucket(kv, appContext)
-        }
-        GestureScrollRuntime.current = library.activeConfig
-        stateHolder.gestureScrollLibraryState.value = library
-    }
-
-    suspend fun restoreAllCuratedGestureScrollPresets() {
-        val library = kv.withLock {
-            kv.write {
-                putString(Keys.GESTURE_PRESET_DELETED_IDS, "")
-            }
-            readGestureScrollLibraryFromBucket(kv, appContext)
-        }
-        GestureScrollRuntime.current = library.activeConfig
-        stateHolder.gestureScrollLibraryState.value = library
-    }
-
     suspend fun saveReceiptDisplay(prefs: ReceiptDisplayPreferences) {
         val safeFontSize = prefs.fontSizeSp.coerceIn(
             ReceiptDisplayPreferences.MIN_GLOBAL_FONT_SP,
@@ -1754,7 +1388,12 @@ class AppCustomizationStore(context: Context) {
         stateHolder.calculatorRatesState.value = updated
     }
 
-    private class SharedStateHolder(appContext: Context, val kv: MmkvKvBucket) {
+    suspend fun saveScreenCover(prefs: ScreenCoverPreferences) {
+        val sanitized = writeScreenCoverToBucket(kv, prefs)
+        stateHolder.screenCoverState.value = sanitized
+    }
+
+    private class SharedStateHolder(val kv: MmkvKvBucket) {
         val appearanceState = MutableStateFlow(readAppearanceFromBucket(kv))
         val soundState = MutableStateFlow(readSoundFromBucket(kv))
         val masterSecurityState = MutableStateFlow(readMasterSecurityFromBucket(kv))
@@ -1763,12 +1402,7 @@ class AppCustomizationStore(context: Context) {
         val selectedAppModeState = MutableStateFlow(readAppModeFromBucket(kv))
         val superAdminModeActiveState = MutableStateFlow(kv.getBoolean(Keys.SUPER_ADMIN_MODE_ACTIVE, false))
         val calculatorRatesState = MutableStateFlow(readCalculatorRatesFromBucket(kv))
-        val themePackageLibraryState = MutableStateFlow(readThemePackageLibraryFromBucket(kv, appContext))
-        val gestureScrollLibraryState = MutableStateFlow(
-            readGestureScrollLibraryFromBucket(kv, appContext).also {
-                GestureScrollRuntime.current = it.activeConfig
-            }
-        )
+        val screenCoverState = MutableStateFlow(readScreenCoverFromBucket(kv))
     }
 
     companion object {
@@ -1784,76 +1418,17 @@ class AppCustomizationStore(context: Context) {
             return synchronized(this) {
                 sharedHolder?.let { return it }
                 val bucket = MmkvEngine.bucket(appContext, MMKV_CUSTOMIZATION_ID)
-                seedFromColdStartMirrorIfFirstMmkvBoot(appContext, bucket)
-                migrateDefaultAiSuiteIfNeeded(appContext, bucket)
-                SharedStateHolder(appContext, bucket).also { sharedHolder = it }
+                seedLegacySecurityFlagIfNeeded(appContext, bucket)
+                SharedStateHolder(bucket).also { sharedHolder = it }
             }
         }
 
-        private fun migrateDefaultAiSuiteIfNeeded(appContext: Context, kv: MmkvKvBucket) {
-            if (kv.getBoolean(Keys.AI_DEFAULT_SUITE_MIGRATED_V1, false)) return
-            kv.withLock {
-                if (kv.getBoolean(Keys.AI_DEFAULT_SUITE_MIGRATED_V1, false)) return@withLock
-                val storedGestureId = kv.getStringOrNull(Keys.GESTURE_PRESET_ACTIVE_ID)
-                val storedThemeId = kv.getStringOrNull(Keys.THEME_PKG_ACTIVE_ID)
-                val shouldUpgradeGesture = storedGestureId == null ||
-                    storedGestureId == GestureScrollPresetManager.ID_GESTUR_STANDART
-                val shouldUpgradeTheme = storedThemeId == null ||
-                    storedThemeId == ThemePackageManager.ID_TEMA_TERANG
-
-                val finalThemeIsAi = shouldUpgradeTheme || storedThemeId == ThemePackageManager.ID_TEMA_AI
-                val finalGestureIsAi = shouldUpgradeGesture || storedGestureId == GestureScrollPresetManager.ID_GESTUR_AI
-
-                kv.write {
-                    if (shouldUpgradeTheme) {
-                        putString(Keys.THEME_PKG_ACTIVE_ID, ThemePackageManager.ID_TEMA_AI)
-                    }
-                    if (shouldUpgradeGesture) {
-                        putString(Keys.GESTURE_PRESET_ACTIVE_ID, GestureScrollPresetManager.ID_GESTUR_AI)
-                    }
-                    if (finalGestureIsAi) {
-                        val aiGesture = GestureScrollPresetManager.buildHardwareAdaptedGesturAiPreset(
-                            context = appContext,
-                            temaAiSynergyActive = finalThemeIsAi
-                        )
-                        putString(
-                            Keys.GESTURE_ACTIVE_CONFIG_JSON,
-                            GestureScrollPresetManager.encodeConfig(aiGesture.config).toString()
-                        )
-                    }
-                    putBoolean(Keys.AI_DEFAULT_SUITE_MIGRATED_V1, true)
-                }
-
-                if (finalThemeIsAi) {
-                    val existingAppearance = readAppearanceFromBucket(kv)
-                    val aiTema = ThemePackageManager.buildHardwareAdaptedTemaAiPackage(
-                        context = appContext,
-                        isGestureAiActive = finalGestureIsAi,
-                        basePreferences = existingAppearance
-                    )
-                    writeAppearanceToBucket(kv, aiTema.appearance)
-                }
-            }
-        }
-
-        private fun seedFromColdStartMirrorIfFirstMmkvBoot(appContext: Context, kv: MmkvKvBucket) {
+        private fun seedLegacySecurityFlagIfNeeded(appContext: Context, kv: MmkvKvBucket) {
             if (kv.getBoolean(Keys.MMKV_SEEDED_V1, false)) return
             kv.withLock {
                 if (kv.getBoolean(Keys.MMKV_SEEDED_V1, false)) return@withLock
                 if (kv.allKeysCount() == 0) {
                     runCatching {
-                        val syncedAppearance = InternalMemoryCacheEngine.readSyncAppearance(appContext)
-                        if (syncedAppearance != AppAppearancePreferences()) {
-                            writeAppearanceToBucket(kv, syncedAppearance)
-                        }
-                        val syncedSound = InternalMemoryCacheEngine.readSyncSoundPrefs(appContext)
-                        if (syncedSound != AppSoundPreferences()) {
-                            writeSoundToBucket(kv, syncedSound)
-                        }
-                        val syncedMode = InternalMemoryCacheEngine.readSyncAppMode(appContext)
-                        if (syncedMode != AppOperatingMode.KREDIT) {
-                            kv.write { putString(Keys.APP_OPERATING_MODE, syncedMode.name) }
-                        }
                         val legacySecure = appContext
                             .getSharedPreferences(SYNC_SECURITY_PREFS, Context.MODE_PRIVATE)
                             .getBoolean(KEY_SYNC_FULL_SCREEN_SECURE, false)
@@ -2205,93 +1780,81 @@ class AppCustomizationStore(context: Context) {
             )
         }
 
-        private fun readThemePackageLibraryFromBucket(
-            kv: MmkvKvBucket,
-            appContext: Context
-        ): ThemePackageLibraryState {
-            val permanentlyDeletedIds = kv.getString(Keys.THEME_PKG_PERMANENTLY_DELETED, "")
-                .split(",")
-                .map { it.trim() }
-                .filter { it.isNotEmpty() && it !in ThemePackageManager.BUILT_IN_IDS }
-                .toSet()
-
-            val activeGestureId = kv.getString(
-                Keys.GESTURE_PRESET_ACTIVE_ID,
-                GestureScrollPresetManager.ID_GESTUR_AI
-            )
-            val isGesturAiActive = activeGestureId == GestureScrollPresetManager.ID_GESTUR_AI
-            val aiTemaBuiltIn = ThemePackageManager.buildHardwareAdaptedTemaAiPackage(
-                context = appContext,
-                isGestureAiActive = isGesturAiActive
-            )
-
-            // Built-in Tema AI (default), Terang & Gelap are ALWAYS present and CANNOT be deleted
-            val builtIns = listOf(aiTemaBuiltIn, ThemePackageManager.TEMA_TERANG, ThemePackageManager.TEMA_GELAP)
-            val extraPreinstalled = CuratedThemePackages.ALL_EXTRA_PACKAGES
-                .filterNot { it.id in permanentlyDeletedIds }
-            val extraIds = extraPreinstalled.map { it.id }.toSet()
-            val customPackages = ThemePackageManager.decodeCustomPackagesJson(kv.getStringOrNull(Keys.THEME_PKG_CUSTOM_JSON))
-                .filterNot { it.id in ThemePackageManager.BUILT_IN_IDS || it.id in extraIds }
-            val allPackages = builtIns + extraPreinstalled + customPackages
-            val storedActive = kv.getStringOrNull(Keys.THEME_PKG_ACTIVE_ID)
-            val resolvedActiveId = when {
-                storedActive != null && allPackages.any { it.id == storedActive } -> storedActive
-                else -> ThemePackageManager.ID_TEMA_AI
-            }
-            return ThemePackageLibraryState(
-                packages = allPackages,
-                activePackageId = resolvedActiveId,
-                removedBuiltInIds = emptySet()
-            )
+        private fun readScreenCoverFromBucket(kv: MmkvKvBucket): ScreenCoverPreferences {
+            return ScreenCoverPreferences(
+                enabled = kv.getBoolean(Keys.SCOVER_ENABLED, false),
+                theme = ScreenCoverTheme.fromRaw(kv.getString(Keys.SCOVER_THEME, ScreenCoverTheme.AURORA_SILK.name)),
+                idleTimeoutSeconds = kv.getInt(Keys.SCOVER_TIMEOUT_SEC, 60).coerceIn(0, 3600),
+                unlockMode = ScreenCoverUnlockMode.fromRaw(
+                    kv.getString(Keys.SCOVER_UNLOCK_MODE, ScreenCoverUnlockMode.DOUBLE_TAP.name)
+                ),
+                animationSpeed = ScreenCoverSpeed.fromRaw(
+                    kv.getString(Keys.SCOVER_SPEED, ScreenCoverSpeed.NORMAL.name)
+                ),
+                brightnessDimLevel = kv.getFloat(Keys.SCOVER_DIM_LEVEL, 0f).coerceIn(0f, 0.75f),
+                showClockOverlay = kv.getBoolean(Keys.SCOVER_SHOW_CLOCK, true),
+                use24HourFormat = kv.getBoolean(Keys.SCOVER_USE_24H, true),
+                showSeconds = kv.getBoolean(Keys.SCOVER_SHOW_SECONDS, true),
+                showDateInfo = kv.getBoolean(Keys.SCOVER_SHOW_DATE, true),
+                showBatteryInfo = kv.getBoolean(Keys.SCOVER_SHOW_BATTERY, true),
+                showStoreName = kv.getBoolean(Keys.SCOVER_SHOW_STORE, true),
+                requirePinToUnlock = kv.getBoolean(Keys.SCOVER_REQUIRE_PIN, false),
+                keepScreenAwakeWhileCovered = kv.getBoolean(Keys.SCOVER_KEEP_AWAKE, false),
+                hideSystemBars = kv.getBoolean(Keys.SCOVER_HIDE_BARS, true)
+            ).sanitized()
         }
 
-        private fun readGestureScrollLibraryFromBucket(kv: MmkvKvBucket, appContext: Context): GestureScrollLibraryState {
-            val deletedCuratedIds = kv.getString(Keys.GESTURE_PRESET_DELETED_IDS, "")
-                .split(",")
-                .map { it.trim() }
-                .filter { it.isNotEmpty() && !GestureScrollPresetManager.isPermanentBuiltIn(it) }
-                .toSet()
-
-            val activeThemeId = kv.getString(Keys.THEME_PKG_ACTIVE_ID, ThemePackageManager.ID_TEMA_AI)
-            val isTemaAiActive = activeThemeId == ThemePackageManager.ID_TEMA_AI
-
-            // "Gestur AI" (Default & Spesial Hardware Adaptif) & "Gestur Standart" selalu hadir dan TIDAK BISA dihapus
-            val aiBuiltIn = GestureScrollPresetManager.buildHardwareAdaptedGesturAiPreset(
-                context = appContext,
-                temaAiSynergyActive = isTemaAiActive
-            )
-            val standardBuiltIn = GestureScrollPresetManager.GESTUR_STANDART
-            val curatedRemaining = GestureScrollPresetManager.CURATED_49_PRESETS
-                .filterNot { it.id in deletedCuratedIds }
-            val curatedIds = curatedRemaining.map { it.id }.toSet()
-            val customPresets = GestureScrollPresetManager.decodeCustomPresetsJson(
-                kv.getStringOrNull(Keys.GESTURE_PRESET_CUSTOM_JSON)
-            ).filterNot {
-                GestureScrollPresetManager.isPermanentBuiltIn(it.id) || it.id in curatedIds
+        private fun writeScreenCoverToBucket(
+            kv: MmkvKvBucket,
+            prefs: ScreenCoverPreferences
+        ): ScreenCoverPreferences {
+            val sanitized = prefs.sanitized()
+            kv.write {
+                putBoolean(Keys.SCOVER_ENABLED, sanitized.enabled)
+                putString(Keys.SCOVER_THEME, sanitized.theme.name)
+                putInt(Keys.SCOVER_TIMEOUT_SEC, sanitized.idleTimeoutSeconds)
+                putString(Keys.SCOVER_UNLOCK_MODE, sanitized.unlockMode.name)
+                putString(Keys.SCOVER_SPEED, sanitized.animationSpeed.name)
+                putFloat(Keys.SCOVER_DIM_LEVEL, sanitized.brightnessDimLevel)
+                putBoolean(Keys.SCOVER_SHOW_CLOCK, sanitized.showClockOverlay)
+                putBoolean(Keys.SCOVER_USE_24H, sanitized.use24HourFormat)
+                putBoolean(Keys.SCOVER_SHOW_SECONDS, sanitized.showSeconds)
+                putBoolean(Keys.SCOVER_SHOW_DATE, sanitized.showDateInfo)
+                putBoolean(Keys.SCOVER_SHOW_BATTERY, sanitized.showBatteryInfo)
+                putBoolean(Keys.SCOVER_SHOW_STORE, sanitized.showStoreName)
+                putBoolean(Keys.SCOVER_REQUIRE_PIN, sanitized.requirePinToUnlock)
+                putBoolean(Keys.SCOVER_KEEP_AWAKE, sanitized.keepScreenAwakeWhileCovered)
+                putBoolean(Keys.SCOVER_HIDE_BARS, sanitized.hideSystemBars)
             }
-            val allPresets = listOf(aiBuiltIn, standardBuiltIn) + curatedRemaining + customPresets
-            val storedActiveId = kv.getStringOrNull(Keys.GESTURE_PRESET_ACTIVE_ID)
-            val resolvedActivePreset = allPresets.firstOrNull { it.id == storedActiveId } ?: aiBuiltIn
+            return sanitized
+        }
 
-            val resolvedConfig = if (resolvedActivePreset.id == GestureScrollPresetManager.ID_GESTUR_AI) {
-                // Gestur AI selalu menyelaraskan diri dengan kemampuan maksimal hardware HP (+ sinergi Tema AI)
-                aiBuiltIn.config
-            } else {
-                val rawConfigJson = kv.getStringOrNull(Keys.GESTURE_ACTIVE_CONFIG_JSON)
-                if (!rawConfigJson.isNullOrBlank()) {
-                    runCatching {
-                        GestureScrollPresetManager.decodeConfig(org.json.JSONObject(rawConfigJson))
-                    }.getOrDefault(resolvedActivePreset.config)
-                } else {
-                    resolvedActivePreset.config
-                }
-            }
+        fun readSyncScreenCover(context: Context): ScreenCoverPreferences {
+            return runCatching {
+                val kv = MmkvEngine.bucket(context.applicationContext, MMKV_CUSTOMIZATION_ID)
+                readScreenCoverFromBucket(kv)
+            }.getOrDefault(ScreenCoverPreferences())
+        }
 
-            return GestureScrollLibraryState(
-                presets = allPresets,
-                activePresetId = resolvedActivePreset.id,
-                activeConfig = resolvedConfig
-            )
+        fun readSyncAppearance(context: Context): AppAppearancePreferences {
+            return runCatching {
+                val kv = MmkvEngine.bucket(context.applicationContext, MMKV_CUSTOMIZATION_ID)
+                readAppearanceFromBucket(kv)
+            }.getOrDefault(AppAppearancePreferences())
+        }
+
+        fun readSyncSoundPrefs(context: Context): AppSoundPreferences {
+            return runCatching {
+                val kv = MmkvEngine.bucket(context.applicationContext, MMKV_CUSTOMIZATION_ID)
+                readSoundFromBucket(kv)
+            }.getOrDefault(AppSoundPreferences())
+        }
+
+        fun readSyncAppMode(context: Context): AppOperatingMode {
+            return runCatching {
+                val kv = MmkvEngine.bucket(context.applicationContext, MMKV_CUSTOMIZATION_ID)
+                readAppModeFromBucket(kv)
+            }.getOrDefault(AppOperatingMode.KREDIT)
         }
 
         fun isFullScreenSecureSync(context: Context): Boolean {

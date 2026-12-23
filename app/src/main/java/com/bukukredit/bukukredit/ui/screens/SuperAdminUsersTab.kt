@@ -1,7 +1,13 @@
 package com.bukukredit.bukukredit.ui.screens
 
+import android.content.ClipData
+import android.content.ClipDescription
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
+import android.os.PersistableBundle
 import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.horizontalScroll
@@ -18,6 +24,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -77,10 +84,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -91,7 +96,9 @@ import com.bukukredit.bukukredit.data.model.FormatUtils
 import com.bukukredit.bukukredit.data.model.StaffAllowedAppMode
 import com.bukukredit.bukukredit.data.model.StaffAuthConstants
 import com.bukukredit.bukukredit.data.model.SuperUserLicense
+import com.bukukredit.bukukredit.ui.theme.BindScrollPerformanceGate
 import com.bukukredit.bukukredit.ui.theme.LedgerTokens
+import com.bukukredit.bukukredit.ui.theme.rememberSmoothVerticalFlingBehavior
 import com.bukukredit.bukukredit.util.InputSanitizer
 import kotlinx.coroutines.delay
 
@@ -143,7 +150,6 @@ fun SuperAdminUsersTab(
     onBulkDeactivateExpired: () -> Unit,
     onSendExpiryReminders: (Int) -> Unit,
     onOpenDirectChat: (String) -> Unit,
-    onOpenAiAccessForLicense: (SuperUserLicense) -> Unit = {},
     openAddDialogInitially: Boolean = false,
     onConsumedOpenAdd: () -> Unit = {}
 ) {
@@ -209,13 +215,17 @@ fun SuperAdminUsersTab(
     val expiringCount = remember(licenses, warningDays, nowMillis) {
         licenses.count { it.isUsable(nowMillis) && it.remainingDaysCeil(nowMillis) <= warningDays }
     }
+    val listState = rememberLazyListState()
+    BindScrollPerformanceGate(listState)
 
     LazyColumn(
+        state = listState,
         modifier = Modifier
             .fillMaxSize()
             .testTag("super_admin_users_list"),
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 26.dp, bottom = 18.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+        flingBehavior = rememberSmoothVerticalFlingBehavior()
     ) {
         // Header + Add Super User button
         item(key = "users_header") {
@@ -407,7 +417,6 @@ fun SuperAdminUsersTab(
                     onOpenAdjustTime = { adjustTimeTarget = lic },
                     onOpenResetPassword = { resetPasswordTarget = lic },
                     onOpenChat = { onOpenDirectChat(lic.email) },
-                    onOpenAiAccess = { onOpenAiAccessForLicense(lic) },
                     onEditControls = { editingLicense = lic },
                     onToggleActiveClick = {
                         if (lic.active) {
@@ -535,13 +544,11 @@ private fun SuperAdminUserCard(
     onOpenAdjustTime: () -> Unit,
     onOpenResetPassword: () -> Unit,
     onOpenChat: () -> Unit,
-    onOpenAiAccess: () -> Unit,
     onEditControls: () -> Unit,
     onToggleActiveClick: () -> Unit,
     onDeleteClick: () -> Unit
 ) {
     val context = LocalContext.current
-    val clipboard = LocalClipboardManager.current
     val expired = license.isExpired(nowMillis)
     val remainingDays = license.remainingDaysCeil(nowMillis)
     val progress = if (expired || !license.active) {
@@ -613,7 +620,8 @@ private fun SuperAdminUserCard(
                         )
                         IconButton(
                             onClick = {
-                                clipboard.setText(AnnotatedString(license.email))
+                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                cm?.setPrimaryClip(ClipData.newPlainText("Email Super User", license.email))
                                 Toast.makeText(context, "Email disalin", Toast.LENGTH_SHORT).show()
                             },
                             modifier = Modifier.size(32.dp)
@@ -703,13 +711,6 @@ private fun SuperAdminUserCard(
                         content = LedgerTokens.DueSoonAmber
                     )
                 }
-                val aiCount = license.enabledAiFeatureSet().size
-                val aiTotal = com.bukukredit.bukukredit.data.model.AiManagedFeature.entries.size
-                ControlBadgePill(
-                    text = if (aiCount == 0) "AI: Tersembunyi" else "AI: $aiCount/$aiTotal Aktif",
-                    container = if (aiCount > 0) MaterialTheme.colorScheme.tertiaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
-                    content = if (aiCount > 0) MaterialTheme.colorScheme.onTertiaryContainer else MaterialTheme.colorScheme.onSurfaceVariant
-                )
             }
 
             if (!license.active && license.suspendReason.isNotBlank()) {
@@ -768,15 +769,6 @@ private fun SuperAdminUserCard(
                     Icon(Icons.Rounded.Schedule, contentDescription = null, modifier = Modifier.size(15.dp))
                     Spacer(Modifier.width(4.dp))
                     Text("Atur Hari", style = MaterialTheme.typography.labelMedium)
-                }
-                FilledTonalButton(
-                    onClick = onOpenAiAccess,
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                    modifier = Modifier.testTag("sa_ai_access_${license.id}")
-                ) {
-                    Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(15.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("Izin AI", style = MaterialTheme.typography.labelMedium)
                 }
                 OutlinedButton(
                     onClick = onOpenChat,
@@ -1245,7 +1237,6 @@ private fun ResetSuperUserPasswordDialog(
     onConfirmReset: (String) -> Unit
 ) {
     val context = LocalContext.current
-    val clipboard = LocalClipboardManager.current
     var newPassword by remember { mutableStateOf("") }
     var visible by remember { mutableStateOf(true) }
     var err by remember { mutableStateOf<String?>(null) }
@@ -1291,7 +1282,15 @@ private fun ResetSuperUserPasswordDialog(
                     OutlinedButton(
                         onClick = {
                             if (newPassword.isNotBlank()) {
-                                clipboard.setText(AnnotatedString(newPassword))
+                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                val clip = ClipData.newPlainText("Sandi Super User", newPassword).apply {
+                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                        description.extras = PersistableBundle().apply {
+                                            putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
+                                        }
+                                    }
+                                }
+                                cm?.setPrimaryClip(clip)
                                 Toast.makeText(context, "Sandi disalin", Toast.LENGTH_SHORT).show()
                             }
                         },

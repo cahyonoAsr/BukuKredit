@@ -21,12 +21,15 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.AccountBalance
 import androidx.compose.material.icons.rounded.Campaign
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Delete
@@ -39,10 +42,10 @@ import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Payments
 import androidx.compose.material.icons.rounded.Phone
 import androidx.compose.material.icons.rounded.Save
-import androidx.compose.material.icons.rounded.Send
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Storefront
 import androidx.compose.material.icons.rounded.SwapHoriz
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Warning
 import com.bukukredit.bukukredit.ui.theme.MonetAlertDialog as AlertDialog
 import androidx.compose.material3.Button
@@ -74,6 +77,7 @@ import com.bukukredit.bukukredit.service.SuperUserNotificationStateStore
 import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -83,7 +87,6 @@ import androidx.compose.ui.unit.dp
 import com.bukukredit.bukukredit.data.model.AppOperatingMode
 import com.bukukredit.bukukredit.data.model.AppUpdateRelease
 import com.bukukredit.bukukredit.data.model.FormatUtils
-import com.bukukredit.bukukredit.data.model.OnlinePortalApkRelease
 import com.bukukredit.bukukredit.data.model.StaffAuthConstants
 import com.bukukredit.bukukredit.data.model.SuperUserBillingConfig
 import com.bukukredit.bukukredit.data.model.SuperUserChatMessage
@@ -91,7 +94,9 @@ import com.bukukredit.bukukredit.data.model.SuperUserLicense
 import com.bukukredit.bukukredit.data.model.SuperUserRegistrationRequest
 import com.bukukredit.bukukredit.data.model.SuperUserRenewalRequest
 import com.bukukredit.bukukredit.data.model.SuperUserRequestStatus
+import com.bukukredit.bukukredit.ui.theme.BindScrollPerformanceGate
 import com.bukukredit.bukukredit.ui.theme.LedgerTokens
+import com.bukukredit.bukukredit.ui.theme.rememberSmoothVerticalFlingBehavior
 import com.bukukredit.bukukredit.util.MasterSecurityPreferences
 import java.util.Calendar
 
@@ -114,9 +119,10 @@ fun SuperAdminBillingAndRequestsTab(
         qrisPhotoBase64: String,
         onDone: () -> Unit
     ) -> Unit,
-    onApproveRequest: (SuperUserRegistrationRequest, Int?) -> Unit,
-    onRejectRequest: (SuperUserRegistrationRequest) -> Unit,
+    onApproveRequest: (SuperUserRegistrationRequest, SuperUserApprovalConfig) -> Unit,
+    onRejectRequest: (SuperUserRegistrationRequest, String) -> Unit,
     onDeleteRequest: (SuperUserRegistrationRequest) -> Unit,
+    onClearProcessedRequests: () -> Unit = {},
     onApproveRenewal: (SuperUserRenewalRequest, Int?) -> Unit,
     onRejectRenewal: (SuperUserRenewalRequest) -> Unit,
     onDeleteRenewal: (SuperUserRenewalRequest) -> Unit,
@@ -126,6 +132,9 @@ fun SuperAdminBillingAndRequestsTab(
     var showEditBillingDialog by remember { mutableStateOf(false) }
     var reqHistoryFilter by remember { mutableStateOf<SuperUserRequestStatus?>(null) }
     var showClearRenewalsConfirm by remember { mutableStateOf(false) }
+    var showClearRequestsConfirm by remember { mutableStateOf(false) }
+    var approveConfigTarget by remember { mutableStateOf<SuperUserRegistrationRequest?>(null) }
+    var rejectRequestTarget by remember { mutableStateOf<SuperUserRegistrationRequest?>(null) }
 
     val approvedRenewals = remember(allRenewals) {
         allRenewals.filter { it.statusEnum() == SuperUserRequestStatus.APPROVED }
@@ -148,16 +157,23 @@ fun SuperAdminBillingAndRequestsTab(
     val processedRenewalsCount = remember(allRenewals) {
         allRenewals.count { it.statusEnum() != SuperUserRequestStatus.PENDING }
     }
+    val processedRequestsCount = remember(allRequests) {
+        allRequests.count { it.statusEnum() != SuperUserRequestStatus.PENDING }
+    }
     val filteredRequestHistory = remember(allRequests, reqHistoryFilter) {
         allRequests.filter { reqHistoryFilter == null || it.statusEnum() == reqHistoryFilter }
     }
+    val listState = rememberLazyListState()
+    BindScrollPerformanceGate(listState)
 
     LazyColumn(
+        state = listState,
         modifier = Modifier
             .fillMaxSize()
             .testTag("super_admin_billing_list"),
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 26.dp, bottom = 18.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+        flingBehavior = rememberSmoothVerticalFlingBehavior()
     ) {
         // Revenue Summary Banner
         item(key = "billing_revenue") {
@@ -259,32 +275,34 @@ fun SuperAdminBillingAndRequestsTab(
                         fontWeight = FontWeight.SemiBold,
                         color = if (daily > 0L) LedgerTokens.InflowGreen else LedgerTokens.DueSoonAmber
                     )
-                    if (!billingConfig?.bankName.isNullOrBlank() || !billingConfig?.accountNumber.isNullOrBlank()) {
-                        Text(
-                            text = "${billingConfig?.bankName.orEmpty()} • ${billingConfig?.accountNumber.orEmpty()} a.n ${billingConfig?.accountHolderName.orEmpty()}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    if (!billingConfig?.otherPaymentMethods.isNullOrBlank()) {
-                        Text(
-                            text = "E-Wallet / Lainnya: ${billingConfig?.otherPaymentMethods.orEmpty()}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    if (!billingConfig?.whatsappContact.isNullOrBlank()) {
-                        Text(
-                            text = "WA Konfirmasi: ${billingConfig?.whatsappContact.orEmpty()}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.primary
-                        )
+                    if (billingConfig != null) {
+                        if (billingConfig.bankName.isNotBlank() || billingConfig.accountNumber.isNotBlank()) {
+                            Text(
+                                text = "${billingConfig.bankName} • ${billingConfig.accountNumber} a.n ${billingConfig.accountHolderName}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        if (billingConfig.otherPaymentMethods.isNotBlank()) {
+                            Text(
+                                text = "E-Wallet / Lainnya: ${billingConfig.otherPaymentMethods}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        if (billingConfig.whatsappContact.isNotBlank()) {
+                            Text(
+                                text = "WA Konfirmasi: ${billingConfig.whatsappContact}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
                     }
                 }
             }
         }
 
-        // Pending Registration Requests (with editable approved days!)
+        // Pending Registration Requests (with quick approve, full license config dialog, and rejection dialog)
         if (pendingRequests.isNotEmpty()) {
             item(key = "pending_reg_header") {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -298,6 +316,9 @@ fun SuperAdminBillingAndRequestsTab(
             }
             items(items = pendingRequests, key = { "pending_req_${it.id}" }) { req ->
                 var customDaysText by remember(req.id) { mutableStateOf(req.requestedDays.toString()) }
+                val createdLabel = remember(req.createdAt) {
+                    req.createdAt?.toDate()?.time?.takeIf { it > 0L }?.let { FormatUtils.formatDateTime(it) }.orEmpty()
+                }
                 Card(
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.25f)),
                     border = BorderStroke(1.dp, LedgerTokens.DueSoonAmber.copy(alpha = 0.5f)),
@@ -315,6 +336,13 @@ fun SuperAdminBillingAndRequestsTab(
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(req.displayName, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                                 Text(req.email, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                if (createdLabel.isNotBlank()) {
+                                    Text(
+                                        text = "Masuk: $createdLabel",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
                             }
                             if (req.whatsappNumber.isNotBlank()) {
                                 IconButton(
@@ -351,18 +379,46 @@ fun SuperAdminBillingAndRequestsTab(
                             Button(
                                 onClick = {
                                     val days = (customDaysText.toIntOrNull() ?: req.requestedDays).coerceIn(1, 3650)
-                                    onApproveRequest(req, days)
+                                    onApproveRequest(req, SuperUserApprovalConfig(days = days))
                                 },
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = LedgerTokens.InflowGreen,
+                                    contentColor = Color.White
+                                ),
                                 modifier = Modifier.testTag("sa_approve_req_${req.id}")
                             ) {
+                                Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
                                 Text("Terima")
                             }
-                            OutlinedButton(
-                                onClick = { onRejectRequest(req) },
-                                colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
-                                modifier = Modifier.testTag("sa_reject_req_${req.id}")
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            FilledTonalButton(
+                                onClick = { approveConfigTarget = req },
+                                modifier = Modifier
+                                    .weight(1.2f)
+                                    .height(44.dp)
+                                    .testTag("sa_config_approve_req_${req.id}")
                             ) {
-                                Text("Tolak")
+                                Icon(Icons.Rounded.Tune, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Atur Lisensi & Terima", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            OutlinedButton(
+                                onClick = { rejectRequestTarget = req },
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.6f)),
+                                modifier = Modifier
+                                    .weight(0.8f)
+                                    .height(44.dp)
+                                    .testTag("sa_reject_req_${req.id}")
+                            ) {
+                                Icon(Icons.Rounded.Close, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Tolak", maxLines = 1)
                             }
                         }
                     }
@@ -414,15 +470,32 @@ fun SuperAdminBillingAndRequestsTab(
             }
         }
 
-        // Full Registration History (with filter + delete)
+        // Full Registration History (with filter, re-approve rejected, clear processed, + delete)
         if (allRequests.isNotEmpty()) {
             item(key = "reg_history_header") {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        text = "Riwayat Semua Pendaftaran (${allRequests.size})",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold
-                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Riwayat Semua Pendaftaran (${allRequests.size})",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (processedRequestsCount > 0) {
+                            TextButton(
+                                onClick = { showClearRequestsConfirm = true },
+                                modifier = Modifier.testTag("sa_clear_processed_requests")
+                            ) {
+                                Icon(Icons.Rounded.DeleteSweep, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Bersihkan ($processedRequestsCount)")
+                            }
+                        }
+                    }
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -465,7 +538,7 @@ fun SuperAdminBillingAndRequestsTab(
                         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text(req.displayName, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Bold)
                             Text(
-                                "${req.email} • ${req.requestedDays} hari",
+                                "${req.email} • ${req.requestedDays} hari • WA: ${req.whatsappNumber.ifBlank { "-" }}",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -475,6 +548,14 @@ fun SuperAdminBillingAndRequestsTab(
                                 fontWeight = FontWeight.Bold,
                                 color = stColor
                             )
+                        }
+                        if (st == SuperUserRequestStatus.REJECTED) {
+                            TextButton(
+                                onClick = { approveConfigTarget = req },
+                                modifier = Modifier.testTag("sa_reapprove_req_${req.id}")
+                            ) {
+                                Text("Aktifkan", color = LedgerTokens.InflowGreen)
+                            }
                         }
                         IconButton(
                             onClick = { onDeleteRequest(req) },
@@ -507,6 +588,28 @@ fun SuperAdminBillingAndRequestsTab(
         )
     }
 
+    approveConfigTarget?.let { target ->
+        ApproveSuperUserRequestDialog(
+            request = target,
+            onDismiss = { approveConfigTarget = null },
+            onConfirm = { config ->
+                approveConfigTarget = null
+                onApproveRequest(target, config)
+            }
+        )
+    }
+
+    rejectRequestTarget?.let { target ->
+        RejectSuperUserRequestDialog(
+            request = target,
+            onDismiss = { rejectRequestTarget = null },
+            onConfirmReject = { reason ->
+                rejectRequestTarget = null
+                onRejectRequest(target, reason)
+            }
+        )
+    }
+
     if (showClearRenewalsConfirm) {
         AlertDialog(
             onDismissRequest = { showClearRenewalsConfirm = false },
@@ -527,6 +630,30 @@ fun SuperAdminBillingAndRequestsTab(
             },
             dismissButton = {
                 TextButton(onClick = { showClearRenewalsConfirm = false }) { Text("Batal") }
+            }
+        )
+    }
+
+    if (showClearRequestsConfirm) {
+        AlertDialog(
+            onDismissRequest = { showClearRequestsConfirm = false },
+            title = { Text("Bersihkan Riwayat Pendaftaran Selesai?") },
+            text = {
+                Text("Hapus $processedRequestsCount riwayat pendaftaran yang sudah Diterima/Ditolak? Pengajuan yang masih Menunggu tidak akan dihapus.")
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onClearProcessedRequests()
+                        showClearRequestsConfirm = false
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+                ) {
+                    Text("Bersihkan")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearRequestsConfirm = false }) { Text("Batal") }
             }
         )
     }
@@ -563,13 +690,17 @@ fun SuperAdminBroadcastTab(
             lic to lastMsg
         }.sortedByDescending { it.second?.effectiveTimestampMillis() ?: 0L }
     }
+    val listState = rememberLazyListState()
+    BindScrollPerformanceGate(listState)
 
     LazyColumn(
+        state = listState,
         modifier = Modifier
             .fillMaxSize()
             .testTag("super_admin_broadcast_list"),
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 26.dp, bottom = 18.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+        flingBehavior = rememberSmoothVerticalFlingBehavior()
     ) {
         // Exclusive Master Owner Auto-Reply Settings Card
         item(key = "broadcast_master_auto_reply") {
@@ -645,7 +776,7 @@ fun SuperAdminBroadcastTab(
                                 .weight(1f)
                                 .testTag("super_admin_send_broadcast_button")
                         ) {
-                            Icon(Icons.Rounded.Send, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(6.dp))
                             Text("Kirim Siaran")
                         }
@@ -765,7 +896,6 @@ fun SuperAdminControlsTab(
     billingConfig: SuperUserBillingConfig?,
     masterSecurityPrefs: MasterSecurityPreferences,
     appUpdateReleases: List<AppUpdateRelease>,
-    onlinePortalApkReleases: List<OnlinePortalApkRelease>,
     isMutating: Boolean,
     onSaveGlobalControls: (
         allowNewRegistrations: Boolean,
@@ -790,19 +920,6 @@ fun SuperAdminControlsTab(
     onToggleAppUpdateActive: (AppUpdateRelease, Boolean) -> Unit,
     onToggleAppUpdateMandatory: (AppUpdateRelease, Boolean) -> Unit,
     onDeleteAppUpdate: (AppUpdateRelease) -> Unit,
-    onPublishOnlinePortalApk: (
-        versionName: String,
-        versionCode: Int,
-        apkFileName: String,
-        apkFileSizeBytes: Long,
-        downloadUrl: String,
-        releaseNotes: String,
-        active: Boolean,
-        onDone: (OnlinePortalApkRelease) -> Unit
-    ) -> Unit,
-    onToggleOnlinePortalApkActive: (OnlinePortalApkRelease, Boolean) -> Unit,
-    onResolvedOnlinePortalApkSize: (String, Long) -> Unit,
-    onDeleteOnlinePortalApk: (OnlinePortalApkRelease) -> Unit,
     onMessage: (String) -> Unit,
     onChangeMasterPassword: (String, String, (Boolean, String) -> Unit) -> Unit,
     onConfigureMasterPin: (Boolean, String?, (Boolean, String) -> Unit) -> Unit,
@@ -833,13 +950,17 @@ fun SuperAdminControlsTab(
         )
     }
     var showMasterSecurityDialog by remember { mutableStateOf(false) }
+    val listState = rememberLazyListState()
+    BindScrollPerformanceGate(listState)
 
     LazyColumn(
+        state = listState,
         modifier = Modifier
             .fillMaxSize()
             .testTag("super_admin_controls_list"),
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 26.dp, bottom = 18.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+        flingBehavior = rememberSmoothVerticalFlingBehavior()
     ) {
         // Exclusive Master Owner Auto-Reply Settings Card
         item(key = "controls_master_auto_reply") {
@@ -859,19 +980,6 @@ fun SuperAdminControlsTab(
                 onToggleActive = onToggleAppUpdateActive,
                 onToggleMandatory = onToggleAppUpdateMandatory,
                 onDeleteRelease = onDeleteAppUpdate,
-                onMessage = onMessage
-            )
-        }
-
-        // Exclusive Master Owner Online Portal APK (In-App Google Drive Download, Persistent Storage, Share & History)
-        item(key = "controls_online_portal_apk_distribution") {
-            SuperAdminOnlinePortalApkCard(
-                releases = onlinePortalApkReleases,
-                isMutating = isMutating,
-                onPublishRelease = onPublishOnlinePortalApk,
-                onToggleActive = onToggleOnlinePortalApkActive,
-                onResolvedFileSize = onResolvedOnlinePortalApkSize,
-                onDeleteRelease = onDeleteOnlinePortalApk,
                 onMessage = onMessage
             )
         }

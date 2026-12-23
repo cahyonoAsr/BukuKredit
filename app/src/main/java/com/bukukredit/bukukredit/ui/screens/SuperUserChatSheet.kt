@@ -88,6 +88,7 @@ import com.bukukredit.bukukredit.ui.theme.LocalAppAppearance
 import com.bukukredit.bukukredit.ui.theme.LocalScreenSecurityEnabled
 import com.bukukredit.bukukredit.ui.theme.MonetPopupContainer
 import com.bukukredit.bukukredit.ui.theme.SyncDialogWindowSecureFlag
+import com.bukukredit.bukukredit.ui.theme.rememberSmoothVerticalFlingBehavior
 
 private val ReadReceiptBlue = Color(0xFF2563EB)
 
@@ -500,7 +501,8 @@ fun SuperUserChatSheet(
                         .fillMaxWidth()
                         .testTag("super_user_chat_message_list"),
                     contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    flingBehavior = rememberSmoothVerticalFlingBehavior()
                 ) {
                     items(visibleMessages, key = { it.id.ifBlank { "${it.sentAtMillis}_${it.senderUid}" } }) { msg ->
                         val isOwnMessage = msg.senderEmail.equals(cleanSelfEmail, ignoreCase = true) ||
@@ -532,17 +534,6 @@ fun SuperUserChatSheet(
                             )
                         )
                 )
-
-                // AI Ringkasan Chat & Balasan Cepat 1 Ketukan (#9)
-                if (LocalAiFeatureAccess.current.isEnabled(com.bukukredit.bukukredit.data.model.AiManagedFeature.AI_CHAT_SMART_REPLY)) {
-                    AiSuperUserChatAssistBar(
-                        messages = visibleMessages,
-                        isMaster = isMaster,
-                        onSelectReplyDraft = { reply ->
-                            draftText = reply
-                        }
-                    )
-                }
 
                 // === PINNED BOTTOM COMPOSER ===
                 Column(

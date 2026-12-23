@@ -379,7 +379,8 @@ private fun rememberTopBoundaryEffectPhase(
             TopBoundaryEffectPreset.AURORA_FLOW -> 5.6f
             TopBoundaryEffectPreset.LIQUID_GLINT -> 4.6f
             TopBoundaryEffectPreset.STARLIGHT_SPARK -> 4.0f
-            else -> 4.5f
+            TopBoundaryEffectPreset.TAB_REACTIVE,
+            TopBoundaryEffectPreset.STATIC_CLEAN -> 4.5f
         }
         val speed = appearance.animationSpeed.coerceIn(0.5f, 2.0f)
         val cycleMs = (baseCycleSeconds * 1000f / speed).coerceIn(1800f, 9000f)

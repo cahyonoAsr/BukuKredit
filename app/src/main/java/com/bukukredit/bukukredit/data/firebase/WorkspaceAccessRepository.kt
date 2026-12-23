@@ -1,11 +1,9 @@
 package com.bukukredit.bukukredit.data.firebase
 
-import com.bukukredit.bukukredit.data.model.AiManagedFeature
 import com.bukukredit.bukukredit.data.model.AppUpdateRelease
 import com.bukukredit.bukukredit.data.model.ChatMediaType
 import com.bukukredit.bukukredit.data.model.InviteStatus
 import com.bukukredit.bukukredit.data.model.JoinedWorkspace
-import com.bukukredit.bukukredit.data.model.OnlinePortalApkRelease
 import com.bukukredit.bukukredit.data.model.StaffAllowedAppMode
 import com.bukukredit.bukukredit.data.model.StaffAuthConstants
 import com.bukukredit.bukukredit.data.model.SuperUserBillingConfig
@@ -41,11 +39,18 @@ import kotlinx.coroutines.withTimeoutOrNull
 
 class WorkspaceAccessRepository(
     private val db: FirebaseFirestore,
-    private val auth: FirebaseAuth = Firebase.auth
+    private val auth: FirebaseAuth = Firebase.auth,
+    private val fallbackLocalUid: String? = null,
+    private val fallbackLocalEmail: String? = null
 ) {
     private fun requireSignedInUid(): String {
         return auth.currentUser?.uid
+            ?: fallbackLocalUid?.takeIf { it.isNotBlank() }
             ?: throw IllegalStateException("Pengguna harus masuk dengan Google terlebih dahulu.")
+    }
+
+    private fun currentEmailNormalized(): String {
+        return (auth.currentUser?.email ?: fallbackLocalEmail).orEmpty().trim().lowercase()
     }
 
     private fun <T : Any> Flow<List<T>>.catchListWithLocalFallback(
@@ -133,7 +138,7 @@ class WorkspaceAccessRepository(
                     id = personalUid,
                     workspaceId = workspaceId,
                     memberUid = personalUid,
-                    email = auth.currentUser?.email.orEmpty(),
+                    email = currentEmailNormalized(),
                     displayName = auth.currentUser?.displayName.orEmpty().ifBlank { "Pemilik Usaha" },
                     role = WorkspaceRole.SUPER_USER.name,
                     inviteId = "",
@@ -145,6 +150,15 @@ class WorkspaceAccessRepository(
         val path = "users/$workspaceId/members/$personalUid"
         val docRef = db.collection("users").document(workspaceId)
             .collection("members").document(personalUid)
+        val cachedSnap = withTimeoutOrNull(1_200L) {
+            runCatching { docRef.get(Source.CACHE).await() }.getOrNull()
+        }
+        if (cachedSnap != null && cachedSnap.exists()) {
+            val cachedMember = cachedSnap.toObject(WorkspaceMember::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+            if (cachedMember != null) {
+                emit(cachedMember)
+            }
+        }
         emitAll(
             docRef.snapshots()
                 .map { snap ->
@@ -201,7 +215,7 @@ class WorkspaceAccessRepository(
     }
 
     fun observePendingInvitesForCurrentUser(): Flow<List<WorkspaceInvite>> {
-        val email = auth.currentUser?.email?.trim()?.lowercase().orEmpty()
+        val email = currentEmailNormalized()
         if (email.isBlank()) return flowOf(emptyList())
         return flow {
             val uid = requireSignedInUid()
@@ -285,7 +299,7 @@ class WorkspaceAccessRepository(
             val cleanEmail = targetEmail.trim().lowercase().take(120)
             val cleanName = targetName.trim().ifEmpty { cleanEmail.substringBefore("@") }.take(80)
             require(cleanEmail.contains("@") && cleanEmail.length >= 3) { "Format email Google tidak valid." }
-            val selfEmail = auth.currentUser?.email?.trim()?.lowercase().orEmpty()
+            val selfEmail = currentEmailNormalized()
             require(cleanEmail != selfEmail) { "Tidak dapat mengundang email Anda sendiri." }
 
             val adminUids = listOf(workspaceId, uid).distinct().take(20)
@@ -560,7 +574,7 @@ class WorkspaceAccessRepository(
         val path = "superUserLicenses/$docId"
         return try {
             requireSignedInUid()
-            val selfEmail = auth.currentUser?.email?.trim()?.lowercase().orEmpty()
+            val selfEmail = currentEmailNormalized()
             require(StaffAuthConstants.isMasterGoogleAccount(selfEmail)) {
                 "Hanya admin utama (${StaffAuthConstants.SUPER_USER_ID}) yang dapat mengelola Super User."
             }
@@ -633,71 +647,6 @@ class WorkspaceAccessRepository(
         }
     }
 
-    suspend fun updateSuperUserAiFeatures(
-        licenseId: String,
-        allowedAiFeatures: List<String>
-    ): Result<List<String>> {
-        val cleanId = licenseId.trim()
-        val path = "superUserLicenses/$cleanId"
-        return try {
-            requireSignedInUid()
-            val selfEmail = auth.currentUser?.email?.trim()?.lowercase().orEmpty()
-            require(StaffAuthConstants.isMasterGoogleAccount(selfEmail)) {
-                "Hanya admin utama (${StaffAuthConstants.SUPER_USER_ID}) yang dapat mengatur izin AI Super User."
-            }
-            require(cleanId.isNotBlank()) { "ID lisensi Super User tidak valid." }
-            val sanitized = AiManagedFeature.sanitizeIds(allowedAiFeatures)
-            db.collection("superUserLicenses").document(cleanId).update(
-                mapOf(
-                    "allowedAiFeatures" to sanitized,
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-            ).await()
-            Result.success(sanitized)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.UPDATE, path)
-            Result.failure(e)
-        }
-    }
-
-    suspend fun bulkUpdateSuperUserAiFeatures(
-        licenses: List<SuperUserLicense>,
-        allowedAiFeatures: List<String>,
-        onlyActive: Boolean
-    ): Result<Int> {
-        return try {
-            requireSignedInUid()
-            val selfEmail = auth.currentUser?.email?.trim()?.lowercase().orEmpty()
-            require(StaffAuthConstants.isMasterGoogleAccount(selfEmail)) {
-                "Hanya admin utama (${StaffAuthConstants.SUPER_USER_ID}) yang dapat mengatur izin AI massal."
-            }
-            val now = System.currentTimeMillis()
-            val targets = licenses.filter { lic ->
-                lic.id.isNotBlank() && (!onlyActive || lic.isUsable(now))
-            }
-            if (targets.isEmpty()) return Result.success(0)
-            val sanitized = AiManagedFeature.sanitizeIds(allowedAiFeatures)
-            var updated = 0
-            targets.forEach { lic ->
-                db.collection("superUserLicenses").document(lic.id).update(
-                    mapOf(
-                        "allowedAiFeatures" to sanitized,
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    )
-                ).await()
-                updated++
-            }
-            Result.success(updated)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.UPDATE, "superUserLicenses")
-            Result.failure(e)
-        }
-    }
-
     suspend fun updateSuperUserFirebaseAppCheckToken(
         licenseId: String,
         rawToken: String
@@ -707,7 +656,7 @@ class WorkspaceAccessRepository(
         val path = "superUserLicenses/$cleanId"
         return try {
             requireSignedInUid()
-            val selfEmail = auth.currentUser?.email?.trim()?.lowercase().orEmpty()
+            val selfEmail = currentEmailNormalized()
             require(StaffAuthConstants.isMasterGoogleAccount(selfEmail)) {
                 "Hanya admin utama (${StaffAuthConstants.SUPER_USER_ID}) yang dapat mengatur Token Firebase App Check Super User."
             }
@@ -740,7 +689,7 @@ class WorkspaceAccessRepository(
         val cleanToken = rawToken.trim()
         return try {
             requireSignedInUid()
-            val selfEmail = auth.currentUser?.email?.trim()?.lowercase().orEmpty()
+            val selfEmail = currentEmailNormalized()
             require(StaffAuthConstants.isMasterGoogleAccount(selfEmail)) {
                 "Hanya admin utama (${StaffAuthConstants.SUPER_USER_ID}) yang dapat membagikan Token Firebase App Check ke semua Super User."
             }
@@ -780,7 +729,7 @@ class WorkspaceAccessRepository(
         val path = "superUserLicenses/${license.id}"
         return try {
             requireSignedInUid()
-            val selfEmail = auth.currentUser?.email?.trim()?.lowercase().orEmpty()
+            val selfEmail = currentEmailNormalized()
             require(StaffAuthConstants.isMasterGoogleAccount(selfEmail)) {
                 "Hanya admin utama (${StaffAuthConstants.SUPER_USER_ID}) yang dapat menambah waktu Super User."
             }
@@ -821,7 +770,7 @@ class WorkspaceAccessRepository(
         val path = "superUserLicenses/$licenseId"
         return try {
             requireSignedInUid()
-            val selfEmail = auth.currentUser?.email?.trim()?.lowercase().orEmpty()
+            val selfEmail = currentEmailNormalized()
             require(StaffAuthConstants.isMasterGoogleAccount(selfEmail)) {
                 "Hanya admin utama (${StaffAuthConstants.SUPER_USER_ID}) yang dapat mengatur masa aktif Super User."
             }
@@ -851,7 +800,7 @@ class WorkspaceAccessRepository(
         val path = "superUserLicenses/$licenseId"
         return try {
             requireSignedInUid()
-            val selfEmail = auth.currentUser?.email?.trim()?.lowercase().orEmpty()
+            val selfEmail = currentEmailNormalized()
             require(StaffAuthConstants.isMasterGoogleAccount(selfEmail)) {
                 "Hanya admin utama (${StaffAuthConstants.SUPER_USER_ID}) yang dapat mereset sandi Super User."
             }
@@ -879,7 +828,7 @@ class WorkspaceAccessRepository(
         val path = "superUserLicenses/$licenseId"
         return try {
             requireSignedInUid()
-            val selfEmail = auth.currentUser?.email?.trim()?.lowercase().orEmpty()
+            val selfEmail = currentEmailNormalized()
             require(StaffAuthConstants.isMasterGoogleAccount(selfEmail)) {
                 "Hanya admin utama (${StaffAuthConstants.SUPER_USER_ID}) yang dapat mengubah status Super User."
             }
@@ -907,7 +856,7 @@ class WorkspaceAccessRepository(
         val path = "superUserLicenses"
         return try {
             requireSignedInUid()
-            val selfEmail = auth.currentUser?.email?.trim()?.lowercase().orEmpty()
+            val selfEmail = currentEmailNormalized()
             require(StaffAuthConstants.isMasterGoogleAccount(selfEmail)) {
                 "Hanya admin utama yang dapat melakukan perpanjangan massal."
             }
@@ -953,7 +902,7 @@ class WorkspaceAccessRepository(
         val path = "superUserLicenses"
         return try {
             requireSignedInUid()
-            val selfEmail = auth.currentUser?.email?.trim()?.lowercase().orEmpty()
+            val selfEmail = currentEmailNormalized()
             require(StaffAuthConstants.isMasterGoogleAccount(selfEmail)) {
                 "Hanya admin utama yang dapat menonaktifkan akun habis massal."
             }
@@ -988,7 +937,7 @@ class WorkspaceAccessRepository(
         val path = "superUserLicenses/$licenseId"
         return try {
             requireSignedInUid()
-            val selfEmail = auth.currentUser?.email?.trim()?.lowercase().orEmpty()
+            val selfEmail = currentEmailNormalized()
             require(StaffAuthConstants.isMasterGoogleAccount(selfEmail)) {
                 "Hanya admin utama (${StaffAuthConstants.SUPER_USER_ID}) yang dapat menghapus Super User."
             }
@@ -1068,7 +1017,7 @@ class WorkspaceAccessRepository(
         val path = "superUserRequests"
         return try {
             val uid = requireSignedInUid()
-            val signedInEmail = auth.currentUser?.email?.trim()?.lowercase().orEmpty()
+            val signedInEmail = currentEmailNormalized()
             val cleanInputEmail = emailInput.trim().lowercase()
             require(signedInEmail.contains("@") && signedInEmail.length >= 3) {
                 "Email akun Google aktif tidak ditemukan."
@@ -1085,6 +1034,22 @@ class WorkspaceAccessRepository(
             val safeDays = requestedDays.coerceIn(1, 3650)
             val cleanWa = whatsappNumber.trim().take(30)
             require(cleanWa.length >= 4) { "Nomor WhatsApp wajib diisi dengan benar." }
+
+            // Bersihkan pengajuan PENDING sebelumnya milik akun yang sama agar tidak menumpuk duplikat di antrean
+            runCatching {
+                val existingPending = db.collection("superUserRequests")
+                    .whereEqualTo("requesterUid", uid)
+                    .get()
+                    .await()
+                val stalePendingDocs = existingPending.documents.filter { doc ->
+                    doc.getString("status").equals(SuperUserRequestStatus.PENDING.name, ignoreCase = true)
+                }
+                if (stalePendingDocs.isNotEmpty()) {
+                    val cleanupBatch = db.batch()
+                    stalePendingDocs.forEach { cleanupBatch.delete(it.reference) }
+                    cleanupBatch.commit().await()
+                }
+            }
 
             val reqRef = db.collection("superUserRequests").document()
             reqRef.set(
@@ -1113,18 +1078,28 @@ class WorkspaceAccessRepository(
 
     suspend fun approveSuperUserRequest(
         request: SuperUserRegistrationRequest,
-        overrideDays: Int? = null
+        overrideDays: Int? = null,
+        allowedAppMode: StaffAllowedAppMode = StaffAllowedAppMode.BOTH,
+        maxStaffAccounts: Int = 0,
+        canExportBackup: Boolean = true,
+        canUseCalculator: Boolean = true,
+        adminTag: String = "",
+        adminNotes: String = ""
     ): Result<Long> {
         val cleanEmail = request.email.trim().lowercase().take(120)
         val licenseDocId = StaffAuthConstants.licenseDocumentIdForEmail(cleanEmail)
         val path = "superUserRequests/${request.id}"
         return try {
             requireSignedInUid()
-            val selfEmail = auth.currentUser?.email?.trim()?.lowercase().orEmpty()
+            val selfEmail = currentEmailNormalized()
             require(StaffAuthConstants.isMasterGoogleAccount(selfEmail)) {
                 "Hanya admin utama (${StaffAuthConstants.SUPER_USER_ID}) yang dapat menerima pendaftaran Super User."
             }
             val grantedDays = (overrideDays ?: request.requestedDays).coerceIn(1, 3650)
+            val safeMaxStaff = maxStaffAccounts.coerceIn(0, 500)
+            val cleanTag = adminTag.trim().take(40)
+            val defaultNote = "Disetujui dari pendaftaran Super User ($grantedDays hari)"
+            val finalNotes = adminNotes.trim().ifBlank { defaultNote }.take(200)
             val now = System.currentTimeMillis()
             val licenseRef = db.collection("superUserLicenses").document(licenseDocId)
             val existingLicenseSnap = licenseRef.get().await()
@@ -1148,10 +1123,16 @@ class WorkspaceAccessRepository(
                         "displayName" to request.displayName.trim().ifEmpty { cleanEmail.substringBefore("@") }.take(80),
                         "passwordHash" to request.passwordHash.take(128),
                         "phone" to request.whatsappNumber.trim().take(30),
-                        "notes" to "Disetujui dari pendaftaran Super User (+$grantedDays hari)",
+                        "notes" to finalNotes,
                         "durationDays" to effectiveDurationDays,
                         "expiresAtMillis" to newExpiry,
                         "active" to true,
+                        "allowedAppMode" to allowedAppMode.name,
+                        "maxStaffAccounts" to safeMaxStaff,
+                        "canExportBackup" to canExportBackup,
+                        "canUseCalculator" to canUseCalculator,
+                        "suspendReason" to "",
+                        "adminTag" to cleanTag,
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
                 )
@@ -1163,10 +1144,16 @@ class WorkspaceAccessRepository(
                         "displayName" to request.displayName.trim().ifEmpty { cleanEmail.substringBefore("@") }.take(80),
                         "passwordHash" to request.passwordHash.take(128),
                         "phone" to request.whatsappNumber.trim().take(30),
-                        "notes" to "Disetujui dari pendaftaran Super User ($grantedDays hari)",
+                        "notes" to finalNotes,
                         "durationDays" to grantedDays,
                         "expiresAtMillis" to newExpiry,
                         "active" to true,
+                        "allowedAppMode" to allowedAppMode.name,
+                        "maxStaffAccounts" to safeMaxStaff,
+                        "canExportBackup" to canExportBackup,
+                        "canUseCalculator" to canUseCalculator,
+                        "suspendReason" to "",
+                        "adminTag" to cleanTag,
                         "managedByEmail" to StaffAuthConstants.SUPER_USER_ID,
                         "createdAt" to FieldValue.serverTimestamp(),
                         "updatedAt" to FieldValue.serverTimestamp()
@@ -1174,16 +1161,18 @@ class WorkspaceAccessRepository(
                 )
             }
 
-            val reqRef = db.collection("superUserRequests").document(request.id)
-            batch.update(
-                reqRef,
-                mapOf(
-                    "status" to SuperUserRequestStatus.APPROVED.name,
-                    "reviewedByEmail" to StaffAuthConstants.SUPER_USER_ID,
-                    "reviewedAtMillis" to now,
-                    "updatedAt" to FieldValue.serverTimestamp()
+            if (request.id.isNotBlank() && request.statusEnum() == SuperUserRequestStatus.PENDING) {
+                val reqRef = db.collection("superUserRequests").document(request.id)
+                batch.update(
+                    reqRef,
+                    mapOf(
+                        "status" to SuperUserRequestStatus.APPROVED.name,
+                        "reviewedByEmail" to StaffAuthConstants.SUPER_USER_ID,
+                        "reviewedAtMillis" to now,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
                 )
-            )
+            }
             batch.commit().await()
             Result.success(newExpiry)
         } catch (e: CancellationException) {
@@ -1198,7 +1187,7 @@ class WorkspaceAccessRepository(
         val path = "superUserRequests/$requestId"
         return try {
             requireSignedInUid()
-            val selfEmail = auth.currentUser?.email?.trim()?.lowercase().orEmpty()
+            val selfEmail = currentEmailNormalized()
             require(StaffAuthConstants.isMasterGoogleAccount(selfEmail)) {
                 "Hanya admin utama (${StaffAuthConstants.SUPER_USER_ID}) yang dapat menolak pendaftaran Super User."
             }
@@ -1223,7 +1212,7 @@ class WorkspaceAccessRepository(
         val path = "superUserRequests/$requestId"
         return try {
             requireSignedInUid()
-            val selfEmail = auth.currentUser?.email?.trim()?.lowercase().orEmpty()
+            val selfEmail = currentEmailNormalized()
             require(StaffAuthConstants.isMasterGoogleAccount(selfEmail)) {
                 "Hanya admin utama (${StaffAuthConstants.SUPER_USER_ID}) yang dapat menghapus riwayat pendaftaran."
             }
@@ -1331,7 +1320,7 @@ class WorkspaceAccessRepository(
         val path = "superUserChats"
         return try {
             val uid = requireSignedInUid()
-            val selfEmail = auth.currentUser?.email?.trim()?.lowercase().orEmpty()
+            val selfEmail = currentEmailNormalized()
             require(selfEmail.length >= 3 && selfEmail.contains("@")) {
                 "Email akun Google tidak valid."
             }
@@ -1420,7 +1409,7 @@ class WorkspaceAccessRepository(
         val path = "superUserChats"
         return try {
             requireSignedInUid()
-            val selfEmail = auth.currentUser?.email?.trim()?.lowercase().orEmpty()
+            val selfEmail = currentEmailNormalized()
             if (selfEmail.length < 3 || !selfEmail.contains("@")) return Result.success(Unit)
             val now = System.currentTimeMillis()
             cleanIds.chunked(300).forEach { chunk ->
@@ -1499,7 +1488,7 @@ class WorkspaceAccessRepository(
         val path = "superUserBillingConfig/default"
         return try {
             requireSignedInUid()
-            val selfEmail = auth.currentUser?.email?.trim()?.lowercase().orEmpty()
+            val selfEmail = currentEmailNormalized()
             require(StaffAuthConstants.isMasterGoogleAccount(selfEmail)) {
                 "Hanya Admin Utama yang dapat mengubah pengaturan pembayaran sewa Super User."
             }
@@ -1568,7 +1557,7 @@ class WorkspaceAccessRepository(
         val path = "superUserBillingConfig/default"
         return try {
             requireSignedInUid()
-            val selfEmail = auth.currentUser?.email?.trim()?.lowercase().orEmpty()
+            val selfEmail = currentEmailNormalized()
             require(StaffAuthConstants.isMasterGoogleAccount(selfEmail)) {
                 "Hanya Admin Utama yang dapat mengubah kebijakan global Super User."
             }
@@ -1629,7 +1618,7 @@ class WorkspaceAccessRepository(
         val path = "superUserBillingConfig/default"
         return try {
             requireSignedInUid()
-            val selfEmail = auth.currentUser?.email?.trim()?.lowercase().orEmpty()
+            val selfEmail = currentEmailNormalized()
             require(StaffAuthConstants.isMasterGoogleAccount(selfEmail)) {
                 "Hanya Super User Utama yang dapat mengatur balas otomatis chat."
             }
@@ -1813,7 +1802,7 @@ class WorkspaceAccessRepository(
         val path = "superUserRenewalRequests"
         return try {
             val uid = requireSignedInUid()
-            val signedInEmail = auth.currentUser?.email?.trim()?.lowercase().orEmpty()
+            val signedInEmail = currentEmailNormalized()
             require(signedInEmail.contains("@") && signedInEmail.length >= 3) {
                 "Email akun Google aktif tidak ditemukan."
             }
@@ -1869,7 +1858,7 @@ class WorkspaceAccessRepository(
         val path = "superUserRenewalRequests/${request.id}"
         return try {
             requireSignedInUid()
-            val selfEmail = auth.currentUser?.email?.trim()?.lowercase().orEmpty()
+            val selfEmail = currentEmailNormalized()
             require(StaffAuthConstants.isMasterGoogleAccount(selfEmail)) {
                 "Hanya Admin Utama yang dapat menyetujui perpanjangan sewa Super User."
             }
@@ -1944,7 +1933,7 @@ class WorkspaceAccessRepository(
         val path = "superUserRenewalRequests/$renewalId"
         return try {
             requireSignedInUid()
-            val selfEmail = auth.currentUser?.email?.trim()?.lowercase().orEmpty()
+            val selfEmail = currentEmailNormalized()
             require(StaffAuthConstants.isMasterGoogleAccount(selfEmail)) {
                 "Hanya Admin Utama yang dapat menolak perpanjangan sewa Super User."
             }
@@ -1984,7 +1973,7 @@ class WorkspaceAccessRepository(
         val path = "superUserRenewalRequests"
         return try {
             requireSignedInUid()
-            val selfEmail = auth.currentUser?.email?.trim()?.lowercase().orEmpty()
+            val selfEmail = currentEmailNormalized()
             require(StaffAuthConstants.isMasterGoogleAccount(selfEmail)) {
                 "Hanya Admin Utama yang dapat membersihkan riwayat sewa massal."
             }
@@ -2053,7 +2042,7 @@ class WorkspaceAccessRepository(
         val path = "appUpdateReleases"
         return try {
             requireSignedInUid()
-            val selfEmail = auth.currentUser?.email?.trim()?.lowercase().orEmpty()
+            val selfEmail = currentEmailNormalized()
             require(StaffAuthConstants.isMasterGoogleAccount(selfEmail)) {
                 "Hanya Super User Utama (${StaffAuthConstants.SUPER_USER_ID}) yang dapat mengirim update APK."
             }
@@ -2102,7 +2091,7 @@ class WorkspaceAccessRepository(
         val path = "appUpdateReleases/$releaseId"
         return try {
             requireSignedInUid()
-            val selfEmail = auth.currentUser?.email?.trim()?.lowercase().orEmpty()
+            val selfEmail = currentEmailNormalized()
             require(StaffAuthConstants.isMasterGoogleAccount(selfEmail)) {
                 "Hanya Super User Utama yang dapat mengubah status rilis APK."
             }
@@ -2127,158 +2116,12 @@ class WorkspaceAccessRepository(
         val path = "appUpdateReleases/$releaseId"
         return try {
             requireSignedInUid()
-            val selfEmail = auth.currentUser?.email?.trim()?.lowercase().orEmpty()
+            val selfEmail = currentEmailNormalized()
             require(StaffAuthConstants.isMasterGoogleAccount(selfEmail)) {
                 "Hanya Super User Utama yang dapat menghapus riwayat APK."
             }
             require(releaseId.isNotBlank()) { "ID riwayat APK tidak valid." }
             db.collection("appUpdateReleases").document(releaseId).delete().await()
-            Result.success(Unit)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.DELETE, path)
-            Result.failure(e)
-        }
-    }
-
-    // --- Online Application APK Releases (Download In-App from Google Drive & Share — Managed by Super User Utama) ---
-
-    fun observeOnlinePortalApkReleases(): Flow<List<OnlinePortalApkRelease>> = flow {
-        val uid = requireSignedInUid()
-        val path = "onlinePortalApkReleases"
-        val colRef = db.collection("onlinePortalApkReleases")
-        emitAll(
-            colRef.snapshots()
-                .map { snap ->
-                    snap.toObjects(
-                        OnlinePortalApkRelease::class.java,
-                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-                    ).sortedWith(
-                        compareByDescending<OnlinePortalApkRelease> { it.effectivePublishedMillis() }
-                            .thenByDescending { it.versionCode }
-                    )
-                }
-                .catchListWithLocalFallback(
-                    uid = uid,
-                    path = path,
-                    query = colRef,
-                    modelClass = OnlinePortalApkRelease::class.java,
-                    postProcess = { list ->
-                        list.sortedWith(
-                            compareByDescending<OnlinePortalApkRelease> { it.effectivePublishedMillis() }
-                                .thenByDescending { it.versionCode }
-                        )
-                    }
-                )
-        )
-    }
-
-    suspend fun publishOnlinePortalApkRelease(
-        versionName: String,
-        versionCode: Int,
-        apkFileName: String,
-        apkFileSizeBytes: Long,
-        downloadUrl: String,
-        releaseNotes: String,
-        active: Boolean
-    ): Result<OnlinePortalApkRelease> {
-        val path = "onlinePortalApkReleases"
-        return try {
-            requireSignedInUid()
-            val selfEmail = auth.currentUser?.email?.trim()?.lowercase().orEmpty()
-            require(StaffAuthConstants.isMasterGoogleAccount(selfEmail)) {
-                "Hanya Super User Utama (${StaffAuthConstants.SUPER_USER_ID}) yang dapat menambah APK Pengajuan Online."
-            }
-            val cleanVersion = versionName.trim().take(40)
-            require(cleanVersion.isNotEmpty()) { "Nama versi (mis. 1.0.0) wajib diisi." }
-            val safeVersionCode = versionCode.coerceIn(1, 1_000_000)
-            val cleanFileName = apkFileName.trim().ifEmpty { "PengajuanOnline-v$cleanVersion.apk" }.take(160)
-            val safeSize = apkFileSizeBytes.coerceIn(0L, Int.MAX_VALUE.toLong())
-            val cleanUrl = downloadUrl.trim().take(1200)
-            require(cleanUrl.startsWith("https://") && cleanUrl.length >= 10) {
-                "Tautan Google Drive / unduh APK wajib menggunakan HTTPS yang valid (https://...)."
-            }
-            val cleanNotes = releaseNotes.trim().take(1500)
-            val now = System.currentTimeMillis()
-            val newDocRef = db.collection("onlinePortalApkReleases").document()
-            newDocRef.set(
-                mapOf(
-                    "versionName" to cleanVersion,
-                    "versionCode" to safeVersionCode,
-                    "apkFileName" to cleanFileName,
-                    "apkFileSizeBytes" to safeSize,
-                    "downloadUrl" to cleanUrl,
-                    "releaseNotes" to cleanNotes,
-                    "active" to active,
-                    "publishedByEmail" to StaffAuthConstants.SUPER_USER_ID,
-                    "publishedAtMillis" to now,
-                    "createdAt" to FieldValue.serverTimestamp(),
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-            ).await()
-            Result.success(
-                OnlinePortalApkRelease(
-                    id = newDocRef.id,
-                    versionName = cleanVersion,
-                    versionCode = safeVersionCode,
-                    apkFileName = cleanFileName,
-                    apkFileSizeBytes = safeSize,
-                    downloadUrl = cleanUrl,
-                    releaseNotes = cleanNotes,
-                    active = active,
-                    publishedByEmail = StaffAuthConstants.SUPER_USER_ID,
-                    publishedAtMillis = now
-                )
-            )
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.CREATE, path)
-            Result.failure(e)
-        }
-    }
-
-    suspend fun updateOnlinePortalApkRelease(
-        releaseId: String,
-        active: Boolean? = null,
-        apkFileSizeBytes: Long? = null
-    ): Result<Unit> {
-        val path = "onlinePortalApkReleases/$releaseId"
-        return try {
-            requireSignedInUid()
-            val selfEmail = auth.currentUser?.email?.trim()?.lowercase().orEmpty()
-            require(StaffAuthConstants.isMasterGoogleAccount(selfEmail)) {
-                "Hanya Super User Utama yang dapat memperbarui rilis APK Pengajuan Online."
-            }
-            require(releaseId.isNotBlank()) { "ID rilis APK Pengajuan Online tidak valid." }
-            val updates = mutableMapOf<String, Any>(
-                "updatedAt" to FieldValue.serverTimestamp()
-            )
-            if (active != null) updates["active"] = active
-            if (apkFileSizeBytes != null) {
-                updates["apkFileSizeBytes"] = apkFileSizeBytes.coerceIn(0L, Int.MAX_VALUE.toLong())
-            }
-            db.collection("onlinePortalApkReleases").document(releaseId).update(updates).await()
-            Result.success(Unit)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.UPDATE, path)
-            Result.failure(e)
-        }
-    }
-
-    suspend fun deleteOnlinePortalApkRelease(releaseId: String): Result<Unit> {
-        val path = "onlinePortalApkReleases/$releaseId"
-        return try {
-            requireSignedInUid()
-            val selfEmail = auth.currentUser?.email?.trim()?.lowercase().orEmpty()
-            require(StaffAuthConstants.isMasterGoogleAccount(selfEmail)) {
-                "Hanya Super User Utama yang dapat menghapus riwayat APK Pengajuan Online."
-            }
-            require(releaseId.isNotBlank()) { "ID riwayat APK Pengajuan Online tidak valid." }
-            db.collection("onlinePortalApkReleases").document(releaseId).delete().await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e

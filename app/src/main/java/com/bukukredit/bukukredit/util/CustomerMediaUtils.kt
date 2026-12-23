@@ -210,14 +210,32 @@ object CustomerMediaUtils {
         if (candidates.isEmpty()) return 0
         var warmed = 0
         val seenNames = HashSet<String>()
+        val maxDim = aiMaxDecodeDimensionPx.coerceIn(240, 1200)
+        val useRgb565 = aiForceRgb565
         candidates
             .sortedByDescending { it.lastModified() }
             .forEach { file ->
                 if (warmed >= maxFiles) return@forEach
                 if (!seenNames.add(file.name)) return@forEach
-                // Warm OS page cache & verify readable bitmap; keyed by file name fallback too
+                // Warm OS page cache with bounded downsampling so cold-start preloading never spikes heap/GC
                 val bmp = runCatching {
-                    BitmapFactory.decodeFile(file.absolutePath)?.asImageBitmap()
+                    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    BitmapFactory.decodeFile(file.absolutePath, bounds)
+                    var sample = 1
+                    if (bounds.outWidth > 0 && bounds.outHeight > 0) {
+                        val longest = max(bounds.outWidth, bounds.outHeight)
+                        while (longest / sample > maxDim) {
+                            sample *= 2
+                        }
+                    }
+                    val opts = BitmapFactory.Options().apply {
+                        inSampleSize = sample
+                        inMutable = false
+                        if (useRgb565) {
+                            inPreferredConfig = Bitmap.Config.RGB_565
+                        }
+                    }
+                    BitmapFactory.decodeFile(file.absolutePath, opts)?.asImageBitmap()
                 }.getOrNull()
                 if (bmp != null) {
                     imageBitmapCache.put("file:${file.name}", bmp)
@@ -235,19 +253,20 @@ object CustomerMediaUtils {
      * Proactively trims the in-memory ImageBitmap LruCache in response to Android OS
      * memory pressure callbacks (`onTrimMemory`) or peak-hour heap optimization,
      * preventing GC stutter and OOM while keeping the hottest active thumbnails in RAM.
+     *
+     * Uses Android 14+ safe thresholds (matching `TRIM_MEMORY_UI_HIDDEN` = 20,
+     * `TRIM_MEMORY_BACKGROUND` = 40, and legacy critical/complete = 15/80) without
+     * referencing deprecated `ComponentCallbacks2` constants.
      */
     fun trimRamImageCache(level: Int) {
         when {
-            level >= android.content.ComponentCallbacks2.TRIM_MEMORY_COMPLETE ||
-                level == android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL -> {
+            level >= 80 || level == 15 -> {
                 imageBitmapCache.evictAll()
             }
-            level >= android.content.ComponentCallbacks2.TRIM_MEMORY_BACKGROUND ||
-                level == android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW -> {
+            level >= android.content.ComponentCallbacks2.TRIM_MEMORY_BACKGROUND || level == 10 -> {
                 imageBitmapCache.trimToSize((maxRamCacheSizeKb / 4).coerceAtLeast(1024))
             }
-            level >= android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN ||
-                level == android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_MODERATE -> {
+            level >= android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN || level >= 5 -> {
                 imageBitmapCache.trimToSize((maxRamCacheSizeKb / 2).coerceAtLeast(2048))
             }
         }
@@ -634,14 +653,17 @@ fun rememberDecodedImageBitmap(base64: String): ImageBitmap? {
     val cached = remember(base64) {
         if (base64.isBlank()) null else CustomerMediaUtils.getCachedImageBitmap(base64)
     }
-    val bitmap by produceState(initialValue = cached, key1 = base64) {
+    val decodedState = remember(base64) {
+        androidx.compose.runtime.mutableStateOf(cached)
+    }
+    androidx.compose.runtime.LaunchedEffect(base64) {
         if (base64.isBlank()) {
-            value = null
-        } else if (value == null) {
-            value = withContext(Dispatchers.Default) {
+            decodedState.value = null
+        } else if (decodedState.value == null) {
+            decodedState.value = withContext(Dispatchers.Default) {
                 CustomerMediaUtils.decodeBase64ToImageBitmap(base64)
             }
         }
     }
-    return bitmap
+    return cached ?: decodedState.value
 }

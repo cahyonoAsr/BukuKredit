@@ -17,9 +17,9 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.BluetoothSearching
 import androidx.compose.material.icons.rounded.Bluetooth
 import androidx.compose.material.icons.rounded.BluetoothDisabled
-import androidx.compose.material.icons.rounded.BluetoothSearching
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.Print
@@ -126,7 +126,7 @@ fun BluetoothPrinterPickerDialog(
             ) {
                 Icon(
                     imageVector = if (discoveryState.isDiscovering) {
-                        Icons.Rounded.BluetoothSearching
+                        Icons.AutoMirrored.Rounded.BluetoothSearching
                     } else if (discoveryState.isBluetoothEnabled) {
                         Icons.Rounded.Bluetooth
                     } else {

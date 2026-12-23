@@ -801,12 +801,11 @@ object AppIntelligenceGuardian {
             runCatching {
                 com.bukukredit.bukukredit.util.CustomerMediaUtils.trimRamImageCache(
                     if (isLowRam || heapPct >= 82) {
-                        android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW
+                        android.content.ComponentCallbacks2.TRIM_MEMORY_BACKGROUND
                     } else {
-                        android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_MODERATE
+                        android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN
                     }
                 )
-                System.gc()
             }
             val afterUsedBytes = (runtime.totalMemory() - runtime.freeMemory()).coerceAtLeast(0L)
             usedMb = (afterUsedBytes / (1024L * 1024L)).toInt().coerceAtLeast(1)

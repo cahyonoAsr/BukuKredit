@@ -42,10 +42,10 @@ import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.InstallMobile
 import androidx.compose.material.icons.rounded.NewReleases
-import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Share
@@ -501,7 +501,7 @@ fun SuperAdminAppUpdateCard(
                                         modifier = Modifier.testTag("sa_open_update_link_${rel.id}")
                                     ) {
                                         Icon(
-                                            Icons.Rounded.OpenInNew,
+                                            Icons.AutoMirrored.Rounded.OpenInNew,
                                             contentDescription = "Uji buka tautan APK",
                                             tint = MaterialTheme.colorScheme.primary
                                         )
