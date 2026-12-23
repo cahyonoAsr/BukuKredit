@@ -500,7 +500,7 @@ private fun SuperAdminOverviewTab(
         modifier = Modifier
             .fillMaxSize()
             .testTag("super_admin_overview_list"),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 26.dp, bottom = 18.dp),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 26.dp, bottom = 8.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
         flingBehavior = rememberSmoothVerticalFlingBehavior()
     ) {

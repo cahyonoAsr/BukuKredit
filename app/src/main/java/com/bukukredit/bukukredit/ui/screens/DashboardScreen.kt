@@ -386,7 +386,7 @@ fun DashboardScreen(
                     start = 16.dp,
                     end = 16.dp,
                     top = 24.dp,
-                    bottom = bottomClearance + 28.dp
+                    bottom = bottomClearance + 12.dp
                 ),
             verticalArrangement = Arrangement.spacedBy(appearance.layoutDensity.itemSpacingDp.dp)
         ) {

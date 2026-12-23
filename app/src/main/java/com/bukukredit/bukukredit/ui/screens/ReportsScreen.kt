@@ -361,7 +361,7 @@ fun ReportsScreen(
                     containerColor = MaterialTheme.colorScheme.primary,
                     contentColor = MaterialTheme.colorScheme.onPrimary,
                     modifier = Modifier
-                        .padding(bottom = bottomClearance)
+                        .padding(bottom = (bottomClearance - 4.dp).coerceAtLeast(0.dp))
                         .tactilePressScale()
                         .testTag("add_cashflow_fab")
                 ) {
@@ -432,7 +432,7 @@ fun ReportsScreen(
                             start = 16.dp,
                             end = 16.dp,
                             top = listTopPadding,
-                            bottom = bottomClearance + 84.dp
+                            bottom = bottomClearance + 12.dp
                         ),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {

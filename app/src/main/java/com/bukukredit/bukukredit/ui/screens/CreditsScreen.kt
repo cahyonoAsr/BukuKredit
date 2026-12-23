@@ -317,7 +317,7 @@ fun CreditsScreen(
                     containerColor = MaterialTheme.colorScheme.primary,
                     contentColor = MaterialTheme.colorScheme.onPrimary,
                     modifier = Modifier
-                        .padding(bottom = bottomClearance)
+                        .padding(bottom = (bottomClearance - 4.dp).coerceAtLeast(0.dp))
                         .tactilePressScale()
                         .testTag("add_credit_fab")
                 ) {
@@ -366,7 +366,7 @@ fun CreditsScreen(
                             start = 16.dp,
                             end = 16.dp,
                             top = listTopPadding,
-                            bottom = bottomClearance + 148.dp
+                            bottom = bottomClearance + 12.dp
                         ),
                     verticalArrangement = Arrangement.spacedBy(listAppearance.layoutDensity.itemSpacingDp.dp)
                 ) {

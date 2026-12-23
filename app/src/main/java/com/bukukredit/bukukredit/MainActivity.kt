@@ -2507,7 +2507,7 @@ fun BukuKreditWorkspace(
                     hostState = snackbarHostState,
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
-                        .padding(bottom = if (!useRail) bottomOverlayClearance + 8.dp else 16.dp)
+                        .padding(bottom = if (!useRail) bottomOverlayClearance + 12.dp else 12.dp)
                 )
 
                 val receipt = selectedReceipt

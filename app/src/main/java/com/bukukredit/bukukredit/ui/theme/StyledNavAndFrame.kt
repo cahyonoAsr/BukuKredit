@@ -719,7 +719,7 @@ fun bottomBarOverlayClearanceFor(navBarStyle: NavBarStylePreset): Dp = when (nav
     NavBarStylePreset.FLOATING_PILL,
     NavBarStylePreset.GLASS_DOCK,
     NavBarStylePreset.NEON_FLOATING,
-    NavBarStylePreset.SPLIT_ISLAND -> 84.dp
+    NavBarStylePreset.SPLIT_ISLAND -> 76.dp
     NavBarStylePreset.COMPACT_ICONS -> 64.dp
     NavBarStylePreset.STANDARD,
     NavBarStylePreset.TOP_ACCENT_BAR,
@@ -728,9 +728,10 @@ fun bottomBarOverlayClearanceFor(navBarStyle: NavBarStylePreset): Dp = when (nav
 
 /**
  * Tahap 3: Clearance automatically follows symmetrical+curved auto-floating vs non-floating docked mode.
+ * Returns the exact visible top edge of the bottom navigation dock so screen padding (+12.dp ≈ 2mm) is uniform.
  */
 fun bottomBarOverlayClearanceFor(appearance: AppAppearancePreferences): Dp = when {
-    appearance.isAutoFloatingNavDock -> 84.dp
+    appearance.isAutoFloatingNavDock -> 76.dp
     appearance.navBarStyle == NavBarStylePreset.COMPACT_ICONS -> 64.dp
     else -> 72.dp
 }

@@ -261,7 +261,7 @@ fun CatalogScreen(
                     containerColor = MaterialTheme.colorScheme.primary,
                     contentColor = MaterialTheme.colorScheme.onPrimary,
                     modifier = Modifier
-                        .padding(bottom = bottomClearance)
+                        .padding(bottom = (bottomClearance - 4.dp).coerceAtLeast(0.dp))
                         .tactilePressScale()
                         .testTag(if (selectedTab == 0) "add_customer_fab" else "add_product_fab")
                 ) {
@@ -313,7 +313,7 @@ fun CatalogScreen(
                             start = 16.dp,
                             end = 16.dp,
                             top = listTopPadding,
-                            bottom = bottomClearance + 84.dp
+                            bottom = bottomClearance + 12.dp
                         ),
                     verticalArrangement = Arrangement.spacedBy(catalogAppearance.layoutDensity.itemSpacingDp.dp)
                 ) {

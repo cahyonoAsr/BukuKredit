@@ -381,7 +381,7 @@ fun SettingsScreen(
                         state = scrollState,
                         flingBehavior = rememberSmoothVerticalFlingBehavior()
                     )
-                    .padding(start = 16.dp, end = 16.dp, top = listTopPadding, bottom = bottomClearance + 16.dp),
+                    .padding(start = 16.dp, end = 16.dp, top = listTopPadding, bottom = bottomClearance + 12.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 // Masa Aktif Super User + Perpanjang Sewa for every Google account other than saputragadel@gmail.com
