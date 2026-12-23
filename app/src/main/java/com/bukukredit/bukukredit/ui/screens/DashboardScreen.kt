@@ -111,6 +111,7 @@ import com.bukukredit.bukukredit.ui.theme.LocalAppAppearance
 import com.bukukredit.bukukredit.ui.theme.LocalBottomNavOverlayClearance
 import com.bukukredit.bukukredit.ui.theme.PackButtonIcon
 import com.bukukredit.bukukredit.ui.theme.cardBorderForAppearance
+import com.bukukredit.bukukredit.ui.theme.crystalGlassBackdrop
 import com.bukukredit.bukukredit.ui.theme.tactilePressScale
 import com.bukukredit.bukukredit.util.rememberDecodedImageBitmap
 
@@ -223,7 +224,7 @@ fun DashboardScreen(
                         onClick = {
                             onToggleManualOfflineMode(!liveManualOffline)
                         },
-                        contentPadding = PaddingValues(horizontal = 10.dp),
+                        contentPadding = PaddingValues(horizontal = 9.dp),
                         shape = RoundedCornerShape(12.dp),
                         colors = ButtonDefaults.filledTonalButtonColors(
                             containerColor = if (liveManualOffline) {
@@ -238,17 +239,18 @@ fun DashboardScreen(
                             }
                         ),
                         modifier = Modifier
-                            .height(48.dp)
+                            .height(38.dp)
                             .testTag("dashboard_quick_offline_chip")
                     ) {
                         Icon(
                             imageVector = if (liveManualOffline) Icons.Rounded.CloudOff else Icons.Rounded.CloudDone,
                             contentDescription = if (liveManualOffline) "Matikan Mode Offline" else "Aktifkan Mode Offline",
-                            modifier = Modifier.size(18.dp)
+                            modifier = Modifier.size(16.dp)
                         )
-                        Spacer(modifier = Modifier.width(5.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
                         Text(
                             text = if (liveManualOffline) "Offline" else "Online",
+                            style = MaterialTheme.typography.labelMedium,
                             maxLines = 1
                         )
                     }
@@ -258,26 +260,30 @@ fun DashboardScreen(
                                 playSound(SoundEvent.CALCULATOR_TAP)
                                 onOpenCalculator()
                             },
-                            contentPadding = PaddingValues(horizontal = 12.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp),
                             shape = RoundedCornerShape(12.dp),
                             modifier = Modifier
-                                .height(48.dp)
+                                .height(38.dp)
                                 .testTag("dashboard_calculator_button")
                         ) {
                             PackButtonIcon(
                                 action = ButtonActionIcon.CALCULATOR,
                                 contentDescription = if (isHutangMode) "Kalkulator Pinjaman" else "Kalkulator Kredit",
                                 isHutangMode = isHutangMode,
-                                iconSize = 18.dp
+                                iconSize = 16.dp
                             )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("Kalkulator", maxLines = 1)
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = "Kalkulator",
+                                style = MaterialTheme.typography.labelMedium,
+                                maxLines = 1
+                            )
                         }
                     }
                     if (data.currentRole == WorkspaceRole.SUPER_USER) {
                         val hasUnread = unreadChatCount > 0
                         Box(
-                            modifier = Modifier.size(48.dp),
+                            modifier = Modifier.size(38.dp),
                             contentAlignment = Alignment.Center
                         ) {
                             FilledTonalIconButton(
@@ -299,7 +305,7 @@ fun DashboardScreen(
                                     }
                                 ),
                                 modifier = Modifier
-                                    .size(48.dp)
+                                    .size(38.dp)
                                     .tactilePressScale()
                                     .testTag("dashboard_chat_button")
                             ) {
@@ -310,7 +316,7 @@ fun DashboardScreen(
                                     } else {
                                         "Chat Super User"
                                     },
-                                    modifier = Modifier.size(22.dp)
+                                    modifier = Modifier.size(19.dp)
                                 )
                             }
                             Surface(
@@ -337,7 +343,7 @@ fun DashboardScreen(
                                         MaterialTheme.colorScheme.onSurfaceVariant
                                     },
                                     maxLines = 1,
-                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
                                 )
                             }
                         }
@@ -375,6 +381,8 @@ fun DashboardScreen(
                 )
             }
         }
+        val hasCrystalBlur = com.bukukredit.bukukredit.ui.theme.LocalCrystalBackdropState.current.blurredWallpaper != null &&
+            appearance.blurCardsEnabled
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -385,23 +393,35 @@ fun DashboardScreen(
                 .padding(
                     start = 16.dp,
                     end = 16.dp,
-                    top = 24.dp,
+                    top = com.bukukredit.bukukredit.ui.theme.TOP_CONTENT_GAP_1MM_DP,
                     bottom = bottomClearance + 12.dp
                 ),
             verticalArrangement = Arrangement.spacedBy(appearance.layoutDensity.itemSpacingDp.dp)
         ) {
             // 1. TOPMOST ITEM: Total Piutang Kredit Berjalan / Total Hutang Piutang Berjalan
-            val heroBorder = cardBorderForAppearance(appearance)
+            val heroBorder = if (hasCrystalBlur) null else cardBorderForAppearance(appearance)
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(MaterialTheme.shapes.large)
-                    .background(heroGradientBrush)
                     .then(
-                        if (heroBorder != null) {
-                            Modifier.border(heroBorder, MaterialTheme.shapes.large)
+                        if (hasCrystalBlur) {
+                            Modifier.crystalGlassBackdrop(
+                                cornerRadiusDp = 22.dp,
+                                tintColor = heroPrimary,
+                                tintAlpha = 0.72f,
+                                drawCrystalRim = true
+                            )
                         } else {
                             Modifier
+                                .clip(MaterialTheme.shapes.large)
+                                .background(heroGradientBrush)
+                                .then(
+                                    if (heroBorder != null) {
+                                        Modifier.border(heroBorder, MaterialTheme.shapes.large)
+                                    } else {
+                                        Modifier
+                                    }
+                                )
                         }
                     )
                     .testTag("dashboard_hero_banner")

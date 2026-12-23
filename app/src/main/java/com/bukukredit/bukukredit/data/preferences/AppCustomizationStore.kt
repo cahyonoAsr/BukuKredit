@@ -530,20 +530,20 @@ data class AppAppearancePreferences(
     val heroShimmerEnabled: Boolean = false,
     val pressBounceEnabled: Boolean = true,
     val navIconBounceEnabled: Boolean = true,
-    val blurPreset: BlurStylePreset = BlurStylePreset.OFF,
-    val glassMaterialStyle: GlassMaterialStyle = GlassMaterialStyle.STANDARD,
-    val glassReflectionStrength: Float = 0.35f,
-    val blurRadiusDp: Float = 0f,
-    val glassSurfaceAlpha: Float = 0.92f,
-    val glassBorderAlpha: Float = 0.18f,
+    val blurPreset: BlurStylePreset = BlurStylePreset.SOFT_FROST,
+    val glassMaterialStyle: GlassMaterialStyle = GlassMaterialStyle.FROSTED_TRANSLUCENT_GLASS,
+    val glassReflectionStrength: Float = 0.65f,
+    val blurRadiusDp: Float = 18f,
+    val glassSurfaceAlpha: Float = 0.68f,
+    val glassBorderAlpha: Float = 0.32f,
     val backdropIntensity: Float = 1.0f,
-    val blurTintStrength: Float = 0.12f,
-    val blurCardsEnabled: Boolean = false,
+    val blurTintStrength: Float = 0.14f,
+    val blurCardsEnabled: Boolean = true,
     val blurNavBarEnabled: Boolean = true,
-    val blurBackdropEnabled: Boolean = true,
+    val blurBackdropEnabled: Boolean = false,
     val popupGlassTheme: PopupGlassThemePreset = PopupGlassThemePreset.AUTO_MONET,
     val popupBlurIntensity: Float = 0.65f,
-    val popupGlassOpacity: Float = 0.94f,
+    val popupGlassOpacity: Float = 0.90f,
     val popupMonetTintStrength: Float = 0.55f,
     val topBoundaryShape: TopBoundaryShapePreset = TopBoundaryShapePreset.MINIMAL_FLAT,
     val topBoundaryEdgeStyle: TopBoundaryEdgeStylePreset = TopBoundaryEdgeStylePreset.FROSTED_GLASS_RIM,
@@ -556,7 +556,9 @@ data class AppAppearancePreferences(
     val hideBalancesOnDashboard: Boolean = false,
     val keepScreenOn: Boolean = false,
     val showDashboardChart: Boolean = true,
-    val showQuickActions: Boolean = true
+    val showQuickActions: Boolean = true,
+    val hideBottomNavBar: Boolean = false,
+    val customBackgroundImagePath: String = ""
 ) {
     /**
      * Tahap 3: Bottom nav dock automatically floats ONLY when it is both symmetrical AND curved.
@@ -1121,6 +1123,10 @@ class AppCustomizationStore(context: Context) {
         const val SCOVER_REQUIRE_PIN = "scover_require_pin"
         const val SCOVER_KEEP_AWAKE = "scover_keep_awake"
         const val SCOVER_HIDE_BARS = "scover_hide_bars"
+
+        // Crystal Glass UI & Custom Gallery Wallpaper
+        const val HIDE_BOTTOM_NAV_BAR = "hide_bottom_nav_bar"
+        const val CUSTOM_BG_IMAGE_PATH = "custom_bg_image_path"
     }
 
     val appearanceFlow: StateFlow<AppAppearancePreferences>
@@ -1491,21 +1497,21 @@ class AppCustomizationStore(context: Context) {
                 heroShimmerEnabled = kv.getBoolean(Keys.HERO_SHIMMER, false),
                 pressBounceEnabled = kv.getBoolean(Keys.PRESS_BOUNCE, true),
                 navIconBounceEnabled = kv.getBoolean(Keys.NAV_ICON_BOUNCE, true),
-                blurPreset = runCatching { BlurStylePreset.valueOf(kv.getString(Keys.BLUR_PRESET)) }.getOrDefault(BlurStylePreset.OFF),
-                glassMaterialStyle = runCatching { GlassMaterialStyle.valueOf(kv.getString(Keys.GLASS_MATERIAL)) }.getOrDefault(GlassMaterialStyle.STANDARD),
-                glassReflectionStrength = kv.getFloat(Keys.GLASS_REFLECTION, 0.35f).coerceIn(0f, 1f),
-                blurRadiusDp = kv.getFloat(Keys.BLUR_RADIUS, 0f).coerceIn(0f, 42f),
-                glassSurfaceAlpha = kv.getFloat(Keys.GLASS_ALPHA, 0.92f).coerceIn(0.32f, 1.0f),
-                glassBorderAlpha = kv.getFloat(Keys.GLASS_BORDER_ALPHA, 0.18f).coerceIn(0f, 0.55f),
+                blurPreset = runCatching { BlurStylePreset.valueOf(kv.getString(Keys.BLUR_PRESET)) }.getOrDefault(BlurStylePreset.SOFT_FROST),
+                glassMaterialStyle = runCatching { GlassMaterialStyle.valueOf(kv.getString(Keys.GLASS_MATERIAL)) }.getOrDefault(GlassMaterialStyle.FROSTED_TRANSLUCENT_GLASS),
+                glassReflectionStrength = kv.getFloat(Keys.GLASS_REFLECTION, 0.65f).coerceIn(0f, 1f),
+                blurRadiusDp = kv.getFloat(Keys.BLUR_RADIUS, 18f).coerceIn(0f, 42f),
+                glassSurfaceAlpha = kv.getFloat(Keys.GLASS_ALPHA, 0.68f).coerceIn(0.32f, 1.0f),
+                glassBorderAlpha = kv.getFloat(Keys.GLASS_BORDER_ALPHA, 0.32f).coerceIn(0f, 0.55f),
                 backdropIntensity = kv.getFloat(Keys.BACKDROP_INTENSITY, 1.0f).coerceIn(0.2f, 1.6f),
-                blurTintStrength = kv.getFloat(Keys.BLUR_TINT_STRENGTH, 0.12f).coerceIn(0f, 0.45f),
-                blurCardsEnabled = kv.getBoolean(Keys.BLUR_CARDS, false),
+                blurTintStrength = kv.getFloat(Keys.BLUR_TINT_STRENGTH, 0.14f).coerceIn(0f, 0.45f),
+                blurCardsEnabled = kv.getBoolean(Keys.BLUR_CARDS, true),
                 blurNavBarEnabled = kv.getBoolean(Keys.BLUR_NAV_BAR, true),
-                blurBackdropEnabled = kv.getBoolean(Keys.BLUR_BACKDROP, true),
+                blurBackdropEnabled = kv.getBoolean(Keys.BLUR_BACKDROP, false),
                 popupGlassTheme = runCatching { PopupGlassThemePreset.valueOf(kv.getString(Keys.POPUP_GLASS_THEME)) }
                     .getOrDefault(PopupGlassThemePreset.AUTO_MONET),
                 popupBlurIntensity = kv.getFloat(Keys.POPUP_BLUR_INTENSITY, 0.65f).coerceIn(0f, 1f),
-                popupGlassOpacity = kv.getFloat(Keys.POPUP_GLASS_OPACITY, 0.94f).coerceIn(0.84f, 0.99f),
+                popupGlassOpacity = kv.getFloat(Keys.POPUP_GLASS_OPACITY, 0.90f).coerceIn(0.84f, 0.99f),
                 popupMonetTintStrength = kv.getFloat(Keys.POPUP_MONET_TINT, 0.55f).coerceIn(0.15f, 1f),
                 topBoundaryShape = runCatching { TopBoundaryShapePreset.valueOf(kv.getString(Keys.TOP_BOUNDARY_SHAPE)) }
                     .getOrDefault(TopBoundaryShapePreset.MINIMAL_FLAT),
@@ -1522,7 +1528,9 @@ class AppCustomizationStore(context: Context) {
                 hideBalancesOnDashboard = kv.getBoolean(Keys.HIDE_BALANCES, false),
                 keepScreenOn = kv.getBoolean(Keys.KEEP_SCREEN_ON, false),
                 showDashboardChart = kv.getBoolean(Keys.SHOW_DASHBOARD_CHART, true),
-                showQuickActions = kv.getBoolean(Keys.SHOW_QUICK_ACTIONS, true)
+                showQuickActions = kv.getBoolean(Keys.SHOW_QUICK_ACTIONS, true),
+                hideBottomNavBar = kv.getBoolean(Keys.HIDE_BOTTOM_NAV_BAR, false),
+                customBackgroundImagePath = kv.getString(Keys.CUSTOM_BG_IMAGE_PATH, "")
             )
         }
 
@@ -1553,7 +1561,8 @@ class AppCustomizationStore(context: Context) {
                 popupMonetTintStrength = prefs.popupMonetTintStrength.coerceIn(0.15f, 1f),
                 topBoundaryCurveDepthDp = prefs.topBoundaryCurveDepthDp.coerceIn(8f, 34f),
                 topBoundaryThicknessDp = prefs.topBoundaryThicknessDp.coerceIn(0.8f, 4.2f),
-                topBoundaryGlowStrength = prefs.topBoundaryGlowStrength.coerceIn(0f, 1f)
+                topBoundaryGlowStrength = prefs.topBoundaryGlowStrength.coerceIn(0f, 1f),
+                customBackgroundImagePath = prefs.customBackgroundImagePath.trim()
             )
             kv.write {
                 putString(Keys.THEME_MODE, sanitized.themeMode.name)
@@ -1630,6 +1639,8 @@ class AppCustomizationStore(context: Context) {
                 putBoolean(Keys.KEEP_SCREEN_ON, sanitized.keepScreenOn)
                 putBoolean(Keys.SHOW_DASHBOARD_CHART, sanitized.showDashboardChart)
                 putBoolean(Keys.SHOW_QUICK_ACTIONS, sanitized.showQuickActions)
+                putBoolean(Keys.HIDE_BOTTOM_NAV_BAR, sanitized.hideBottomNavBar)
+                putString(Keys.CUSTOM_BG_IMAGE_PATH, sanitized.customBackgroundImagePath)
             }
             return sanitized
         }

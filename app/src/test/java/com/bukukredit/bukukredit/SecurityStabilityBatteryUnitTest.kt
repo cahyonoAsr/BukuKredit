@@ -14,7 +14,7 @@ class SecurityStabilityBatteryUnitTest {
 
     @Test
     fun pbkdf2V2Hashing_verifiesAndPreservesBackwardCompatibility() {
-        val secret = "Cahyono_202406056"
+        val secret = "SandiBaruMaster#2026"
         val hashedV2 = MasterSecurityManager.hashSecretPbkdf2(secret)
         assertTrue("Expected pbkdf2_v2 prefix", hashedV2.startsWith("pbkdf2_v2$100000$"))
         assertTrue(MasterSecurityManager.verifySecret(secret, hashedV2))
@@ -25,8 +25,10 @@ class SecurityStabilityBatteryUnitTest {
         assertTrue(MasterSecurityManager.verifySecret(secret, legacySha))
         assertFalse(MasterSecurityManager.verifySecret("OtherPass", legacySha))
 
-        // Default master password verification remains intact
-        assertTrue(MasterSecurityManager.verifyMasterPassword(secret, null, null))
+        // Hardcoded default Master password has been removed: unconfigured hash MUST reject login
+        assertFalse(MasterSecurityManager.hasConfiguredMasterPassword(null, null))
+        assertFalse(MasterSecurityManager.verifyMasterPassword(secret, null, null))
+        assertTrue(MasterSecurityManager.hasConfiguredMasterPassword(hashedV2, null))
         assertTrue(MasterSecurityManager.verifyMasterPassword(secret, hashedV2, null))
     }
 

@@ -76,7 +76,7 @@ class BluetoothPrinterReceiptTest {
         assertTrue(plain.contains("Pokok Kredit"))
         assertTrue(plain.contains("Total Masuk"))
         assertTrue(plain.contains("SISA SALDO"))
-        assertTrue(plain.contains("SISA CICILAN"))
+        assertTrue(plain.contains("SISA TENOR"))
         assertTrue(plain.contains("Tagihan Berikutnya"))
         assertTrue(plain.contains("Harus Lunas"))
 
@@ -89,7 +89,7 @@ class BluetoothPrinterReceiptTest {
         )
         val text58 = escPos58.toString(Charsets.US_ASCII)
         assertTrue(text58.contains("DETAIL TAGIHAN"))
-        assertTrue(text58.contains("DIBAYAR SKRG:"))
+        assertTrue(text58.contains("DIBAYAR:"))
         assertTrue(text58.contains("SISA SALDO:"))
         assertTrue(text58.contains("SISA TENOR:"))
         assertTrue(text58.contains("Tagihan Berikutnya:"))

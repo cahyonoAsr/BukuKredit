@@ -10,13 +10,18 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material3.MaterialTheme
 import android.content.Context
 import android.os.PowerManager
@@ -425,9 +430,16 @@ private fun rememberTopBoundaryEffectPhase(
 }
 
 /**
- * Full-screen Android 17 drawer layout placing the screen's topmost title/header above
- * a precision edge-to-edge (`x = 0` to `x = width`) customizable top boundary drawer sheet
- * supporting 14 symmetrical shapes, 10 edge styles, 6 handle styles, and 8 silky effects.
+ * Exact 1 mm (~6.dp) uniform top gap between the floating top boundary capsule and the first
+ * content card / search bar across ALL 5 tabs (Beranda, Kredit, Data, Laporan, Akun).
+ */
+val TOP_CONTENT_GAP_1MM_DP: Dp = 6.dp
+
+/**
+ * Full-screen layout placing a floating frosted Crystal Glass top boundary capsule
+ * (with integrated Nova Studio Top Navigation trigger) directly above the scrollable content sheet.
+ * When Crystal Glass mode is active, the sheet body stays transparent so the sharp wallpaper shines
+ * cleanly between frosted foreground cards and every tab aligns at exact [TOP_CONTENT_GAP_1MM_DP].
  */
 @Composable
 fun Android17UpwardDrawerLayout(
@@ -438,33 +450,96 @@ fun Android17UpwardDrawerLayout(
     drawerContent: @Composable BoxScope.() -> Unit
 ) {
     val safeTopHeaderPadding = LocalTopCurvedBoundaryClearance.current.coerceAtLeast(8.dp)
+    val openTopNavigation = LocalOpenTopNavigation.current
+    val crystalState = LocalCrystalBackdropState.current
+    val isCrystalMode = crystalState.sharpWallpaper != null && (
+        appearance.glassMaterialStyle == GlassMaterialStyle.FROSTED_TRANSLUCENT_GLASS ||
+            crystalState.isCustomPhoto ||
+            !appearance.blurBackdropEnabled
+        )
 
     Column(modifier = modifier.fillMaxSize()) {
-        // Topmost header zone right above the customizable Android 17 drawer boundary
-        Box(
+        // Tahap 1: Floating Frosted Top Boundary Capsule (identical Y-height across all 5 tabs)
+        androidx.compose.foundation.layout.Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(
-                    start = 16.dp,
-                    end = 16.dp,
+                    start = 12.dp,
+                    end = 12.dp,
                     top = safeTopHeaderPadding,
-                    bottom = 6.dp
+                    bottom = 0.dp
                 )
+                .then(
+                    if (isCrystalMode) {
+                        Modifier.crystalGlassBackdrop(
+                            cornerRadiusDp = 24.dp,
+                            drawCrystalRim = true
+                        )
+                    } else {
+                        Modifier
+                            .clip(androidx.compose.foundation.shape.RoundedCornerShape(24.dp))
+                            .background(MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.92f))
+                    }
+                )
+                .padding(horizontal = 12.dp, vertical = 8.dp)
+                .testTag("floating_top_boundary_${activeTabKey.lowercase()}"),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            topHeader()
+            if (openTopNavigation != null) {
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(androidx.compose.foundation.shape.RoundedCornerShape(12.dp))
+                        .background(
+                            Brush.linearGradient(
+                                colors = listOf(Color(0xFF6BA66E), Color(0xFF3E6F44))
+                            )
+                        )
+                        .clickable { openTopNavigation() }
+                        .testTag("floating_top_nav_trigger"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    androidx.compose.material3.Icon(
+                        imageVector = androidx.compose.material.icons.Icons.Rounded.Menu,
+                        contentDescription = "Buka Navigasi Atas",
+                        tint = Color.White,
+                        modifier = Modifier.size(21.dp)
+                    )
+                }
+                androidx.compose.foundation.layout.Spacer(modifier = Modifier.width(10.dp))
+            }
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .defaultMinSize(minHeight = 40.dp),
+                contentAlignment = Alignment.CenterStart
+            ) {
+                topHeader()
+            }
         }
 
-        // Full-width edge-to-edge precision drawer sheet
-        PrecisionTopBoundaryDrawerHost(
-            activeTriggerKey = activeTabKey,
-            appearance = appearance,
-            forceAnimateInPreview = false,
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth()
-                .testTag("android17_upward_drawer_${activeTabKey.lowercase()}"),
-            drawerContent = drawerContent
-        )
+        if (isCrystalMode) {
+            // Transparent host over razor-sharp wallpaper so every tab starts at exact 1 mm (6.dp) gap
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .testTag("android17_upward_drawer_${activeTabKey.lowercase()}"),
+                content = drawerContent
+            )
+        } else {
+            // Legacy full-width edge-to-edge precision curved drawer sheet for classic non-glass themes
+            PrecisionTopBoundaryDrawerHost(
+                activeTriggerKey = activeTabKey,
+                appearance = appearance,
+                forceAnimateInPreview = false,
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .testTag("android17_upward_drawer_${activeTabKey.lowercase()}"),
+                drawerContent = drawerContent
+            )
+        }
     }
 }
 

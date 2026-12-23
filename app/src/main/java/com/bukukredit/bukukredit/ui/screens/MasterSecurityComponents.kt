@@ -148,7 +148,7 @@ fun MasterSecuritySummaryCard(
 
             Text(
                 text = buildString {
-                    append(if (securityPrefs.hasCustomMasterPassword) "Sandi Kustom PBKDF2 Aktif" else "Sandi Standar")
+                    append(if (securityPrefs.hasCustomMasterPassword) "Sandi Kustom PBKDF2 Aktif" else "Sandi Belum Diatur")
                     append(" • ")
                     append(if (securityPrefs.pinEnabled) "PIN Vault Aktif" else "PIN Belum Aktif")
                     append(" • ")

@@ -504,6 +504,8 @@ fun MonetPopupContainer(
     val tintScale = appearance.popupMonetTintStrength.coerceIn(0.15f, 1f)
     val blurGlowScale = appearance.popupBlurIntensity.coerceIn(0f, 1f)
 
+    val hasCrystalBlur = LocalCrystalBackdropState.current.blurredWallpaper != null
+
     MaterialTheme(colorScheme = readableScheme) {
         Surface(
             modifier = modifier
@@ -514,7 +516,18 @@ fun MonetPopupContainer(
                     initialScale = 0.962f,
                     enableVerticalFloat = !topCornersOnly
                 )
-                .clip(shape)
+                .then(
+                    if (hasCrystalBlur) {
+                        Modifier.crystalGlassBackdrop(
+                            cornerRadiusDp = cornerRadiusDp,
+                            tintColor = readableScheme.surface.copy(alpha = 1f),
+                            tintAlpha = if (tones.isDark) 0.80f else 0.86f,
+                            drawCrystalRim = true
+                        )
+                    } else {
+                        Modifier.clip(shape)
+                    }
+                )
                 .drawWithCache {
                     val radiusPx = cornerRadiusDp.toPx()
                     val cornerRad = CornerRadius(radiusPx, radiusPx)
@@ -730,10 +743,10 @@ fun MonetPopupContainer(
                     }
                 },
             shape = shape,
-            color = readableScheme.surface,
+            color = if (hasCrystalBlur) Color.Transparent else readableScheme.surface,
             contentColor = readableScheme.onSurface,
-            tonalElevation = if (tones.materialStyle.isTrueTranslucentInterior) 0.dp else 2.dp,
-            shadowElevation = if (topCornersOnly || tones.materialStyle.isTrueTranslucentInterior) 0.dp else 14.dp
+            tonalElevation = if (hasCrystalBlur || tones.materialStyle.isTrueTranslucentInterior) 0.dp else 2.dp,
+            shadowElevation = if (hasCrystalBlur || topCornersOnly || tones.materialStyle.isTrueTranslucentInterior) 0.dp else 14.dp
         ) {
             SyncDialogWindowSecureFlag(LocalScreenSecurityEnabled.current)
             content()
@@ -762,6 +775,13 @@ private fun applyDialogWindowSecureFlag(view: android.view.View, secure: Boolean
     // GPU graphicsLayer entrance runs on frame 1 with zero double-fade lag.
     if (dialogWindow.attributes.windowAnimations != 0) {
         runCatching { dialogWindow.setWindowAnimations(0) }
+    }
+    // Tahap 5: Real frosted window backdrop blur behind popups on Android 12+ (API 31+)
+    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
+        runCatching {
+            dialogWindow.addFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
+            dialogWindow.attributes.blurBehindRadius = 26
+        }
     }
     val currentHasFlag = (dialogWindow.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE) != 0
     if (secure && !currentHasFlag) {

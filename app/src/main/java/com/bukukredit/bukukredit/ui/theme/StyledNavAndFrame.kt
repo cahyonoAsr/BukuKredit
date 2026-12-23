@@ -930,24 +930,35 @@ fun StyledBottomNavBar(
         val navShadowElev = if (isGlassNav || navAlpha < 0.92f) 0.dp else lightNavElevation
 
         val isLiquidOptic = appearance.glassMaterialStyle.isLiquidGlassOptic
+        val useCrystalNavBlur = appearance.blurNavBarEnabled &&
+            LocalCrystalBackdropState.current.blurredWallpaper != null
         Box(
             modifier = modifier
                 .fillMaxWidth()
                 .padding(horizontal = floatingHorizontalMargin, vertical = 6.dp)
         ) {
             Surface(
-                color = resolvedContainer,
+                color = if (useCrystalNavBlur) Color.Transparent else resolvedContainer,
                 shape = RoundedCornerShape(floatingCornerDp),
-                tonalElevation = navTonalElev,
-                shadowElevation = navShadowElev,
-                border = if (isLiquidOptic) null else resolveBarBorder(borderAlpha),
+                tonalElevation = if (useCrystalNavBlur) 0.dp else navTonalElev,
+                shadowElevation = if (useCrystalNavBlur) 0.dp else navShadowElev,
+                border = if (useCrystalNavBlur || isLiquidOptic) null else resolveBarBorder(borderAlpha),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .glassAndFrameOverlay(
-                        appearance = effectiveOverlayAppearance,
-                        colorScheme = colorScheme,
-                        cornerRadiusDp = floatingCornerDp,
-                        drawGlassRim = isLiquidOptic
+                    .then(
+                        if (useCrystalNavBlur) {
+                            Modifier.crystalGlassBackdrop(
+                                cornerRadiusDp = floatingCornerDp,
+                                drawCrystalRim = true
+                            )
+                        } else {
+                            Modifier.glassAndFrameOverlay(
+                                appearance = effectiveOverlayAppearance,
+                                colorScheme = colorScheme,
+                                cornerRadiusDp = floatingCornerDp,
+                                drawGlassRim = isLiquidOptic
+                            )
+                        }
                     )
             ) {
                 StyledNavItemsRow(
@@ -974,22 +985,33 @@ fun StyledBottomNavBar(
         val rowHeight = if (appearance.navBarStyle == NavBarStylePreset.COMPACT_ICONS) 64.dp else 72.dp
         val rowHorizPad = if (appearance.navBarStyle == NavBarStylePreset.COMPACT_ICONS) 2.dp else 4.dp
         val suppressFlatGlassLine = isGlassNav || navAlpha < 0.92f
-        val dockedBorder = if (!topCurvedOnly && suppressFlatGlassLine) null else resolveBarBorder(0.45f)
+        val useCrystalNavBlur = appearance.blurNavBarEnabled &&
+            LocalCrystalBackdropState.current.blurredWallpaper != null
+        val dockedBorder = if (useCrystalNavBlur || (!topCurvedOnly && suppressFlatGlassLine)) null else resolveBarBorder(0.45f)
 
         Surface(
-            color = resolvedContainer,
+            color = if (useCrystalNavBlur) Color.Transparent else resolvedContainer,
             shape = dockedShape,
-            tonalElevation = if (suppressFlatGlassLine) 0.dp else (navElevation * 0.5f).coerceAtMost(4.dp),
-            shadowElevation = if (topCurvedOnly && !suppressFlatGlassLine) lightNavElevation else 0.dp,
+            tonalElevation = if (useCrystalNavBlur || suppressFlatGlassLine) 0.dp else (navElevation * 0.5f).coerceAtMost(4.dp),
+            shadowElevation = if (!useCrystalNavBlur && topCurvedOnly && !suppressFlatGlassLine) lightNavElevation else 0.dp,
             border = dockedBorder,
             modifier = modifier
                 .fillMaxWidth()
-                .glassAndFrameOverlay(
-                    appearance = appearance,
-                    colorScheme = colorScheme,
-                    cornerRadiusDp = dockedCornerDp,
-                    topCornersOnly = topCurvedOnly,
-                    drawGlassRim = false
+                .then(
+                    if (useCrystalNavBlur) {
+                        Modifier.crystalGlassBackdrop(
+                            cornerRadiusDp = dockedCornerDp,
+                            drawCrystalRim = true
+                        )
+                    } else {
+                        Modifier.glassAndFrameOverlay(
+                            appearance = appearance,
+                            colorScheme = colorScheme,
+                            cornerRadiusDp = dockedCornerDp,
+                            topCornersOnly = topCurvedOnly,
+                            drawGlassRim = false
+                        )
+                    }
                 )
         ) {
             StyledNavItemsRow(
@@ -1628,8 +1650,31 @@ fun StyledFloatingActionButton(
 ) {
     val appearance = LocalAppAppearance.current
     val colorScheme = MaterialTheme.colorScheme
+    val hasCrystalBlur = LocalCrystalBackdropState.current.blurredWallpaper != null
     val isLiquidOptic = appearance.glassMaterialStyle.isLiquidGlassOptic
-    if (isLiquidOptic) {
+    if (hasCrystalBlur) {
+        val isDark = colorScheme.surface.luminance() < 0.5f
+        FloatingActionButton(
+            onClick = onClick,
+            shape = CircleShape,
+            containerColor = Color.Transparent,
+            contentColor = Color.White,
+            elevation = FloatingActionButtonDefaults.elevation(
+                defaultElevation = 0.dp,
+                pressedElevation = 0.dp,
+                focusedElevation = 0.dp,
+                hoveredElevation = 0.dp
+            ),
+            modifier = modifier.crystalGlassBackdrop(
+                cornerRadiusDp = 28.dp,
+                tintColor = containerColor,
+                tintAlpha = if (isDark) 0.54f else 0.50f,
+                drawCrystalRim = true
+            )
+        ) {
+            content()
+        }
+    } else if (isLiquidOptic) {
         val isDark = colorScheme.surface.luminance() < 0.5f
         val glassFill = lerp(
             if (isDark) Color(0xFF1A2636) else Color(0xFFFFFFFF),

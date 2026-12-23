@@ -31,26 +31,34 @@ class ExampleRobolectricTest {
   }
 
   @Test
-  fun `super user credential lock accepts only exact credentials`() {
+  fun `super user credential lock accepts only configured password hash`() {
+    val masterHash = com.bukukredit.bukukredit.util.MasterSecurityManager.hashSecretPbkdf2("MasterBaru#2026")
+    assertFalse(
+      StaffAuthConstants.verifySuperUser(
+        "saputragadel@gmail.com",
+        "MasterBaru#2026",
+        null
+      )
+    )
     assertTrue(
       StaffAuthConstants.verifySuperUser(
         "saputragadel@gmail.com",
-        "Cahyono_202406056",
-        null
+        "MasterBaru#2026",
+        masterHash
       )
     )
     assertFalse(
       StaffAuthConstants.verifySuperUser(
         "saputragadel@gmail.com",
         "wrong_password",
-        null
+        masterHash
       )
     )
     assertFalse(
       StaffAuthConstants.verifySuperUser(
         "other@gmail.com",
-        "Cahyono_202406056",
-        null
+        "MasterBaru#2026",
+        masterHash
       )
     )
   }
@@ -193,23 +201,35 @@ class ExampleRobolectricTest {
   @Test
   fun `any signed in google account can verify as super user for its isolated workspace while rejecting wrong id or password`() {
     val googleAccountB = "toko.cabang2@gmail.com"
+    val licenseHash = StaffAuthConstants.sha256("SandiAwalCabang#1")
 
-    // Account B can authenticate through Super User form using its own Google email + Super User password
-    assertTrue(
+    // Unconfigured password hash must fail closed (no hardcoded default password)
+    assertFalse(
       StaffAuthConstants.verifySuperUser(
         inputId = googleAccountB,
-        inputPassword = StaffAuthConstants.SUPER_USER_DEFAULT_PASS,
+        inputPassword = "SandiAwalCabang#1",
         customPasswordHash = null,
         activeGoogleEmail = googleAccountB
       )
     )
-    // Account B can also authenticate using the master Super User ID + Super User password
+    // Account B authenticates using its own Google email + configured license password hash
+    assertTrue(
+      StaffAuthConstants.verifySuperUser(
+        inputId = googleAccountB,
+        inputPassword = "SandiAwalCabang#1",
+        customPasswordHash = null,
+        activeGoogleEmail = googleAccountB,
+        licensePasswordHash = licenseHash
+      )
+    )
+    // Account B can also authenticate using the master Super User ID + its configured password hash
     assertTrue(
       StaffAuthConstants.verifySuperUser(
         inputId = StaffAuthConstants.SUPER_USER_ID,
-        inputPassword = StaffAuthConstants.SUPER_USER_DEFAULT_PASS,
+        inputPassword = "SandiAwalCabang#1",
         customPasswordHash = null,
-        activeGoogleEmail = googleAccountB
+        activeGoogleEmail = googleAccountB,
+        licensePasswordHash = licenseHash
       )
     )
     // Account B with wrong password is rejected
@@ -218,34 +238,38 @@ class ExampleRobolectricTest {
         inputId = googleAccountB,
         inputPassword = "password_salah",
         customPasswordHash = null,
-        activeGoogleEmail = googleAccountB
+        activeGoogleEmail = googleAccountB,
+        licensePasswordHash = licenseHash
       )
     )
     // Unrelated third email is rejected even with valid password
     assertFalse(
       StaffAuthConstants.verifySuperUser(
         inputId = "oranglain@gmail.com",
-        inputPassword = StaffAuthConstants.SUPER_USER_DEFAULT_PASS,
+        inputPassword = "SandiAwalCabang#1",
         customPasswordHash = null,
-        activeGoogleEmail = googleAccountB
+        activeGoogleEmail = googleAccountB,
+        licensePasswordHash = licenseHash
       )
     )
-    // Custom Super User password per isolated Google account overrides default password
+    // Custom Super User password per isolated Google account overrides initial license password
     val customHash = StaffAuthConstants.sha256("SandiKhususCabang2#99")
     assertTrue(
       StaffAuthConstants.verifySuperUser(
         inputId = googleAccountB,
         inputPassword = "SandiKhususCabang2#99",
         customPasswordHash = customHash,
-        activeGoogleEmail = googleAccountB
+        activeGoogleEmail = googleAccountB,
+        licensePasswordHash = licenseHash
       )
     )
     assertFalse(
       StaffAuthConstants.verifySuperUser(
         inputId = googleAccountB,
-        inputPassword = StaffAuthConstants.SUPER_USER_DEFAULT_PASS,
+        inputPassword = "SandiAwalCabang#1",
         customPasswordHash = customHash,
-        activeGoogleEmail = googleAccountB
+        activeGoogleEmail = googleAccountB,
+        licensePasswordHash = licenseHash
       )
     )
   }

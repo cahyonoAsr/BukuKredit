@@ -832,7 +832,11 @@ fun ReportsScreen(
                         .fillMaxWidth()
                         .graphicsLayer {}
                         .onSizeChanged { if (it.height != floatingControlsHeightPx) floatingControlsHeightPx = it.height }
-                        .padding(start = 16.dp, end = 16.dp, top = 22.dp)
+                        .padding(
+                            start = 16.dp,
+                            end = 16.dp,
+                            top = com.bukukredit.bukukredit.ui.theme.TOP_CONTENT_GAP_1MM_DP
+                        )
                 ) {
                     SlimFloatingSearchBar(
                         query = searchQuery,

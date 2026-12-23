@@ -111,6 +111,7 @@ import com.bukukredit.bukukredit.data.model.SuperUserRenewalRequest
 import com.bukukredit.bukukredit.data.model.WorkspaceInvite
 import com.bukukredit.bukukredit.data.model.WorkspaceRole
 import com.bukukredit.bukukredit.data.preferences.AppAppearancePreferences
+import com.bukukredit.bukukredit.data.preferences.AppThemeMode
 import com.bukukredit.bukukredit.data.preferences.ReceiptDisplayPreferences
 import com.bukukredit.bukukredit.data.preferences.CalculatorRatePreferences
 import com.bukukredit.bukukredit.data.preferences.ScreenCoverPreferences
@@ -118,8 +119,11 @@ import com.bukukredit.bukukredit.data.preferences.ScreenCoverTheme
 import com.bukukredit.bukukredit.BuildConfig
 import com.bukukredit.bukukredit.R
 import androidx.compose.material.icons.rounded.BlurOn
+import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.NightsStay
+import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.ui.res.stringResource
 import com.bukukredit.bukukredit.service.AppSoundPreferences
 import com.bukukredit.bukukredit.service.BackupBundle
@@ -141,6 +145,7 @@ import com.bukukredit.bukukredit.ui.theme.LocalAppAppearance
 import com.bukukredit.bukukredit.ui.theme.LocalBottomNavOverlayClearance
 import com.bukukredit.bukukredit.ui.theme.PackButtonIcon
 import com.bukukredit.bukukredit.ui.theme.cardBorderForAppearance
+import com.bukukredit.bukukredit.ui.theme.crystalGlassBackdrop
 import com.bukukredit.bukukredit.ui.theme.rememberSmoothVerticalFlingBehavior
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.rounded.Fingerprint
@@ -185,6 +190,7 @@ fun SettingsScreen(
     onPreviewScreenCoverTheme: (ScreenCoverTheme) -> Unit = {},
     onSaveAppearance: (AppAppearancePreferences) -> Unit,
     onResetAppearance: () -> Unit,
+    onPickGalleryBackground: () -> Unit = {},
     onSaveSoundPrefs: (AppSoundPreferences) -> Unit = {},
     onResetSoundPrefs: () -> Unit = {},
     onSaveReceiptPrefs: (ReceiptDisplayPreferences) -> Unit,
@@ -1004,6 +1010,123 @@ fun SettingsScreen(
                     }
             }
         }
+
+        // Tampilan Kaca Kristal, Latar Galeri (Tajam Tanpa Blur), Mode Malam & Sembunyikan Navigasi Bawah
+        run {
+            val isDarkSelected = appearancePrefs.themeMode == AppThemeMode.DARK ||
+                appearancePrefs.themeMode == AppThemeMode.GLASS_DARK ||
+                appearancePrefs.themeMode == AppThemeMode.AMOLED ||
+                appearancePrefs.themeMode == AppThemeMode.MIDNIGHT ||
+                appearancePrefs.themeMode == AppThemeMode.FOREST ||
+                appearancePrefs.themeMode == AppThemeMode.NEON_CYBER ||
+                appearancePrefs.themeMode == AppThemeMode.AURORA_GLASS
+            val hasCustomBg = appearancePrefs.customBackgroundImagePath.isNotBlank()
+            CollapsibleSettingsDropdownCard(
+                title = "Tampilan Kaca Kristal & Latar Galeri",
+                subtitle = buildString {
+                    append(if (hasCustomBg) "Foto galeri aktif (latar tajam)" else "Latar Nova Studio default")
+                    append(" • ")
+                    append(if (appearancePrefs.hideBottomNavBar) "Dock bawah disembunyikan" else "Dock bawah tampil")
+                },
+                icon = Icons.Rounded.Palette,
+                badgeText = if (hasCustomBg) "Galeri" else "Kaca",
+                headerTestTag = "settings_dropdown_crystal_appearance"
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Mode Malam",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = "Ubah nuansa kaca kristal terang atau gelap",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Switch(
+                            checked = isDarkSelected,
+                            onCheckedChange = { dark ->
+                                onSaveAppearance(
+                                    appearancePrefs.copy(
+                                        themeMode = if (dark) AppThemeMode.GLASS_DARK else AppThemeMode.GLASS_LIGHT
+                                    )
+                                )
+                            },
+                            modifier = Modifier.testTag("settings_dark_mode_switch")
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Sembunyikan Navigasi Bawah",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = "Gunakan menu Navigasi Atas untuk berpindah halaman",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Switch(
+                            checked = appearancePrefs.hideBottomNavBar,
+                            onCheckedChange = { hide ->
+                                onSaveAppearance(appearancePrefs.copy(hideBottomNavBar = hide))
+                            },
+                            modifier = Modifier.testTag("settings_hide_bottom_nav_switch")
+                        )
+                    }
+
+                    Button(
+                        onClick = onPickGalleryBackground,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(46.dp)
+                            .testTag("settings_pick_gallery_bg_button")
+                    ) {
+                        Icon(Icons.Rounded.Image, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Ganti Latar Belakang dari Galeri")
+                    }
+
+                    OutlinedButton(
+                        onClick = onResetAppearance,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(44.dp)
+                            .testTag("settings_reset_default_appearance_button")
+                    ) {
+                        Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Kembali ke Default Tampilan")
+                    }
+                }
+            }
+        }
+
+        // Pengaturan Suara Lengkap & 50 Efek Suara Unik
+        SoundSettingsCard(
+            soundPrefs = soundPrefs,
+            activeAppMode = data.appMode,
+            onSaveSoundPrefs = onSaveSoundPrefs,
+            onResetSoundPrefs = onResetSoundPrefs
+        )
 
         // Keamanan Transaksi Sensitif (PIN 6 Digit + Biometrik) & Layar Tetap Menyala
         run {
@@ -2162,22 +2285,46 @@ fun SettingsScreen(
             }
 
             // Floating & pinned Active Account Info Card (Keterangan Akun)
-            val floatingBorder = cardBorderForAppearance(settingsAppearance) ?: BorderStroke(
-                width = 1.dp,
-                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.72f)
-            )
-            Surface(
-                shape = RoundedCornerShape(16.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerLowest,
-                border = floatingBorder,
-                shadowElevation = 4.dp,
-                tonalElevation = 2.dp,
+            val hasAccountCrystalBlur = com.bukukredit.bukukredit.ui.theme.LocalCrystalBackdropState.current.blurredWallpaper != null &&
+                settingsAppearance.blurCardsEnabled
+            val floatingBorder = if (hasAccountCrystalBlur) {
+                null
+            } else {
+                cardBorderForAppearance(settingsAppearance) ?: BorderStroke(
+                    width = 1.dp,
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.72f)
+                )
+            }
+            Box(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .fillMaxWidth()
-                    .onSizeChanged { floatingAccountHeightPx = it.height }
-                    .padding(start = 16.dp, end = 16.dp, top = 22.dp)
+                    .onSizeChanged { if (it.height != floatingAccountHeightPx) floatingAccountHeightPx = it.height }
+                    .padding(
+                        start = 16.dp,
+                        end = 16.dp,
+                        top = com.bukukredit.bukukredit.ui.theme.TOP_CONTENT_GAP_1MM_DP
+                    )
             ) {
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = if (hasAccountCrystalBlur) Color.Transparent else MaterialTheme.colorScheme.surfaceContainerLowest,
+                    border = floatingBorder,
+                    shadowElevation = if (hasAccountCrystalBlur) 0.dp else 4.dp,
+                    tonalElevation = if (hasAccountCrystalBlur) 0.dp else 2.dp,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .then(
+                            if (hasAccountCrystalBlur) {
+                                Modifier.crystalGlassBackdrop(
+                                    cornerRadiusDp = 18.dp,
+                                    drawCrystalRim = true
+                                )
+                            } else {
+                                Modifier
+                            }
+                        )
+                ) {
                 Column(
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -2314,6 +2461,7 @@ fun SettingsScreen(
                             Text("Keluar", style = MaterialTheme.typography.labelMedium, maxLines = 1)
                         }
                     }
+                }
                 }
             }
         }

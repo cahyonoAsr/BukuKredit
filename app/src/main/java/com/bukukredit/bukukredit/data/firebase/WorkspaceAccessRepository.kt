@@ -1208,6 +1208,86 @@ class WorkspaceAccessRepository(
         }
     }
 
+    /**
+     * Blocks a newly registered (auto-active 7-day) Super User immediately by BOTH marking the
+     * registration request as REJECTED and writing an inactive (`active = false`) license document
+     * under `superUserLicenses/{emailHash}` so they cannot re-register to bypass the block.
+     */
+    suspend fun blockSuperUserRequest(
+        request: SuperUserRegistrationRequest,
+        reason: String = ""
+    ): Result<Unit> {
+        val cleanEmail = request.email.trim().lowercase().take(120)
+        val licenseDocId = StaffAuthConstants.licenseDocumentIdForEmail(cleanEmail)
+        val path = "superUserRequests/${request.id}"
+        return try {
+            requireSignedInUid()
+            val selfEmail = currentEmailNormalized()
+            require(StaffAuthConstants.isMasterGoogleAccount(selfEmail)) {
+                "Hanya admin utama (${StaffAuthConstants.SUPER_USER_ID}) yang dapat memblokir Super User."
+            }
+            val now = System.currentTimeMillis()
+            val cleanReason = reason.trim().ifBlank { "Akses diblokir oleh Super User Utama" }.take(200)
+            val licenseRef = db.collection("superUserLicenses").document(licenseDocId)
+            val existingLicSnap = licenseRef.get().await()
+            val batch = db.batch()
+            if (existingLicSnap.exists()) {
+                batch.update(
+                    licenseRef,
+                    mapOf(
+                        "active" to false,
+                        "suspendReason" to cleanReason,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            } else {
+                val createdMs = request.createdAt?.toDate()?.time?.takeIf { it > 0L } ?: now
+                val autoExpiry = createdMs + StaffAuthConstants.AUTO_TRIAL_SUPER_USER_DAYS.toLong() * StaffAuthConstants.MILLIS_PER_DAY
+                batch.set(
+                    licenseRef,
+                    mapOf(
+                        "email" to cleanEmail,
+                        "displayName" to request.displayName.trim().ifEmpty { cleanEmail.substringBefore("@") }.take(80),
+                        "passwordHash" to request.passwordHash.take(128),
+                        "phone" to request.whatsappNumber.trim().take(30),
+                        "notes" to "Diblokir dari pendaftaran otomatis 7 hari",
+                        "durationDays" to StaffAuthConstants.AUTO_TRIAL_SUPER_USER_DAYS,
+                        "expiresAtMillis" to autoExpiry.coerceAtLeast(1L),
+                        "active" to false,
+                        "allowedAppMode" to StaffAllowedAppMode.BOTH.name,
+                        "maxStaffAccounts" to 0,
+                        "canExportBackup" to true,
+                        "canUseCalculator" to true,
+                        "suspendReason" to cleanReason,
+                        "adminTag" to "DIBLOKIR",
+                        "managedByEmail" to StaffAuthConstants.SUPER_USER_ID,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            }
+            if (request.id.isNotBlank() && request.statusEnum() == SuperUserRequestStatus.PENDING) {
+                val reqRef = db.collection("superUserRequests").document(request.id)
+                batch.update(
+                    reqRef,
+                    mapOf(
+                        "status" to SuperUserRequestStatus.REJECTED.name,
+                        "reviewedByEmail" to StaffAuthConstants.SUPER_USER_ID,
+                        "reviewedAtMillis" to now,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            }
+            batch.commit().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
     suspend fun deleteSuperUserRegistrationRequest(requestId: String): Result<Unit> {
         val path = "superUserRequests/$requestId"
         return try {

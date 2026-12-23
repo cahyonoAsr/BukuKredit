@@ -446,26 +446,32 @@ class MainViewModel(
                 core.copy(regions = regions)
             }.distinctUntilChanged()
 
-            // Smart deadline-based expiry check: sleeps until exact license expiry deadline
+            // Smart deadline-based expiry check: sleeps until exact license/auto-trial expiry deadline
             // (zero 30-second polling wakeups & automatically cancelled 5s after backgrounding)
             val ownLicenseWithExpiryFlow = combine(
                 ownSuperUserLicenseFlow,
+                ownSuperUserRequestsFlow,
                 _expiryRefreshTrigger
-            ) { ownLic, _ -> ownLic }
-                .flatMapLatest { ownLic ->
+            ) { ownLic, ownReqs, _ ->
+                StaffAuthConstants.resolveEffectiveSuperUserLicense(
+                    ownLicense = ownLic,
+                    ownLatestRequest = ownReqs.firstOrNull()
+                )
+            }
+                .flatMapLatest { effectiveLic ->
                     flow {
-                        if (isMasterGoogleOwner || ownLic == null || ownLic.expiresAtMillis <= 0L) {
-                            emit(ownLic to false)
+                        if (isMasterGoogleOwner || effectiveLic == null || effectiveLic.expiresAtMillis <= 0L) {
+                            emit(effectiveLic to false)
                             return@flow
                         }
                         while (true) {
                             val now = System.currentTimeMillis()
-                            val remaining = ownLic.expiresAtMillis - now
+                            val remaining = effectiveLic.expiresAtMillis - now
                             if (remaining <= 0L) {
-                                emit(ownLic to true)
+                                emit(effectiveLic to true)
                                 break
                             }
-                            emit(ownLic to false)
+                            emit(effectiveLic to false)
                             // Wake cleanly right at deadline (capped at 30 min chunks to handle clock changes)
                             val sleepMs = (remaining + 250L).coerceAtMost(30L * 60L * 1000L)
                             delay(sleepMs)
@@ -801,7 +807,8 @@ class MainViewModel(
                 activeGoogleEmail = currentUserEmail.ifBlank { core.profile?.email.orEmpty() },
                 ownLicense = team.ownSuperUserLicense,
                 nowMillis = nowCheckMillis,
-                billingConfig = team.superUserBillingConfig
+                billingConfig = team.superUserBillingConfig,
+                ownLatestRequest = team.ownLatestSuperUserRequest
             )
             if (accessStatus is SuperUserAccessStatus.ActiveLicensed) {
                 uidBoundSession
@@ -1227,7 +1234,8 @@ class MainViewModel(
                     activeGoogleEmail = activeGoogleEmail,
                     ownLicense = data?.ownSuperUserLicense,
                     nowMillis = nowMillis,
-                    billingConfig = data?.superUserBillingConfig
+                    billingConfig = data?.superUserBillingConfig,
+                    ownLatestRequest = data?.ownLatestSuperUserRequest
                 )
                 when (accessStatus) {
                     is SuperUserAccessStatus.Maintenance -> {
@@ -1239,7 +1247,7 @@ class MainViewModel(
                         emitSound(SoundEvent.WARNING_ERROR)
                         onResult(
                             false,
-                            "Akun Google ini belum terdaftar sebagai Super User aktif. Hubungi admin utama (${StaffAuthConstants.SUPER_USER_ID}) untuk menambahkan akun & waktu aktif."
+                            "Akun Google ini belum terdaftar sebagai Super User aktif. Lengkapi pendaftaran Super User untuk langsung mendapatkan masa aktif 7 hari."
                         )
                         return
                     }
@@ -1249,9 +1257,9 @@ class MainViewModel(
                         onResult(
                             false,
                             if (customReason.isNotEmpty()) {
-                                "Akses Super User dinonaktifkan: $customReason"
+                                "Akses Super User diblokir/dinonaktifkan: $customReason"
                             } else {
-                                "Akses Super User untuk akun ini sedang dinonaktifkan oleh admin utama."
+                                "Akses Super User untuk akun ini sedang diblokir oleh admin utama."
                             }
                         )
                         return
@@ -1260,7 +1268,7 @@ class MainViewModel(
                         emitSound(SoundEvent.WARNING_ERROR)
                         onResult(
                             false,
-                            "Waktu penggunaan Super User telah habis pada ${FormatUtils.formatDateTime(accessStatus.license.expiresAtMillis)}. Akun tidak dapat login kembali sebelum waktunya ditambahkan oleh admin utama."
+                            "Waktu penggunaan Super User telah habis pada ${FormatUtils.formatDateTime(accessStatus.license.expiresAtMillis)}. Ajukan perpanjangan sewa atau hubungi admin utama."
                         )
                         return
                     }
@@ -1271,6 +1279,16 @@ class MainViewModel(
                 val customHash = data?.profile?.superUserPasswordHash?.takeIf { it.isNotBlank() }
                 val licenseHash = (accessStatus as? SuperUserAccessStatus.ActiveLicensed)
                     ?.license?.passwordHash?.takeIf { it.isNotBlank() }
+
+                if (isMasterGoogleOwner && !MasterSecurityManager.hasConfiguredMasterPassword(
+                        localCustomHash = masterSecurityState.value.customMasterPasswordHash,
+                        cloudCustomHash = customHash
+                    )
+                ) {
+                    emitSound(SoundEvent.WARNING_ERROR)
+                    onResult(false, "Sandi Super User Utama belum dibuat. Buat sandi baru Anda pada form ini.")
+                    return
+                }
 
                 viewModelScope.launch {
                     val verified = withContext(Dispatchers.Default) {
@@ -1369,7 +1387,7 @@ class MainViewModel(
                     onResult(false, "Akun ini sedang dinonaktifkan oleh pengelola.")
                     return
                 }
-                if (StaffAuthConstants.sha256(inputPassword) != match.passwordHash) {
+                if (!MasterSecurityManager.verifySecret(inputPassword, match.passwordHash)) {
                     emitSound(SoundEvent.WARNING_ERROR)
                     onResult(false, "Password salah. Periksa kembali sandi Anda.")
                     return
@@ -1389,6 +1407,194 @@ class MainViewModel(
                     _superUserFilterAccountId.value = null
                     emitSound(SoundEvent.RECORD_SAVED)
                     onResult(true, "Selamat datang, ${match.displayName} (${role.labelId})")
+                }
+            }
+        }
+    }
+
+    /**
+     * Creates a fresh PBKDF2-SHA256 Master Super User password directly from the login screen
+     * when no Master password has been configured yet (embedded default password removed).
+     */
+    fun setupInitialMasterPassword(
+        newPassword: String,
+        onResult: (Boolean, String) -> Unit
+    ) {
+        if (!isMasterGoogleOwner) {
+            onResult(false, "Fitur ini khusus untuk Super User Utama (${StaffAuthConstants.SUPER_USER_ID}).")
+            return
+        }
+        val cleanNew = newPassword.trim()
+        if (cleanNew.length < 6) {
+            emitSound(SoundEvent.WARNING_ERROR)
+            onResult(false, "Sandi baru minimal 6 karakter.")
+            return
+        }
+        val data = currentSuccessData()
+        val workspaceId = data?.activeWorkspaceId?.ifBlank { currentUserId } ?: currentUserId
+        val activeGoogleEmail = currentUserEmail.ifBlank { StaffAuthConstants.SUPER_USER_ID }.trim().lowercase()
+        val resolvedDisplayName = data?.profile?.displayName?.takeIf { it.isNotBlank() }
+            ?: data?.profile?.storeName?.takeIf { it.isNotBlank() }
+            ?: "Super User Utama"
+
+        viewModelScope.launch {
+            _isMutating.value = true
+            val newHash = withContext(Dispatchers.Default) {
+                MasterSecurityManager.hashSecretPbkdf2(cleanNew)
+            }
+            customizationStore.updateMasterSecurity { sec ->
+                sec.copy(
+                    customMasterPasswordHash = newHash,
+                    failedLoginAttempts = 0,
+                    lockoutUntilMillis = 0L
+                )
+            }
+            customizationStore.appendMasterAuditEvent(
+                action = "Buat Sandi Super User Utama Baru",
+                detail = "Sandi baru dibuat di form login (PBKDF2-HMAC-SHA256)",
+                success = true
+            )
+            runCatching {
+                repository.updateOwnSuperUserPasswordHash(workspaceId, newHash)
+            }
+            customizationStore.saveStaffSession(
+                StaffSessionPreferences(
+                    isLoggedIn = true,
+                    firebaseUid = currentUserId,
+                    role = WorkspaceRole.SUPER_USER,
+                    staffAccountId = StaffAuthConstants.SUPER_USER_ACCOUNT_ID,
+                    username = activeGoogleEmail,
+                    displayName = resolvedDisplayName,
+                    parentAccountId = ""
+                )
+            )
+            _superUserFilterAccountId.value = null
+            _isMutating.value = false
+            emitSound(SoundEvent.RECORD_SAVED)
+            val msg = "Sandi Super User Utama berhasil dibuat & Anda telah masuk."
+            _snackbarMessage.value = msg
+            onResult(true, msg)
+        }
+    }
+
+    /**
+     * Resets the login password AFTER the 6-digit email OTP challenge has been cryptographically verified.
+     */
+    fun resetPasswordWithVerifiedEmailOtp(
+        role: WorkspaceRole,
+        targetEmailOrUserId: String,
+        newPassword: String,
+        onResult: (Boolean, String) -> Unit
+    ) {
+        val cleanNew = newPassword.trim()
+        if (cleanNew.length < 6) {
+            emitSound(SoundEvent.WARNING_ERROR)
+            onResult(false, "Sandi baru minimal 6 karakter.")
+            return
+        }
+        val data = currentSuccessData()
+        val workspaceId = data?.activeWorkspaceId?.ifBlank { currentUserId } ?: currentUserId
+
+        viewModelScope.launch {
+            _isMutating.value = true
+            val newPbkdf2Hash = withContext(Dispatchers.Default) {
+                MasterSecurityManager.hashSecretPbkdf2(cleanNew)
+            }
+            when (role) {
+                WorkspaceRole.SUPER_USER -> {
+                    if (isMasterGoogleOwner) {
+                        customizationStore.updateMasterSecurity { sec ->
+                            sec.copy(
+                                customMasterPasswordHash = newPbkdf2Hash,
+                                failedLoginAttempts = 0,
+                                lockoutUntilMillis = 0L
+                            )
+                        }
+                        customizationStore.appendMasterAuditEvent(
+                            action = "Reset Sandi via OTP Email",
+                            detail = "Sandi Super User Utama diperbarui via verifikasi OTP email",
+                            success = true
+                        )
+                        runCatching {
+                            repository.updateOwnSuperUserPasswordHash(workspaceId, newPbkdf2Hash)
+                        }
+                        _isMutating.value = false
+                        emitSound(SoundEvent.RECORD_SAVED)
+                        val msg = "Sandi Super User Utama berhasil diatur ulang. Silakan masuk dengan sandi baru."
+                        _snackbarMessage.value = msg
+                        onResult(true, msg)
+                    } else {
+                        val res = repository.updateOwnSuperUserPasswordHash(workspaceId, newPbkdf2Hash)
+                        _isMutating.value = false
+                        res.onSuccess {
+                            emitSound(SoundEvent.RECORD_SAVED)
+                            val msg = "Sandi Super User berhasil diatur ulang. Silakan masuk dengan sandi baru."
+                            _snackbarMessage.value = msg
+                            onResult(true, msg)
+                        }.onFailure { err ->
+                            emitSound(SoundEvent.WARNING_ERROR)
+                            onResult(false, err.localizedMessage ?: "Gagal menyimpan sandi baru ke cloud.")
+                        }
+                    }
+                }
+                WorkspaceRole.USER -> {
+                    val cleanTarget = targetEmailOrUserId.trim()
+                    val activeEmailNorm = currentUserEmail.trim().lowercase()
+                    val match = latestAllStaffAccounts.firstOrNull {
+                        it.roleEnum() == WorkspaceRole.USER &&
+                            (it.googleEmail.equals(activeEmailNorm, ignoreCase = true) ||
+                                it.username.equals(cleanTarget, ignoreCase = true))
+                    }
+                    if (match == null) {
+                        _isMutating.value = false
+                        emitSound(SoundEvent.WARNING_ERROR)
+                        onResult(false, "Akun User yang terhubung dengan email ini tidak ditemukan.")
+                        return@launch
+                    }
+                    val res = repository.saveStaffAccount(
+                        workspaceId = workspaceId,
+                        accountId = match.id,
+                        username = match.username,
+                        passwordPlainOrEmpty = cleanNew,
+                        existingPasswordHash = match.passwordHash,
+                        displayName = match.displayName,
+                        role = WorkspaceRole.USER,
+                        parentAccountId = match.parentAccountId,
+                        phone = match.phone,
+                        ktpNumber = match.ktpNumber,
+                        address = match.address,
+                        facePhotoBase64 = match.facePhotoBase64,
+                        ktpPhotoBase64 = match.ktpPhotoBase64,
+                        active = match.active,
+                        canCreateCustomer = match.canCreateCustomer,
+                        canEditCustomer = match.canEditCustomer,
+                        canCreateProduct = match.canCreateProduct,
+                        canCreateCredit = match.canCreateCredit,
+                        canEditAgreement = match.canEditAgreement,
+                        canCancelPayment = match.canCancelPayment,
+                        canViewReports = match.canViewReports,
+                        canExportBackup = match.canExportBackup,
+                        canAddCollector = match.canAddCollector,
+                        allowedAppMode = match.allowedAppModeEnum(),
+                        googleEmail = match.googleEmail,
+                        regionCode = match.regionCode,
+                        allowedRegionCodes = match.allowedRegionCodes
+                    )
+                    _isMutating.value = false
+                    res.onSuccess {
+                        emitSound(SoundEvent.RECORD_SAVED)
+                        val msg = "Sandi akun User berhasil diperbarui. Silakan login kembali."
+                        _snackbarMessage.value = msg
+                        onResult(true, msg)
+                    }.onFailure { err ->
+                        emitSound(SoundEvent.WARNING_ERROR)
+                        onResult(false, err.localizedMessage ?: "Gagal mereset sandi User.")
+                    }
+                }
+                WorkspaceRole.COLEKTOR -> {
+                    _isMutating.value = false
+                    emitSound(SoundEvent.WARNING_ERROR)
+                    onResult(false, "Reset sandi akun Kolektor hanya dapat dilakukan oleh User atau Super User pengelola Anda.")
                 }
             }
         }
@@ -3889,31 +4095,102 @@ class MainViewModel(
         emailInput: String,
         displayName: String,
         passwordPlain: String,
-        requestedDays: Int,
+        requestedDays: Int = StaffAuthConstants.AUTO_TRIAL_SUPER_USER_DAYS,
         whatsappNumber: String,
+        storeName: String = "",
+        businessType: String = "",
+        businessLocation: String = "",
+        fullAddress: String = "",
+        additionalNotes: String = "",
+        autoLoginAfterRegister: Boolean = true,
         onResult: (Boolean, String) -> Unit
     ) {
-        if (currentSuccessData()?.superUserBillingConfig?.allowNewRegistrations == false) {
+        val currentData = currentSuccessData()
+        if (currentData?.superUserBillingConfig?.allowNewRegistrations == false) {
             emitSound(SoundEvent.WARNING_ERROR)
             onResult(false, "Pendaftaran Super User baru sedang ditutup sementara oleh Super Admin.")
             return
         }
+        // Prevent blocked accounts from bypassing Master Owner block via re-registration
+        val existingLic = currentData?.ownSuperUserLicense
+        if (existingLic != null && !existingLic.active) {
+            emitSound(SoundEvent.WARNING_ERROR)
+            val reason = existingLic.suspendReason.trim()
+            onResult(
+                false,
+                if (reason.isNotEmpty()) {
+                    "Akun ini diblokir oleh Super User Utama: $reason"
+                } else {
+                    "Akun ini diblokir oleh Super User Utama. Hubungi ${StaffAuthConstants.SUPER_USER_ID}."
+                }
+            )
+            return
+        }
+        val effectiveDays = StaffAuthConstants.AUTO_TRIAL_SUPER_USER_DAYS
+        val cleanStore = storeName.trim()
+        val combinedDisplayName = buildString {
+            append(displayName.trim())
+            if (cleanStore.isNotEmpty() && !displayName.contains(cleanStore, ignoreCase = true)) {
+                append(" • ")
+                append(cleanStore)
+            }
+        }.trim().take(80)
+        val combinedAddress = listOf(
+            businessType.trim().takeIf { it.isNotEmpty() }?.let { "[$it]" },
+            businessLocation.trim().takeIf { it.isNotEmpty() },
+            fullAddress.trim().takeIf { it.isNotEmpty() },
+            additionalNotes.trim().takeIf { it.isNotEmpty() }
+        ).filterNotNull().joinToString(" • ").take(200)
+
         viewModelScope.launch {
             _isMutating.value = true
             val res = accessRepository.submitSuperUserRequest(
                 emailInput = emailInput,
-                displayName = displayName,
+                displayName = combinedDisplayName.ifBlank { displayName.trim().take(80) },
                 passwordPlain = passwordPlain,
-                requestedDays = requestedDays,
+                requestedDays = effectiveDays,
                 whatsappNumber = whatsappNumber
             )
+            if (res.isSuccess) {
+                val pbkdf2Hash = withContext(Dispatchers.Default) {
+                    MasterSecurityManager.hashSecretPbkdf2(passwordPlain)
+                }
+                val cleanEmail = currentUserEmail.ifBlank { emailInput }.trim().lowercase()
+                runCatching {
+                    repository.applySelfRegistrationStoreProfile(
+                        workspaceId = currentUserId,
+                        email = cleanEmail,
+                        displayName = displayName.trim().ifBlank { combinedDisplayName },
+                        storeName = cleanStore.ifBlank { displayName.trim().ifBlank { "Usaha Kredit Saya" } },
+                        phone = whatsappNumber.trim(),
+                        address = combinedAddress,
+                        passwordHash = pbkdf2Hash
+                    )
+                }
+                if (autoLoginAfterRegister) {
+                    customizationStore.saveStaffSession(
+                        StaffSessionPreferences(
+                            isLoggedIn = true,
+                            firebaseUid = currentUserId,
+                            role = WorkspaceRole.SUPER_USER,
+                            staffAccountId = StaffAuthConstants.SUPER_USER_ACCOUNT_ID,
+                            username = cleanEmail,
+                            displayName = displayName.trim().ifBlank { cleanEmail.substringBefore("@") },
+                            parentAccountId = ""
+                        )
+                    )
+                    _superUserFilterAccountId.value = null
+                }
+            }
             _isMutating.value = false
             res.onSuccess {
-                val msg = "Pendaftaran Super User terkirim ke admin utama (${StaffAuthConstants.SUPER_USER_ID}). Tunggu persetujuan."
+                emitSound(SoundEvent.RECORD_SAVED)
+                val msg = "Pendaftaran berhasil! Akun Super User otomatis aktif selama $effectiveDays hari."
                 _snackbarMessage.value = msg
                 onResult(true, msg)
             }.onFailure { err ->
-                val msg = err.localizedMessage ?: "Gagal mengirim pendaftaran Super User"
+                emitSound(SoundEvent.WARNING_ERROR)
+                val msg = err.localizedMessage ?: "Gagal menyelesaikan pendaftaran Super User"
                 onResult(false, msg)
             }
         }
@@ -3953,7 +4230,7 @@ class MainViewModel(
                     action = "Setujui Pendaftaran Super User",
                     detail = "${request.displayName} (${request.email}) +$daysUsed hari • ${allowedAppMode.labelId}"
                 )
-                _snackbarMessage.value = "Super User ${request.displayName} diterima & aktif ($daysUsed hari, s/d ${FormatUtils.formatDate(expiry)})"
+                _snackbarMessage.value = "Super User ${request.displayName} diperbarui & aktif ($daysUsed hari, s/d ${FormatUtils.formatDate(expiry)})"
             }.onFailure { err ->
                 emitSound(SoundEvent.WARNING_ERROR)
                 _snackbarMessage.value = err.localizedMessage ?: "Gagal menyetujui pendaftaran Super User"
@@ -3963,31 +4240,31 @@ class MainViewModel(
 
     fun rejectSuperUserRequest(request: SuperUserRegistrationRequest, reason: String = "") {
         if (!isMasterGoogleOwner || currentRole() != WorkspaceRole.SUPER_USER) {
-            _snackbarMessage.value = "Hanya admin utama (${StaffAuthConstants.SUPER_USER_ID}) yang dapat menolak pendaftaran."
+            _snackbarMessage.value = "Hanya admin utama (${StaffAuthConstants.SUPER_USER_ID}) yang dapat memblokir pendaftaran."
             return
         }
         viewModelScope.launch {
             _isMutating.value = true
-            val res = accessRepository.rejectSuperUserRequest(request.id)
+            val res = accessRepository.blockSuperUserRequest(request, reason)
             _isMutating.value = false
             res.onSuccess {
                 val cleanReason = reason.trim()
                 emitSound(SoundEvent.WARNING_ERROR)
                 customizationStore.appendMasterAuditEvent(
-                    action = "Tolak Pendaftaran Super User",
+                    action = "Blokir Super User (7 Hari Otomatis)",
                     detail = buildString {
                         append("${request.displayName} (${request.email})")
                         if (cleanReason.isNotBlank()) append(" • Alasan: $cleanReason")
                     }
                 )
                 _snackbarMessage.value = if (cleanReason.isNotBlank()) {
-                    "Pendaftaran ${request.displayName} ditolak ($cleanReason)"
+                    "Super User ${request.displayName} diblokir ($cleanReason)"
                 } else {
-                    "Pendaftaran Super User ${request.displayName} ditolak"
+                    "Super User ${request.displayName} berhasil diblokir"
                 }
             }.onFailure { err ->
                 emitSound(SoundEvent.WARNING_ERROR)
-                _snackbarMessage.value = err.localizedMessage ?: "Gagal menolak pendaftaran Super User"
+                _snackbarMessage.value = err.localizedMessage ?: "Gagal memblokir Super User"
             }
         }
     }
@@ -4661,6 +4938,10 @@ class MainViewModel(
                     failedLoginAttempts = 0,
                     lockoutUntilMillis = 0L
                 )
+            }
+            val workspaceId = currentSuccessData()?.activeWorkspaceId?.ifBlank { currentUserId } ?: currentUserId
+            runCatching {
+                repository.updateOwnSuperUserPasswordHash(workspaceId, newPbkdf2Hash)
             }
             customizationStore.appendMasterAuditEvent(
                 action = "Sandi Super User Utama Diperbarui",

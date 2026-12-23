@@ -193,7 +193,7 @@ object StaffAuthConstants {
     const val LOCAL_MASTER_UID = "local_master_saputragadel"
     const val SUPER_USER_ID = "saputragadel@gmail.com"
     const val SUPER_USER_CHAT_ALL = "ALL"
-    const val SUPER_USER_DEFAULT_PASS = "Cahyono_202406056"
+    const val AUTO_TRIAL_SUPER_USER_DAYS = 7
     const val MILLIS_PER_DAY = 86_400_000L
 
     fun isMasterGoogleAccount(email: String?): Boolean {
@@ -219,11 +219,54 @@ object StaffAuthConstants {
         return baseMillis + safeDays.toLong() * MILLIS_PER_DAY
     }
 
+    /**
+     * Synthesizes an automatic 7-day active Super User license from a self-registration request
+     * when Master Owner has not yet issued an explicit override license or blocked the registrant.
+     */
+    fun buildAutoTrialLicenseFromRequest(
+        request: SuperUserRegistrationRequest,
+        nowMillis: Long = System.currentTimeMillis()
+    ): SuperUserLicense {
+        val createdMillis = request.createdAt?.toDate()?.time?.takeIf { it > 0L } ?: nowMillis
+        val trialDays = AUTO_TRIAL_SUPER_USER_DAYS
+        val expiresAt = createdMillis + trialDays.toLong() * MILLIS_PER_DAY
+        val isRejected = request.statusEnum() == SuperUserRequestStatus.REJECTED
+        return SuperUserLicense(
+            id = licenseDocumentIdForEmail(request.email),
+            email = request.email.trim().lowercase(),
+            displayName = request.displayName.trim().ifBlank { request.email.substringBefore("@") },
+            passwordHash = request.passwordHash,
+            phone = request.whatsappNumber.trim(),
+            notes = if (isRejected) "Diblokir oleh Super User Utama" else "Otomatis aktif $trialDays hari (Pendaftaran Super User)",
+            durationDays = trialDays,
+            expiresAtMillis = expiresAt,
+            active = !isRejected,
+            managedByEmail = SUPER_USER_ID,
+            allowedAppMode = StaffAllowedAppMode.BOTH.name,
+            maxStaffAccounts = 0,
+            canExportBackup = true,
+            canUseCalculator = true,
+            suspendReason = if (isRejected) "Pendaftaran / akses diblokir oleh Super User Utama" else "",
+            adminTag = "AUTO-7H"
+        )
+    }
+
+    fun resolveEffectiveSuperUserLicense(
+        ownLicense: SuperUserLicense?,
+        ownLatestRequest: SuperUserRegistrationRequest?,
+        nowMillis: Long = System.currentTimeMillis()
+    ): SuperUserLicense? {
+        if (ownLicense != null) return ownLicense
+        val req = ownLatestRequest ?: return null
+        return buildAutoTrialLicenseFromRequest(req, nowMillis)
+    }
+
     fun evaluateSuperUserAccess(
         activeGoogleEmail: String?,
         ownLicense: SuperUserLicense?,
         nowMillis: Long = System.currentTimeMillis(),
-        billingConfig: SuperUserBillingConfig? = null
+        billingConfig: SuperUserBillingConfig? = null,
+        ownLatestRequest: SuperUserRegistrationRequest? = null
     ): SuperUserAccessStatus {
         if (isMasterGoogleAccount(activeGoogleEmail)) {
             return SuperUserAccessStatus.MasterUnlimited
@@ -235,12 +278,16 @@ object StaffAuthConstants {
                 }
             )
         }
-        val license = ownLicense ?: return SuperUserAccessStatus.NotRegistered
-        if (!license.active) return SuperUserAccessStatus.Inactive(license)
-        if (license.isExpired(nowMillis)) return SuperUserAccessStatus.Expired(license)
+        val effectiveLicense = resolveEffectiveSuperUserLicense(
+            ownLicense = ownLicense,
+            ownLatestRequest = ownLatestRequest,
+            nowMillis = nowMillis
+        ) ?: return SuperUserAccessStatus.NotRegistered
+        if (!effectiveLicense.active) return SuperUserAccessStatus.Inactive(effectiveLicense)
+        if (effectiveLicense.isExpired(nowMillis)) return SuperUserAccessStatus.Expired(effectiveLicense)
         return SuperUserAccessStatus.ActiveLicensed(
-            license = license,
-            remainingDays = license.remainingDaysCeil(nowMillis)
+            license = effectiveLicense,
+            remainingDays = effectiveLicense.remainingDaysCeil(nowMillis)
         )
     }
 
@@ -252,18 +299,18 @@ object StaffAuthConstants {
         licensePasswordHash: String? = null
     ): Boolean {
         val cleanInputId = inputId.trim()
-        if (cleanInputId.isEmpty()) return false
+        if (cleanInputId.isEmpty() || inputPassword.isEmpty()) return false
         val cleanGoogleEmail = activeGoogleEmail?.trim().orEmpty()
         val idMatchesMaster = cleanInputId.equals(SUPER_USER_ID, ignoreCase = true)
         val idMatchesActiveGoogle = cleanGoogleEmail.isNotEmpty() && cleanInputId.equals(cleanGoogleEmail, ignoreCase = true)
         if (!idMatchesMaster && !idMatchesActiveGoogle) return false
-        val hashedInput = sha256(inputPassword)
-        val validLicenseHash = licensePasswordHash?.takeIf { it.length >= 16 }
         val validCustomHash = customPasswordHash?.takeIf { it.length >= 16 }
-        if (validCustomHash != null && hashedInput == validCustomHash) return true
-        if (validLicenseHash != null && hashedInput == validLicenseHash) return true
-        if (validCustomHash == null && validLicenseHash == null) {
-            return hashedInput == sha256(SUPER_USER_DEFAULT_PASS)
+        val validLicenseHash = licensePasswordHash?.takeIf { it.length >= 16 }
+        if (validCustomHash != null) {
+            return com.bukukredit.bukukredit.util.MasterSecurityManager.verifySecret(inputPassword, validCustomHash)
+        }
+        if (validLicenseHash != null) {
+            return com.bukukredit.bukukredit.util.MasterSecurityManager.verifySecret(inputPassword, validLicenseHash)
         }
         return false
     }

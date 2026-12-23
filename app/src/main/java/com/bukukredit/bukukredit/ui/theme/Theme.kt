@@ -13,6 +13,7 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
@@ -33,8 +34,10 @@ import com.bukukredit.bukukredit.data.preferences.FloatingSurfaceShapePreset
 import com.bukukredit.bukukredit.data.preferences.GlassMaterialStyle
 
 val LocalAppAppearance = staticCompositionLocalOf { AppAppearancePreferences() }
-val LocalBottomNavOverlayClearance = staticCompositionLocalOf { 0.dp }
-val LocalTopCurvedBoundaryClearance = staticCompositionLocalOf { 0.dp }
+val LocalBottomNavOverlayClearance = compositionLocalOf { 0.dp }
+val LocalTopCurvedBoundaryClearance = compositionLocalOf { 0.dp }
+val LocalFloatingTopHeaderClearance = compositionLocalOf { 0.dp }
+val LocalOpenTopNavigation = compositionLocalOf<(() -> Unit)?> { null }
 
 private fun hsvToColor(hue: Float, sat: Float, value: Float): Color {
     val wrappedHue = ((hue % 360f) + 360f) % 360f
@@ -196,7 +199,7 @@ private fun buildColorScheme(
                 Color(0xFF051613), Color(0xFF0D2722), Color(0xFF143630), Color(0xFF1C473F), Color(0xFF3F7E72)
             )
             appearance.glassMaterialStyle == GlassMaterialStyle.FROSTED_TRANSLUCENT_GLASS -> listOf(
-                Color(0xFF0B1020), Color(0xFF19233C), Color(0xFF212F4E), Color(0xFF2B3C63), Color(0xFF6B85BD)
+                Color(0xFF1A1410), Color(0xFF282019), Color(0xFF322820), Color(0xFF3E3228), Color(0xFF9C8672)
             )
             appearance.glassMaterialStyle == GlassMaterialStyle.ULTRA_TRANSPARENT_GLASS -> listOf(
                 Color(0xFF000000), Color(0xFF071D29), Color(0xFF0B2A3B), Color(0xFF10374D), Color(0xFF38BDF8)
@@ -235,24 +238,29 @@ private fun buildColorScheme(
         val rawDockSource = lerp(rawCont, basePrimary, cardTintMix)
         val bg = resolveBottomNavDockBaseColor(appearance, rawDockSource, isDarkDock = true)
         val isTranslucentInterior = appearance.glassMaterialStyle.isTrueTranslucentInterior
+        val hasCustomBg = appearance.customBackgroundImagePath.isNotBlank()
         val darkCardAlpha = when (appearance.glassMaterialStyle) {
             GlassMaterialStyle.ULTRA_TRANSPARENT_GLASS -> appearance.glassSurfaceAlpha.coerceIn(0.46f, 0.60f)
-            GlassMaterialStyle.FROSTED_TRANSLUCENT_GLASS -> appearance.glassSurfaceAlpha.coerceIn(0.62f, 0.74f)
+            GlassMaterialStyle.FROSTED_TRANSLUCENT_GLASS -> appearance.glassSurfaceAlpha.coerceIn(0.56f, 0.72f)
             else -> 1f
         }
-        // Match all interior bordered card surfaces with Laporan -> "Arus Kas Bersih Harian" (`primaryContainer`)
-        val primaryContRgb = lerp(basePrimary, Color.Black, 0.62f)
-        val surfLowest = lerp(primaryContRgb, Color.Black, 0.22f).copy(alpha = darkCardAlpha)
+        val primaryContRgb = if (appearance.glassMaterialStyle == GlassMaterialStyle.FROSTED_TRANSLUCENT_GLASS) {
+            val darkGlassBase = if (hasCustomBg) lerp(Color(0xFF1E1915), basePrimary, 0.24f) else Color(0xFF2A211A)
+            lerp(darkGlassBase, basePrimary, if (hasCustomBg) 0.16f else 0.08f)
+        } else {
+            lerp(basePrimary, Color.Black, 0.62f)
+        }
+        val surfLowest = lerp(primaryContRgb, Color.Black, 0.20f).copy(alpha = darkCardAlpha)
         val surfLow = primaryContRgb.copy(alpha = darkCardAlpha)
-        val surfCont = primaryContRgb.copy(alpha = (darkCardAlpha + 0.04f).coerceAtMost(1f))
-        val surfHigh = lerp(primaryContRgb, Color.White, 0.06f).copy(alpha = (darkCardAlpha + 0.08f).coerceAtMost(1f))
+        val surfCont = lerp(primaryContRgb, Color.White, 0.05f).copy(alpha = (darkCardAlpha + 0.06f).coerceAtMost(0.92f))
+        val surfHigh = lerp(primaryContRgb, Color.White, 0.10f).copy(alpha = (darkCardAlpha + 0.10f).coerceAtMost(0.94f))
         val onSurf = if (isTranslucentInterior) {
-            Color(0xFFFFFFFF)
+            Color(0xFFFAF6F1)
         } else {
             lerp(DarkOnSurface, Color.White, (contrast * 0.7f + 0.30f).coerceAtMost(1f))
         }
         val onSurfVar = if (isTranslucentInterior) {
-            Color(0xFFE4F2FA)
+            Color(0xFFDCD2C6)
         } else {
             lerp(DarkOnSurfaceVariant, Color(0xFFEAF4F0), (contrast * 0.45f + 0.28f).coerceAtMost(1f))
         }
@@ -262,7 +270,7 @@ private fun buildColorScheme(
             primary = basePrimary,
             onPrimary = Color(0xFF062018),
             primaryContainer = primaryContRgb.copy(alpha = darkCardAlpha),
-            onPrimaryContainer = lerp(basePrimary, Color.White, 0.72f),
+            onPrimaryContainer = lerp(basePrimary, Color.White, 0.74f),
             secondary = baseSecondary,
             onSecondary = Color(0xFF2B1800),
             secondaryContainer = lerp(baseSecondary, Color.Black, 0.60f),
@@ -295,6 +303,7 @@ private fun buildColorScheme(
         val isHarmony = appearance.glassMaterialStyle == GlassMaterialStyle.HARMONY_OS_FROST ||
             appearance.blurPreset == BlurStylePreset.HARMONY_OS_BLUR
         val isLightGlass = appearance.themeMode == AppThemeMode.GLASS_LIGHT || isGlass
+        val hasCustomBg = appearance.customBackgroundImagePath.isNotBlank()
         // Distinct cool/warm tinted canvas background vs crisp solid bright-white/ivory inner frame cards
         val rawBg = when {
             appearance.glassMaterialStyle == GlassMaterialStyle.LIQUID_CRYSTAL_OPTIC -> Color(0xFFEAF5FF)
@@ -302,7 +311,7 @@ private fun buildColorScheme(
             appearance.glassMaterialStyle == GlassMaterialStyle.CLOUD_VEIL_BLUR -> Color(0xFFF6EEFA)
             appearance.glassMaterialStyle == GlassMaterialStyle.CLEAR_TUMBLER_LENS -> Color(0xFFF1F4F9)
             appearance.glassMaterialStyle == GlassMaterialStyle.MOUNTAIN_SPRING_GLASS -> Color(0xFFE7F8F1)
-            appearance.glassMaterialStyle == GlassMaterialStyle.FROSTED_TRANSLUCENT_GLASS -> Color(0xFFEAF3FF)
+            appearance.glassMaterialStyle == GlassMaterialStyle.FROSTED_TRANSLUCENT_GLASS -> Color(0xFFE8D5BE)
             appearance.glassMaterialStyle == GlassMaterialStyle.ULTRA_TRANSPARENT_GLASS -> Color(0xFFEDF5FA)
             isWin11 -> Color(0xFFEAF1F9)
             isIphone -> Color(0xFFEFF3F9)
@@ -320,7 +329,7 @@ private fun buildColorScheme(
             appearance.glassMaterialStyle == GlassMaterialStyle.CLOUD_VEIL_BLUR -> Color(0xFFFAF5FD)
             appearance.glassMaterialStyle == GlassMaterialStyle.CLEAR_TUMBLER_LENS -> Color(0xFFF7F9FC)
             appearance.glassMaterialStyle == GlassMaterialStyle.MOUNTAIN_SPRING_GLASS -> Color(0xFFF1FBF7)
-            appearance.glassMaterialStyle == GlassMaterialStyle.FROSTED_TRANSLUCENT_GLASS -> Color(0xFFF6FAFF)
+            appearance.glassMaterialStyle == GlassMaterialStyle.FROSTED_TRANSLUCENT_GLASS -> Color(0xFFFBF3E7)
             appearance.glassMaterialStyle == GlassMaterialStyle.ULTRA_TRANSPARENT_GLASS -> Color(0xFFFAFDFF)
             isWin11 -> Color(0xFFF4F8FC)
             isIphone -> Color(0xFFF5F7FB)
@@ -334,25 +343,28 @@ private fun buildColorScheme(
         val isTranslucentInterior = appearance.glassMaterialStyle.isTrueTranslucentInterior
         val lightCardAlpha = when (appearance.glassMaterialStyle) {
             GlassMaterialStyle.ULTRA_TRANSPARENT_GLASS -> appearance.glassSurfaceAlpha.coerceIn(0.50f, 0.64f)
-            GlassMaterialStyle.FROSTED_TRANSLUCENT_GLASS -> appearance.glassSurfaceAlpha.coerceIn(0.66f, 0.78f)
+            GlassMaterialStyle.FROSTED_TRANSLUCENT_GLASS -> appearance.glassSurfaceAlpha.coerceIn(0.62f, 0.76f)
             else -> 1f
         }
-        // Match all interior bordered card surfaces with Laporan -> "Arus Kas Bersih Harian" (`primaryContainer`)
-        val primaryContRgb = lerp(basePrimary, Color.White, 0.82f)
-        val surfLowest = lerp(primaryContRgb, Color.White, 0.36f).copy(alpha = lightCardAlpha)
+        val primaryContRgb = if (appearance.glassMaterialStyle == GlassMaterialStyle.FROSTED_TRANSLUCENT_GLASS) {
+            if (hasCustomBg) lerp(Color(0xFFFCF8F2), basePrimary, 0.14f) else Color(0xFFFDF5EA)
+        } else {
+            lerp(basePrimary, Color.White, 0.82f)
+        }
+        val surfLowest = lerp(primaryContRgb, Color.White, 0.42f).copy(alpha = lightCardAlpha)
         val surfLow = primaryContRgb.copy(alpha = lightCardAlpha)
-        val surfCont = primaryContRgb.copy(alpha = (lightCardAlpha + 0.04f).coerceAtMost(1f))
-        val surfHigh = lerp(primaryContRgb, basePrimary, 0.05f).copy(alpha = (lightCardAlpha + 0.08f).coerceAtMost(1f))
+        val surfCont = lerp(primaryContRgb, basePrimary, 0.04f).copy(alpha = (lightCardAlpha + 0.06f).coerceAtMost(0.92f))
+        val surfHigh = lerp(primaryContRgb, basePrimary, 0.08f).copy(alpha = (lightCardAlpha + 0.10f).coerceAtMost(0.94f))
 
         val baseInk = if (isSepia) Color(0xFF231A12) else Color(0xFF101A17)
         val baseInkVar = if (isSepia) Color(0xFF544333) else Color(0xFF33433E)
         val ink = if (isTranslucentInterior) {
-            Color(0xFF090F14)
+            Color(0xFF1A1511)
         } else {
             lerp(baseInk, Color.Black, (contrast * 0.8f + 0.16f).coerceAtMost(1f))
         }
         val inkVar = if (isTranslucentInterior) {
-            Color(0xFF243442)
+            Color(0xFF4F4338)
         } else {
             lerp(baseInkVar, Color.Black, (contrast * 0.55f + 0.12f).coerceAtMost(1f))
         }

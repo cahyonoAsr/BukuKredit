@@ -7,12 +7,9 @@ import android.os.SystemClock
 import androidx.compose.animation.ContentTransform
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.AnimationState
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateDecay
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.exponentialDecay
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -29,7 +26,7 @@ import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.FlingBehavior
-import androidx.compose.foundation.gestures.ScrollScope
+import androidx.compose.foundation.gestures.ScrollableDefaults
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -519,6 +516,23 @@ fun AnimatedAmbientBackdrop(
     appearance: AppAppearancePreferences,
     modifier: Modifier = Modifier
 ) {
+    val crystalBackdrop = LocalCrystalBackdropState.current
+    if (
+        crystalBackdrop.sharpWallpaper != null &&
+        (
+            crystalBackdrop.isCustomPhoto ||
+                appearance.glassMaterialStyle == GlassMaterialStyle.FROSTED_TRANSLUCENT_GLASS ||
+                !appearance.blurBackdropEnabled
+            )
+    ) {
+        // Tahap 5 & 6: Background wallpaper stays 100% razor-sharp (ZERO blur & ZERO overdraw behind it).
+        StudioCrystalWallpaperBackdrop(
+            backdropState = crystalBackdrop,
+            modifier = modifier
+        )
+        return
+    }
+
     val primary = MaterialTheme.colorScheme.primary
     val secondary = MaterialTheme.colorScheme.secondary
     val tertiary = MaterialTheme.colorScheme.tertiary
@@ -2479,15 +2493,15 @@ fun cardBorderForAppearance(appearance: AppAppearancePreferences): BorderStroke?
                 )
                 else -> Brush.linearGradient(
                     listOf(
-                        Color.White.copy(alpha = if (isDark) 0.68f else 0.94f),
-                        Color(0xFF93C5FD).copy(alpha = if (isDark) 0.44f else 0.46f),
-                        Color(0xFFF9A8D4).copy(alpha = if (isDark) 0.36f else 0.38f),
-                        Color.White.copy(alpha = if (isDark) 0.58f else 0.88f)
+                        Color.White.copy(alpha = if (isDark) 0.48f else 0.94f),
+                        Color.White.copy(alpha = if (isDark) 0.16f else 0.48f),
+                        Color.White.copy(alpha = if (isDark) 0.14f else 0.38f),
+                        Color.White.copy(alpha = if (isDark) 0.36f else 0.82f)
                     )
                 )
             }
             return@remember BorderStroke(
-                width = widthDp.coerceIn(1.1.dp, 1.8.dp),
+                width = widthDp.coerceIn(1.1.dp, 1.4.dp),
                 brush = specularBrush
             )
         }
@@ -2568,71 +2582,8 @@ fun cardElevationForAppearance(appearance: AppAppearancePreferences): CardElevat
 }
 
 /**
- * Low-friction, high-momentum vertical [FlingBehavior] calibrated for effortless 60/120Hz
- * up-and-down list gliding (identical across Akun, Beranda, Kredit, Data, and Laporan).
+ * Native Android spline deceleration & elastic overscroll fling behavior across all 5 tabs.
+ * Eliminates long creeping decay frames and preserves responsive Android 12+ overscroll bounce.
  */
 @Composable
-fun rememberSmoothVerticalFlingBehavior(): FlingBehavior {
-    val density = LocalDensity.current
-    return remember(density.density) {
-        val friction = 0.58f
-        val velocityBoost = 1.15f
-        val maxVelPx = with(density) { 18000f.dp.toPx() }
-        val decaySpec = exponentialDecay<Float>(
-            frictionMultiplier = friction,
-            absVelocityThreshold = 0.35f
-        )
-        var lastFlingEndMs = 0L
-        var lastResidualVelocity = 0f
-
-        object : FlingBehavior {
-            override suspend fun ScrollScope.performFling(initialVelocity: Float): Float {
-                if (initialVelocity.absoluteValue <= 1f) return initialVelocity
-                DisplayRefreshCoordinator.pulseInteractionBoost()
-                val nowMs = SystemClock.uptimeMillis()
-                val carryMomentum = if (
-                    (nowMs - lastFlingEndMs) < 260L &&
-                    (initialVelocity * lastResidualVelocity) > 0f
-                ) {
-                    lastResidualVelocity * 0.22f
-                } else {
-                    0f
-                }
-                val rawBoosted = if (initialVelocity.absoluteValue > 320f) {
-                    (initialVelocity * velocityBoost) + carryMomentum
-                } else {
-                    initialVelocity
-                }
-                val boostedVelocity = rawBoosted.coerceIn(-maxVelPx, maxVelPx)
-                var velocityLeft = boostedVelocity
-                var lastValue = 0f
-                var completedNaturally = false
-                try {
-                    AnimationState(
-                        initialValue = 0f,
-                        initialVelocity = boostedVelocity
-                    ).animateDecay(decaySpec) {
-                        val delta = value - lastValue
-                        val consumed = scrollBy(delta)
-                        lastValue = value
-                        velocityLeft = this.velocity
-                        lastResidualVelocity = this.velocity
-                        lastFlingEndMs = SystemClock.uptimeMillis()
-                        if ((delta - consumed).absoluteValue > 0.5f) {
-                            lastResidualVelocity = 0f
-                            this.cancelAnimation()
-                        }
-                    }
-                    completedNaturally = true
-                } finally {
-                    if (!completedNaturally) {
-                        // User tapped or grabbed the list mid-fling: discard residual momentum cleanly
-                        lastResidualVelocity = 0f
-                        lastFlingEndMs = 0L
-                    }
-                }
-                return velocityLeft
-            }
-        }
-    }
-}
+fun rememberSmoothVerticalFlingBehavior(): FlingBehavior = ScrollableDefaults.flingBehavior()

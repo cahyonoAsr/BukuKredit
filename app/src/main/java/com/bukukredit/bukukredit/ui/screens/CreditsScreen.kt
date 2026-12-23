@@ -90,6 +90,7 @@ import com.bukukredit.bukukredit.ui.theme.LocalBottomNavOverlayClearance
 import com.bukukredit.bukukredit.ui.theme.PackButtonIcon
 import com.bukukredit.bukukredit.ui.theme.buildSubSectionTransition
 import com.bukukredit.bukukredit.ui.theme.cardBorderForAppearance
+import com.bukukredit.bukukredit.ui.theme.crystalGlassBackdrop
 import com.bukukredit.bukukredit.ui.theme.rememberSmoothVerticalFlingBehavior
 import com.bukukredit.bukukredit.ui.theme.tactilePressScale
 
@@ -199,6 +200,8 @@ fun CreditsScreen(
     onDeleteCredit: (String) -> Unit,
     onOpenReceipt: (CashflowEntry) -> Unit,
     onSyncNow: () -> Unit = {},
+    initialFilterOverdue: Boolean = false,
+    onConsumeInitialFilterOverdue: () -> Unit = {},
     onMessage: (String) -> Unit
 ) {
     val isHutangMode = data.appMode == AppOperatingMode.HUTANG_PIUTANG
@@ -215,6 +218,12 @@ fun CreditsScreen(
         }
     }
     var selectedFilter by remember { mutableStateOf(CreditFilter.ALL) }
+    LaunchedEffect(initialFilterOverdue) {
+        if (initialFilterOverdue) {
+            selectedFilter = CreditFilter.DUE
+            onConsumeInitialFilterOverdue()
+        }
+    }
     var showCreateDialog by remember(showNewCreditInitial) { mutableStateOf(showNewCreditInitial) }
     var payDialogCredit by remember(initialPayCredit) { mutableStateOf(initialPayCredit) }
     var detailCredit by remember { mutableStateOf<CreditContract?>(null) }
@@ -457,7 +466,11 @@ fun CreditsScreen(
                         .fillMaxWidth()
                         .graphicsLayer {}
                         .onSizeChanged { if (it.height != floatingControlsHeightPx) floatingControlsHeightPx = it.height }
-                        .padding(start = 16.dp, end = 16.dp, top = 22.dp)
+                        .padding(
+                            start = 16.dp,
+                            end = 16.dp,
+                            top = com.bukukredit.bukukredit.ui.theme.TOP_CONTENT_GAP_1MM_DP
+                        )
                 ) {
                     SlimFloatingSearchBar(
                         query = searchQuery,
@@ -657,17 +670,31 @@ private fun CreditContractCard(
         DueUrgency.UPCOMING -> Triple(MaterialTheme.colorScheme.primaryContainer, MaterialTheme.colorScheme.onPrimaryContainer, row.frequencyLabel)
     }
 
+    val hasCrystalBlur = com.bukukredit.bukukredit.ui.theme.LocalCrystalBackdropState.current.blurredWallpaper != null &&
+        appearance.blurCardsEnabled
     Card(
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+        colors = CardDefaults.cardColors(
+            containerColor = if (hasCrystalBlur) Color.Transparent else MaterialTheme.colorScheme.surfaceContainerLow
+        ),
         shape = MaterialTheme.shapes.medium,
-        border = if (isVoiceHighlighted) {
-            BorderStroke(2.dp, LedgerTokens.InflowGreen)
-        } else {
-            cardBorderForAppearance(appearance)
+        border = when {
+            isVoiceHighlighted -> BorderStroke(2.dp, LedgerTokens.InflowGreen)
+            hasCrystalBlur -> null
+            else -> cardBorderForAppearance(appearance)
         },
         elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
         modifier = Modifier
             .fillMaxWidth()
+            .then(
+                if (hasCrystalBlur) {
+                    Modifier.crystalGlassBackdrop(
+                        cornerRadiusDp = appearance.cornerStyle.baseRadiusDp.dp,
+                        drawCrystalRim = !isVoiceHighlighted
+                    )
+                } else {
+                    Modifier
+                }
+            )
             .clickable(onClick = onDetailClick)
     ) {
         Column(modifier = Modifier.padding(appearance.layoutDensity.cardPaddingDp.dp)) {

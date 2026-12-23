@@ -63,9 +63,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.bukukredit.bukukredit.ui.theme.DisplayRefreshCoordinator
 import com.bukukredit.bukukredit.ui.theme.LocalAppAppearance
+import com.bukukredit.bukukredit.ui.theme.LocalCrystalBackdropState
 import com.bukukredit.bukukredit.ui.theme.MonetPopupExitEasing
 import com.bukukredit.bukukredit.ui.theme.MonetPopupSilkyEasing
 import com.bukukredit.bukukredit.ui.theme.cardBorderForAppearance
+import com.bukukredit.bukukredit.ui.theme.crystalGlassBackdrop
 
 const val DEFAULT_DATA_PAGE_SIZE = 10
 
@@ -104,21 +106,36 @@ fun SlimFloatingSearchBar(
     val pageSizeShortLabel = remember(pageSize) {
         DATA_PAGE_SIZE_OPTIONS.firstOrNull { it.first == pageSize }?.second ?: pageSize.toString()
     }
-    val shape = RoundedCornerShape(14.dp)
-    val frameBorder = cardBorderForAppearance(appearance) ?: BorderStroke(
-        width = 1.dp,
-        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.72f)
-    )
+    val shape = RoundedCornerShape(16.dp)
+    val hasCrystalBlur = com.bukukredit.bukukredit.ui.theme.LocalCrystalBackdropState.current.blurredWallpaper != null
+    val frameBorder = if (hasCrystalBlur) {
+        null
+    } else {
+        cardBorderForAppearance(appearance) ?: BorderStroke(
+            width = 1.dp,
+            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.72f)
+        )
+    }
 
     Surface(
         shape = shape,
-        color = MaterialTheme.colorScheme.surfaceContainerLowest,
+        color = if (hasCrystalBlur) Color.Transparent else MaterialTheme.colorScheme.surfaceContainerLowest,
         border = frameBorder,
-        shadowElevation = 1.dp,
-        tonalElevation = 1.dp,
+        shadowElevation = if (hasCrystalBlur) 0.dp else 1.dp,
+        tonalElevation = if (hasCrystalBlur) 0.dp else 1.dp,
         modifier = modifier
             .fillMaxWidth()
-            .height(42.dp)
+            .height(44.dp)
+            .then(
+                if (hasCrystalBlur) {
+                    Modifier.crystalGlassBackdrop(
+                        cornerRadiusDp = 16.dp,
+                        drawCrystalRim = true
+                    )
+                } else {
+                    Modifier
+                }
+            )
     ) {
         Row(
             modifier = Modifier
@@ -297,16 +314,34 @@ fun CollapsibleSettingsDropdownCard(
         animationSpec = tween(durationMillis = 145, easing = CrispAccordionEasing),
         label = "settingsChevron"
     )
-    val resolvedBorder = borderColor?.let { BorderStroke(1.dp, it) }
-        ?: cardBorderForAppearance(appearance)
-        ?: BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
+    val hasCrystalBlur = LocalCrystalBackdropState.current.blurredWallpaper != null && appearance.blurCardsEnabled
+    val resolvedBorder = if (hasCrystalBlur) {
+        null
+    } else {
+        borderColor?.let { BorderStroke(1.dp, it) }
+            ?: cardBorderForAppearance(appearance)
+            ?: BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
+    }
 
     Card(
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
-        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = if (hasCrystalBlur) Color.Transparent else MaterialTheme.colorScheme.surfaceContainerLow
+        ),
+        shape = RoundedCornerShape(18.dp),
         border = resolvedBorder,
         elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
-        modifier = modifier.fillMaxWidth()
+        modifier = modifier
+            .fillMaxWidth()
+            .then(
+                if (hasCrystalBlur) {
+                    Modifier.crystalGlassBackdrop(
+                        cornerRadiusDp = 18.dp,
+                        drawCrystalRim = true
+                    )
+                } else {
+                    Modifier
+                }
+            )
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
             Row(

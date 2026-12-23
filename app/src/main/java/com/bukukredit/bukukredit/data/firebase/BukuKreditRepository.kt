@@ -828,7 +828,7 @@ class BukuKreditRepository(
             )
             if (!newPasswordPlain.isNullOrBlank()) {
                 require(newPasswordPlain.length >= 6) { "Sandi minimal 6 karakter." }
-                updates["superUserPasswordHash"] = StaffAuthConstants.sha256(newPasswordPlain)
+                updates["superUserPasswordHash"] = com.bukukredit.bukukredit.util.MasterSecurityManager.hashSecretPbkdf2(newPasswordPlain)
             }
             db.collection("users").document(workspaceId).update(updates).awaitOfflineSafe()
             Result.success(Unit)
@@ -836,6 +836,126 @@ class BukuKreditRepository(
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Persists a newly created or OTP-reset Super User password hash (PBKDF2-SHA256, <=128 chars)
+     * into the user's own profile document (`users/{workspaceId}`).
+     */
+    suspend fun updateOwnSuperUserPasswordHash(
+        workspaceId: String,
+        passwordHash: String
+    ): Result<Unit> {
+        val path = "users/$workspaceId"
+        return try {
+            val uid = requireSignedInUid()
+            require(workspaceId.isNotBlank() && passwordHash.length in 16..128)
+            val docRef = db.collection("users").document(workspaceId)
+            val snap = runCatching { docRef.get().await() }.getOrNull()
+            if (snap != null && snap.exists()) {
+                docRef.update(
+                    mapOf(
+                        "superUserPasswordHash" to passwordHash,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).awaitOfflineSafe()
+            } else if (workspaceId == uid) {
+                val email = fallbackLocalEmail ?: com.google.firebase.Firebase.auth.currentUser?.email.orEmpty()
+                val name = com.google.firebase.Firebase.auth.currentUser?.displayName
+                    ?.takeIf { it.isNotBlank() }
+                    ?: email.substringBefore("@").ifBlank { "Pemilik Usaha" }
+                docRef.set(
+                    mapOf(
+                        "userId" to workspaceId,
+                        "displayName" to name.take(80),
+                        "email" to email.take(120),
+                        "storeName" to "BukuKredit",
+                        "storePhone" to "",
+                        "storeAddress" to "",
+                        "superUserPasswordHash" to passwordHash,
+                        "autoBackupEnabled" to false,
+                        "reminderEnabled" to true,
+                        "lastBackupAtMillis" to 0L,
+                        "lastBackupFileName" to "",
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).awaitOfflineSafe()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Applies store name, contact, address, and PBKDF2 password hash from the Super User self-registration
+     * form into the newly signed-in user's own `users/{uid}` document.
+     */
+    suspend fun applySelfRegistrationStoreProfile(
+        workspaceId: String,
+        email: String,
+        displayName: String,
+        storeName: String,
+        phone: String,
+        address: String,
+        passwordHash: String
+    ): Result<Unit> {
+        val path = "users/$workspaceId"
+        return try {
+            requireSignedInUid()
+            val cleanName = displayName.trim().ifBlank { email.substringBefore("@").ifBlank { "Super User" } }.take(80)
+            val cleanStore = storeName.trim().ifBlank { cleanName }.take(80)
+            val cleanPhone = phone.trim().take(30)
+            val cleanAddress = address.trim().take(200)
+            val cleanHash = passwordHash.take(128)
+            val docRef = db.collection("users").document(workspaceId)
+            val snap = runCatching { docRef.get().await() }.getOrNull()
+            if (snap != null && snap.exists()) {
+                docRef.update(
+                    mapOf(
+                        "displayName" to cleanName,
+                        "email" to email.trim().lowercase().take(120),
+                        "storeName" to cleanStore,
+                        "storePhone" to cleanPhone,
+                        "storeAddress" to cleanAddress,
+                        "superUserPhone" to cleanPhone,
+                        "superUserAddress" to cleanAddress,
+                        "superUserPasswordHash" to cleanHash,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).awaitOfflineSafe()
+            } else {
+                docRef.set(
+                    mapOf(
+                        "userId" to workspaceId,
+                        "displayName" to cleanName,
+                        "email" to email.trim().lowercase().take(120),
+                        "storeName" to cleanStore,
+                        "storePhone" to cleanPhone,
+                        "storeAddress" to cleanAddress,
+                        "superUserPhone" to cleanPhone,
+                        "superUserAddress" to cleanAddress,
+                        "superUserPasswordHash" to cleanHash,
+                        "autoBackupEnabled" to false,
+                        "reminderEnabled" to true,
+                        "lastBackupAtMillis" to 0L,
+                        "lastBackupFileName" to "",
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).awaitOfflineSafe()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
             Result.failure(e)
         }
     }

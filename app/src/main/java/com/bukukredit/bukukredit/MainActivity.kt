@@ -125,7 +125,9 @@ import com.bukukredit.bukukredit.data.firebase.configureAppCheck
 import com.bukukredit.bukukredit.data.model.AppOperatingMode
 import com.bukukredit.bukukredit.data.model.ContractType
 import com.bukukredit.bukukredit.data.model.CreditContract
+import com.bukukredit.bukukredit.data.model.CreditStatus
 import com.bukukredit.bukukredit.data.model.Customer
+import com.bukukredit.bukukredit.data.model.DueUrgency
 import com.bukukredit.bukukredit.data.model.EntryType
 import com.bukukredit.bukukredit.data.model.FormatUtils
 import com.bukukredit.bukukredit.data.model.ProductItem
@@ -177,6 +179,7 @@ import com.bukukredit.bukukredit.service.SuperUserNotificationStateStore
 import com.bukukredit.bukukredit.ui.MainViewModel
 import com.bukukredit.bukukredit.ui.UiState
 import com.bukukredit.bukukredit.ui.components.FullScreenCoverOverlay
+import com.bukukredit.bukukredit.ui.components.TopNavigationMenuOverlay
 import com.bukukredit.bukukredit.ui.components.WorkspaceLoadingSkeleton
 import com.bukukredit.bukukredit.ui.screens.AppUpdatePromptDialog
 import com.bukukredit.bukukredit.ui.screens.AuthScreen
@@ -192,6 +195,7 @@ import com.bukukredit.bukukredit.ui.screens.InAppAlertQuickAction
 import com.bukukredit.bukukredit.ui.screens.InAppSuperUserAlertOverlay
 import com.bukukredit.bukukredit.ui.screens.ManageRegionsDialog
 import com.bukukredit.bukukredit.ui.screens.MasterPinPromptDialog
+import com.bukukredit.bukukredit.ui.screens.PendingSuperUserRegistration
 import com.bukukredit.bukukredit.ui.screens.ReceiptBottomSheet
 import com.bukukredit.bukukredit.ui.screens.RegionDataAssignmentDialog
 import com.bukukredit.bukukredit.ui.screens.RegionDivisionTab
@@ -199,6 +203,7 @@ import com.bukukredit.bukukredit.ui.screens.RegionDivisionWorkspaceHost
 import com.bukukredit.bukukredit.ui.screens.ReportsScreen
 import com.bukukredit.bukukredit.ui.screens.RoleLoginScreen
 import com.bukukredit.bukukredit.ui.screens.SettingsScreen
+import com.bukukredit.bukukredit.ui.screens.SoundSettingsModalDialog
 import com.bukukredit.bukukredit.ui.screens.SuperAdminTab
 import com.bukukredit.bukukredit.ui.screens.SuperAdminWorkspaceHost
 import com.bukukredit.bukukredit.ui.screens.SuperUserChatSheet
@@ -209,10 +214,14 @@ import com.bukukredit.bukukredit.ui.theme.AnimatedNavIcon
 import com.bukukredit.bukukredit.ui.theme.AppIconPackResolver
 import com.bukukredit.bukukredit.ui.theme.AppNavTabKey
 import com.bukukredit.bukukredit.ui.theme.BukuKreditTheme
+import com.bukukredit.bukukredit.ui.theme.CrystalBackdropState
 import com.bukukredit.bukukredit.ui.theme.DisplayRefreshCoordinator
+import com.bukukredit.bukukredit.ui.theme.LocalCrystalBackdropState
+import com.bukukredit.bukukredit.ui.theme.LocalOpenTopNavigation
 import com.bukukredit.bukukredit.ui.theme.LocalScreenSecurityEnabled
 import com.bukukredit.bukukredit.ui.theme.SmoothKeepAliveTabHost
 import com.bukukredit.bukukredit.ui.theme.ScrollPerformanceGate
+import com.bukukredit.bukukredit.ui.theme.StudioWallpaperManager
 import com.bukukredit.bukukredit.ui.theme.StyledBottomNavBar
 import com.bukukredit.bukukredit.ui.theme.StyledNavTabSpec
 import com.bukukredit.bukukredit.ui.theme.TactileNavItem
@@ -642,85 +651,113 @@ class MainActivity : FragmentActivity() {
                         controller.isAppearanceLightNavigationBars = isLightSystemBars
                     }
                 }
-                CompositionLocalProvider(
-                    LocalScreenSecurityEnabled provides shouldSecureScreen
-                ) {
-                    val coverPinRequired = effectiveCoverPrefs.requirePinToUnlock &&
-                        previewCoverTheme == null &&
-                        masterSecurityPrefs.pinEnabled &&
-                        masterSecurityPrefs.pinHash.isNotBlank()
-                    Box(modifier = Modifier.fillMaxSize()) {
-                        AppNavigation(
-                            customizationStore = customizationStore,
-                            appearance = effectiveAppearance,
-                            soundPrefs = soundPrefs,
-                            masterSecurityPrefs = masterSecurityPrefs,
-                            receiptPrefs = receiptPrefs,
-                            calculatorRates = calculatorRates,
-                            screenCoverPrefs = screenCoverPrefs,
-                            pendingNotificationDestination = pendingNotificationDestination,
-                            pendingNotificationChatSender = pendingNotificationChatSender,
-                            pendingAutoStartUpdateDownload = pendingAutoStartUpdateDownload,
-                            onCreditScreenVisibilityChanged = { isCreditScreenActive = it },
-                            onActiveStoreNameChanged = { name ->
-                                if (name.isNotBlank()) activeStoreNameForCover = name
-                            },
-                            onLaunchScreenCoverNow = {
-                                previewCoverTheme = null
-                                isScreenCoverCurrentlyOpen = true
-                            },
-                            onPreviewScreenCoverTheme = { theme ->
-                                previewCoverTheme = theme
-                                isScreenCoverCurrentlyOpen = true
-                            },
-                            onConsumeNotificationDestination = {
-                                pendingNotificationDestination = null
-                                pendingNotificationChatSender = null
-                                pendingAutoStartUpdateDownload = false
-                            }
-                        )
-
-                        FullScreenCoverOverlay(
-                            visible = isScreenCoverCurrentlyOpen,
-                            prefs = effectiveCoverPrefs,
-                            storeName = activeStoreNameForCover,
-                            pinRequired = coverPinRequired,
-                            onRequestUnlock = {
-                                if (coverPinRequired) {
-                                    showCoverUnlockPinDialog = true
-                                } else {
-                                    isScreenCoverCurrentlyOpen = false
+                val isThemeDark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
+                var crystalBackdropState by remember {
+                    mutableStateOf(CrystalBackdropState(isDark = isThemeDark))
+                }
+                LaunchedEffect(effectiveAppearance.customBackgroundImagePath, isThemeDark) {
+                    val loaded = StudioWallpaperManager.loadBackdropState(
+                        customImagePath = effectiveAppearance.customBackgroundImagePath,
+                        isDark = isThemeDark
+                    )
+                    crystalBackdropState = crystalBackdropState.copy(
+                        sharpWallpaper = loaded.sharpWallpaper,
+                        blurredWallpaper = loaded.blurredWallpaper,
+                        isDark = loaded.isDark,
+                        isCustomPhoto = loaded.isCustomPhoto
+                    )
+                }
+                BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                    val rootW = constraints.maxWidth.coerceAtLeast(1)
+                    val rootH = constraints.maxHeight.coerceAtLeast(1)
+                    val syncedCrystalState = remember(crystalBackdropState, rootW, rootH) {
+                        if (crystalBackdropState.rootWidthPx == rootW && crystalBackdropState.rootHeightPx == rootH) {
+                            crystalBackdropState
+                        } else {
+                            crystalBackdropState.copy(rootWidthPx = rootW, rootHeightPx = rootH)
+                        }
+                    }
+                    CompositionLocalProvider(
+                        LocalScreenSecurityEnabled provides shouldSecureScreen,
+                        LocalCrystalBackdropState provides syncedCrystalState
+                    ) {
+                        val coverPinRequired = effectiveCoverPrefs.requirePinToUnlock &&
+                            previewCoverTheme == null &&
+                            masterSecurityPrefs.pinEnabled &&
+                            masterSecurityPrefs.pinHash.isNotBlank()
+                        Box(modifier = Modifier.fillMaxSize()) {
+                            AppNavigation(
+                                customizationStore = customizationStore,
+                                appearance = effectiveAppearance,
+                                soundPrefs = soundPrefs,
+                                masterSecurityPrefs = masterSecurityPrefs,
+                                receiptPrefs = receiptPrefs,
+                                calculatorRates = calculatorRates,
+                                screenCoverPrefs = screenCoverPrefs,
+                                pendingNotificationDestination = pendingNotificationDestination,
+                                pendingNotificationChatSender = pendingNotificationChatSender,
+                                pendingAutoStartUpdateDownload = pendingAutoStartUpdateDownload,
+                                onCreditScreenVisibilityChanged = { isCreditScreenActive = it },
+                                onActiveStoreNameChanged = { name ->
+                                    if (name.isNotBlank()) activeStoreNameForCover = name
+                                },
+                                onLaunchScreenCoverNow = {
                                     previewCoverTheme = null
-                                    lastUserInteractionUptimeMs.value = SystemClock.uptimeMillis()
+                                    isScreenCoverCurrentlyOpen = true
+                                },
+                                onPreviewScreenCoverTheme = { theme ->
+                                    previewCoverTheme = theme
+                                    isScreenCoverCurrentlyOpen = true
+                                },
+                                onConsumeNotificationDestination = {
+                                    pendingNotificationDestination = null
+                                    pendingNotificationChatSender = null
+                                    pendingAutoStartUpdateDownload = false
                                 }
-                            }
-                        )
+                            )
 
-                        if (showCoverUnlockPinDialog) {
-                            MasterPinPromptDialog(
-                                title = "Buka Penutup Layar",
-                                subtitle = "Masukkan PIN Sensitif 6 digit untuk kembali ke BukuKredit.",
-                                allowCancel = true,
-                                onVerifyPin = { pin, onResult ->
-                                    val valid = MasterSecurityManager.verifySecret(pin, masterSecurityPrefs.pinHash)
-                                    if (valid) {
+                            FullScreenCoverOverlay(
+                                visible = isScreenCoverCurrentlyOpen,
+                                prefs = effectiveCoverPrefs,
+                                storeName = activeStoreNameForCover,
+                                pinRequired = coverPinRequired,
+                                onRequestUnlock = {
+                                    if (coverPinRequired) {
+                                        showCoverUnlockPinDialog = true
+                                    } else {
+                                        isScreenCoverCurrentlyOpen = false
+                                        previewCoverTheme = null
+                                        lastUserInteractionUptimeMs.value = SystemClock.uptimeMillis()
+                                    }
+                                }
+                            )
+
+                            if (showCoverUnlockPinDialog) {
+                                MasterPinPromptDialog(
+                                    title = "Buka Penutup Layar",
+                                    subtitle = "Masukkan PIN Sensitif 6 digit untuk kembali ke BukuKredit.",
+                                    allowCancel = true,
+                                    onVerifyPin = { pin, onResult ->
+                                        val valid = MasterSecurityManager.verifySecret(pin, masterSecurityPrefs.pinHash)
+                                        if (valid) {
+                                            showCoverUnlockPinDialog = false
+                                            isScreenCoverCurrentlyOpen = false
+                                            previewCoverTheme = null
+                                            lastUserInteractionUptimeMs.value = SystemClock.uptimeMillis()
+                                            onResult(true, null)
+                                        } else {
+                                            onResult(false, "PIN 6 digit salah")
+                                        }
+                                    },
+                                    onBiometricVerified = {
                                         showCoverUnlockPinDialog = false
                                         isScreenCoverCurrentlyOpen = false
                                         previewCoverTheme = null
                                         lastUserInteractionUptimeMs.value = SystemClock.uptimeMillis()
-                                        onResult(true, null)
-                                    } else {
-                                        onResult(false, "PIN 6 digit salah")
-                                    }
-                                },
-                                onBiometricVerified = {
-                                    showCoverUnlockPinDialog = false
-                                    isScreenCoverCurrentlyOpen = false
-                                    previewCoverTheme = null
-                                    lastUserInteractionUptimeMs.value = SystemClock.uptimeMillis()
-                                },
-                                onDismiss = { showCoverUnlockPinDialog = false }
-                            )
+                                    },
+                                    onDismiss = { showCoverUnlockPinDialog = false }
+                                )
+                            }
                         }
                     }
                 }
@@ -854,12 +891,12 @@ fun AppNavigation(
     onPreviewScreenCoverTheme: (ScreenCoverTheme) -> Unit = {},
     onConsumeNotificationDestination: () -> Unit = {}
 ) {
-    val context = LocalContext.current
     val auth = Firebase.auth
     val authFlow = remember(auth) { AuthManager.authStateFlow(auth) }
     val currentUser by authFlow
         .collectAsStateWithLifecycle(initialValue = auth.currentUser)
-    var useLocalMasterAccount by rememberSaveable { mutableStateOf(true) }
+    var useLocalMasterAccount by rememberSaveable { mutableStateOf(false) }
+    var pendingPreLoginRegistration by remember { mutableStateOf<PendingSuperUserRegistration?>(null) }
 
     val user = currentUser
     when {
@@ -870,6 +907,7 @@ fun AppNavigation(
             AuthScreen(
                 onBeforeGoogleSignIn = { customizationStore.clearStaffSession() },
                 onContinueAsMasterSuperUser = { useLocalMasterAccount = true },
+                onPendingRegistrationPrepared = { pendingPreLoginRegistration = it },
                 onAuthSuccess = {}
             )
         }
@@ -886,6 +924,8 @@ fun AppNavigation(
                     googleEmail = effectiveGoogleEmail,
                     isLocalMasterSession = isLocalMasterSession,
                     onSwitchToGoogleAuth = { useLocalMasterAccount = false },
+                    pendingPreLoginRegistration = pendingPreLoginRegistration,
+                    onConsumePendingRegistration = { pendingPreLoginRegistration = null },
                     customizationStore = customizationStore,
                     appearance = appearance,
                     soundPrefs = soundPrefs,
@@ -935,6 +975,8 @@ fun BukuKreditWorkspace(
     googleEmail: String,
     isLocalMasterSession: Boolean = false,
     onSwitchToGoogleAuth: () -> Unit = {},
+    pendingPreLoginRegistration: PendingSuperUserRegistration? = null,
+    onConsumePendingRegistration: () -> Unit = {},
     customizationStore: AppCustomizationStore,
     appearance: AppAppearancePreferences,
     soundPrefs: AppSoundPreferences,
@@ -1022,6 +1064,66 @@ fun BukuKreditWorkspace(
     var showManageRegionsDialog by remember { mutableStateOf(false) }
     var isRegionDivisionModeActive by remember { mutableStateOf(false) }
     var regionDivisionInitialTab by remember { mutableStateOf(RegionDivisionTab.OVERVIEW) }
+    var showTopNavMenu by remember { mutableStateOf(false) }
+    var showSoundSettingsModal by remember { mutableStateOf(false) }
+    var filterOverdueOnCredits by remember { mutableStateOf(false) }
+
+    // Auto-submit pre-login 7-day Super User registration immediately after Google authentication
+    LaunchedEffect(pendingPreLoginRegistration, currentUserId, googleEmail) {
+        val reg = pendingPreLoginRegistration ?: return@LaunchedEffect
+        if (googleEmail.isNotBlank() && !StaffAuthConstants.isMasterGoogleAccount(googleEmail)) {
+            onConsumePendingRegistration()
+            viewModel.submitSuperUserRegistration(
+                emailInput = googleEmail,
+                displayName = reg.fullName,
+                passwordPlain = reg.passwordPlain,
+                requestedDays = StaffAuthConstants.AUTO_TRIAL_SUPER_USER_DAYS,
+                whatsappNumber = reg.whatsappNumber,
+                storeName = reg.storeName,
+                businessType = reg.businessType,
+                businessLocation = reg.businessLocation,
+                fullAddress = reg.fullAddress,
+                additionalNotes = reg.additionalNotes,
+                autoLoginAfterRegister = true
+            ) { _, msg ->
+                viewModel.postMessage(msg)
+            }
+        } else if (StaffAuthConstants.isMasterGoogleAccount(googleEmail)) {
+            onConsumePendingRegistration()
+        }
+    }
+
+    // Gallery wallpaper picker (Tahap 3 & 6: sharp unblurred background + automatic full-app theme harmonization)
+    val galleryBgPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.GetContent()
+    ) { uri ->
+        if (uri != null) {
+            coroutineScope.launch {
+                StudioWallpaperManager.saveGalleryBackgroundAndBuildTheme(
+                    context = context,
+                    uri = uri,
+                    currentAppearance = appearance
+                ).onSuccess { updatedAppearance ->
+                    customizationStore.saveAppearance(updatedAppearance)
+                    val modeNow = (workspaceState as? UiState.Success)?.data?.appMode ?: AppOperatingMode.KREDIT
+                    AppSoundEngine.play(SoundEvent.RECORD_SAVED, soundPrefs, modeNow)
+                    viewModel.postMessage("Latar belakang galeri diterapkan (tajam tanpa blur) & tampilan disesuaikan otomatis")
+                }.onFailure { err ->
+                    viewModel.postMessage(err.localizedMessage ?: "Gagal memuat gambar dari galeri")
+                }
+            }
+        }
+    }
+
+    fun resetAppearanceToDefault() {
+        coroutineScope.launch {
+            StudioWallpaperManager.clearCustomBackground(context)
+            customizationStore.resetAppearance()
+            val modeNow = (workspaceState as? UiState.Success)?.data?.appMode ?: AppOperatingMode.KREDIT
+            AppSoundEngine.play(SoundEvent.RECORD_SAVED, soundPrefs, modeNow)
+            viewModel.postMessage("Tampilan dikembalikan ke default Nova Studio")
+        }
+    }
 
     // Master Super User PIN Auto-Lock & Sensitive Action Gate
     var isMasterVaultLocked by remember { mutableStateOf(false) }
@@ -1574,13 +1676,34 @@ fun BukuKreditWorkspace(
                         onResult(ok, msg)
                     }
                 },
-                onSubmitSuperUserRequest = { email, name, password, days, wa, onResult ->
+                onSetupInitialMasterPassword = { newPass, onResult ->
+                    viewModel.setupInitialMasterPassword(newPass) { ok, msg ->
+                        if (ok) {
+                            currentTab = AppTab.DASHBOARD
+                            viewModel.postMessage(msg)
+                        }
+                        onResult(ok, msg)
+                    }
+                },
+                onResetPasswordWithEmailOtp = { role, targetId, newPass, onResult ->
+                    viewModel.resetPasswordWithVerifiedEmailOtp(role, targetId, newPass) { ok, msg ->
+                        if (ok) viewModel.postMessage(msg)
+                        onResult(ok, msg)
+                    }
+                },
+                onSubmitSuperUserRequest = { email, name, password, days, wa, storeName, businessType, businessLocation, fullAddress, additionalNotes, onResult ->
                     viewModel.submitSuperUserRegistration(
                         emailInput = email,
                         displayName = name,
                         passwordPlain = password,
                         requestedDays = days,
                         whatsappNumber = wa,
+                        storeName = storeName,
+                        businessType = businessType,
+                        businessLocation = businessLocation,
+                        fullAddress = fullAddress,
+                        additionalNotes = additionalNotes,
+                        autoLoginAfterRegister = true,
                         onResult = onResult
                     )
                 },
@@ -1782,14 +1905,19 @@ fun BukuKreditWorkspace(
 
         BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
             val useRail = maxWidth >= 700.dp
+            val showBottomNav = !useRail && !appearance.hideBottomNavBar
             val navBarBottomDp = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-            val bottomOverlayClearance = if (useRail) navBarBottomDp else bottomBarOverlayClearanceFor(appearance) + navBarBottomDp
+            val bottomOverlayClearance = if (showBottomNav) bottomBarOverlayClearanceFor(appearance) + navBarBottomDp else navBarBottomDp
             val statusBarTopDp = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
             val topCurvedClearance = topCurvedBoundaryClearanceFor(statusBarTopDp)
 
             CompositionLocalProvider(
                 LocalBottomNavOverlayClearance provides bottomOverlayClearance,
-                LocalTopCurvedBoundaryClearance provides topCurvedClearance
+                LocalTopCurvedBoundaryClearance provides topCurvedClearance,
+                LocalOpenTopNavigation provides {
+                    playAppSound(SoundEvent.NAVIGATION)
+                    showTopNavMenu = true
+                }
             ) {
             Box(modifier = Modifier.fillMaxSize()) {
                 Row(modifier = Modifier.fillMaxSize()) {
@@ -2150,6 +2278,8 @@ fun BukuKreditWorkspace(
                                             },
                                             onOpenReceipt = { entry -> viewModel.openReceipt(entry) },
                                             onSyncNow = { viewModel.syncNow() },
+                                            initialFilterOverdue = filterOverdueOnCredits,
+                                            onConsumeInitialFilterOverdue = { filterOverdueOnCredits = false },
                                             onMessage = { msg -> viewModel.postMessage(msg) }
                                         )
 
@@ -2312,11 +2442,10 @@ fun BukuKreditWorkspace(
                                                     }
                                                 },
                                             onResetAppearance = {
-                                                coroutineScope.launch {
-                                                    customizationStore.resetAppearance()
-                                                    playAppSound(SoundEvent.RECORD_SAVED)
-                                                    viewModel.postMessage("Tampilan aplikasi dikembalikan ke standar")
-                                                }
+                                                resetAppearanceToDefault()
+                                            },
+                                            onPickGalleryBackground = {
+                                                galleryBgPickerLauncher.launch("image/*")
                                             },
                                             onSaveSoundPrefs = { updated ->
                                                 coroutineScope.launch {
@@ -2469,7 +2598,7 @@ fun BukuKreditWorkspace(
                     }
                 }
 
-                if (!useRail) {
+                if (showBottomNav) {
                     val latestSelectTab by rememberUpdatedState(::selectTab)
                     val bottomNavTabs = remember(currentTab, appearance.iconPack, isHutangMode) {
                         AppTab.entries.map { tab ->
@@ -2507,8 +2636,118 @@ fun BukuKreditWorkspace(
                     hostState = snackbarHostState,
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
-                        .padding(bottom = if (!useRail) bottomOverlayClearance + 12.dp else 12.dp)
+                        .padding(bottom = if (showBottomNav) bottomOverlayClearance + 12.dp else navBarBottomDp + 12.dp)
                 )
+
+                val topNavData = (workspaceState as? UiState.Success)?.data
+                val activeCreditsCountForMenu = remember(topNavData?.credits) {
+                    topNavData?.credits?.count { it.statusEnum() == CreditStatus.ACTIVE } ?: 0
+                }
+                val overdueCustomersCountForMenu = remember(topNavData?.credits) {
+                    topNavData?.credits?.count {
+                        it.statusEnum() == CreditStatus.ACTIVE && it.dueUrgency() == DueUrgency.OVERDUE
+                    } ?: 0
+                }
+                val isDarkModeSelected = appearance.themeMode == AppThemeMode.DARK ||
+                    appearance.themeMode == AppThemeMode.GLASS_DARK ||
+                    appearance.themeMode == AppThemeMode.AMOLED ||
+                    appearance.themeMode == AppThemeMode.MIDNIGHT ||
+                    appearance.themeMode == AppThemeMode.FOREST ||
+                    appearance.themeMode == AppThemeMode.NEON_CYBER ||
+                    appearance.themeMode == AppThemeMode.AURORA_GLASS
+                BackHandler(enabled = showTopNavMenu) {
+                    showTopNavMenu = false
+                }
+                TopNavigationMenuOverlay(
+                    visible = showTopNavMenu,
+                    storeName = topNavData?.profile?.storeName?.ifBlank { "BukuKredit" } ?: "BukuKredit",
+                    roleLabel = topNavData?.currentRole?.labelId ?: "Super User",
+                    appMode = activeAppMode,
+                    activeTabId = currentTab.name,
+                    activeCreditsCount = activeCreditsCountForMenu,
+                    overdueCustomersCount = overdueCustomersCountForMenu,
+                    isDarkMode = isDarkModeSelected,
+                    hideBottomNavBar = appearance.hideBottomNavBar,
+                    canOpenRegionDivision = topNavData?.currentRole == WorkspaceRole.SUPER_USER,
+                    canOpenSuperAdmin = topNavData?.isMasterGoogleOwner == true &&
+                        topNavData.currentRole == WorkspaceRole.SUPER_USER,
+                    onDismiss = { showTopNavMenu = false },
+                    onSelectTab = { tabId ->
+                        AppTab.entries.firstOrNull { it.name == tabId }?.let(::selectTab)
+                    },
+                    onOpenOverdueCustomers = {
+                        filterOverdueOnCredits = true
+                        selectTab(AppTab.CREDITS)
+                    },
+                    onOpenCalculator = {
+                        if (topNavData?.permissions?.canUseCalculator == true) {
+                            showCalculatorSheet = true
+                        } else {
+                            viewModel.postMessage("Kalkulator tidak tersedia untuk peran ini")
+                        }
+                    },
+                    onOpenDailyRemittance = {
+                        showDailyRemittanceDialog = true
+                    },
+                    onOpenRegionDivision = {
+                        regionDivisionInitialTab = RegionDivisionTab.OVERVIEW
+                        isRegionDivisionModeActive = true
+                    },
+                    onOpenSoundSettings = {
+                        showSoundSettingsModal = true
+                    },
+                    onPickGalleryBackground = {
+                        galleryBgPickerLauncher.launch("image/*")
+                    },
+                    onResetDefaultAppearance = {
+                        resetAppearanceToDefault()
+                    },
+                    onOpenSuperAdmin = {
+                        superAdminInitialTab = SuperAdminTab.OVERVIEW
+                        viewModel.setSuperAdminMode(true)
+                    },
+                    onToggleDarkMode = { dark ->
+                        coroutineScope.launch {
+                            customizationStore.saveAppearance(
+                                appearance.copy(
+                                    themeMode = if (dark) AppThemeMode.GLASS_DARK else AppThemeMode.GLASS_LIGHT
+                                )
+                            )
+                            playAppSound(SoundEvent.NAVIGATION)
+                        }
+                    },
+                    onToggleHideBottomNavBar = { hide ->
+                        coroutineScope.launch {
+                            customizationStore.saveAppearance(
+                                appearance.copy(hideBottomNavBar = hide)
+                            )
+                            playAppSound(SoundEvent.NAVIGATION)
+                            viewModel.postMessage(
+                                if (hide) "Navigasi bawah disembunyikan — gunakan Navigasi Atas"
+                                else "Navigasi bawah ditampilkan kembali"
+                            )
+                        }
+                    }
+                )
+
+                if (showSoundSettingsModal) {
+                    SoundSettingsModalDialog(
+                        soundPrefs = soundPrefs,
+                        activeAppMode = activeAppMode,
+                        onSaveSoundPrefs = { updated ->
+                            coroutineScope.launch {
+                                customizationStore.saveSoundPreferences(updated)
+                            }
+                        },
+                        onResetSoundPrefs = {
+                            coroutineScope.launch {
+                                customizationStore.resetSoundPreferences()
+                                viewModel.postMessage("Pengaturan suara dikembalikan ke default")
+                            }
+                        },
+                        onDismiss = { showSoundSettingsModal = false }
+                    )
+                }
 
                 val receipt = selectedReceipt
                 val successData = (workspaceState as? UiState.Success)?.data

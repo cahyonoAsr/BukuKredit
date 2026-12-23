@@ -138,6 +138,14 @@ object MasterSecurityManager {
         }
     }
 
+    fun hasConfiguredMasterPassword(
+        localCustomHash: String?,
+        cloudCustomHash: String?
+    ): Boolean {
+        return !localCustomHash.isNullOrBlank() && localCustomHash.length >= 16 ||
+            !cloudCustomHash.isNullOrBlank() && cloudCustomHash.length >= 16
+    }
+
     fun verifyMasterPassword(
         inputPassword: String,
         localCustomHash: String?,
@@ -152,7 +160,8 @@ object MasterSecurityManager {
         if (validCloud != null) {
             return verifySecret(inputPassword, validCloud)
         }
-        return verifySecret(inputPassword, StaffAuthConstants.sha256(StaffAuthConstants.SUPER_USER_DEFAULT_PASS))
+        // Embedded default Master password was removed; Master Owner must create a fresh password on login.
+        return false
     }
 
     fun computeLockoutDurationMillis(failedAttempts: Int): Long {

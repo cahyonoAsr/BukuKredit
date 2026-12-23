@@ -418,7 +418,7 @@ fun SuperAdminBillingAndRequestsTab(
                             ) {
                                 Icon(Icons.Rounded.Close, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(4.dp))
-                                Text("Tolak", maxLines = 1)
+                                Text("Blokir", maxLines = 1)
                             }
                         }
                     }

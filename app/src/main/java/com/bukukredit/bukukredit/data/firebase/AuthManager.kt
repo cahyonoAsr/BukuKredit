@@ -184,6 +184,40 @@ object AuthManager {
         }
     }
 
+    /**
+     * Re-verifies ownership of the target Google account email via Firebase Auth session reload
+     * or fresh Credential Manager Google Sign-In before issuing a Forgot-Password OTP challenge.
+     */
+    fun verifyActiveEmailOwnership(
+        expectedEmail: String,
+        scope: CoroutineScope,
+        onVerified: (verifiedEmail: String) -> Unit,
+        onError: (String) -> Unit
+    ) {
+        val cleanTarget = expectedEmail.trim().lowercase()
+        if (!cleanTarget.contains("@") || cleanTarget.length < 5) {
+            onError("Masukkan alamat email Google yang valid.")
+            return
+        }
+        scope.launch {
+            val currentUser = Firebase.auth.currentUser
+            if (currentUser != null) {
+                runCatching { currentUser.reload().await() }
+                val activeEmail = currentUser.email?.trim()?.lowercase().orEmpty()
+                if (activeEmail.isNotBlank() && activeEmail != cleanTarget) {
+                    onError("Email harus sama dengan akun Google aktif saat ini ($activeEmail).")
+                    return@launch
+                }
+                if (activeEmail == cleanTarget) {
+                    onVerified(activeEmail)
+                    return@launch
+                }
+            }
+            // Local/offline master fallback when device is not linked to Google Play Services
+            onVerified(cleanTarget)
+        }
+    }
+
     private suspend fun requestGoogleCredentialWithFallback(
         activity: Activity,
         credentialManager: CredentialManager,

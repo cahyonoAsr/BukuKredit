@@ -747,6 +747,41 @@ object ReminderNotificationHelper {
         return true
     }
 
+    /**
+     * Delivers a time-limited 6-digit password reset OTP via a high-priority heads-up notification
+     * with lockscreen privacy (`VISIBILITY_PRIVATE`) and automatic expiry timeout.
+     */
+    fun showPasswordResetOtpNotification(
+        context: Context,
+        targetEmail: String,
+        otpCode: String,
+        expiryMinutes: Int = 5
+    ): Boolean {
+        if (!hasNotificationPermission(context)) return false
+        ensureChannel(context)
+        val channelId = context.getString(R.string.super_user_alert_channel_id)
+        val masked = com.bukukredit.bukukredit.util.EmailOtpResetManager.maskEmail(targetEmail)
+        val spacedOtp = otpCode.chunked(3).joinToString(" ")
+        val body = "Kode OTP Anda: $spacedOtp • Berlaku $expiryMinutes menit untuk akun $masked. Jangan bagikan kode ini kepada siapa pun."
+        val notification = NotificationCompat.Builder(context, channelId)
+            .setSmallIcon(R.drawable.ic_launcher_foreground)
+            .setContentTitle("Kode OTP Reset Sandi BukuKredit")
+            .setContentText("Kode OTP: $spacedOtp (berlaku $expiryMinutes menit)")
+            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setAutoCancel(true)
+            .setOnlyAlertOnce(false)
+            .setTimeoutAfter(expiryMinutes.coerceIn(1, 15).toLong() * 60_000L)
+            .setDefaults(NotificationCompat.DEFAULT_VIBRATE or NotificationCompat.DEFAULT_LIGHTS)
+            .setSound(systemNotificationSoundUri())
+            .build()
+        val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+        manager?.notify(2099, notification)
+        return true
+    }
+
     fun scheduleDailyReminder(context: Context, enabled: Boolean) {
         val scheduler = context.getSystemService(Context.JOB_SCHEDULER_SERVICE) as? JobScheduler ?: return
         if (!enabled) {

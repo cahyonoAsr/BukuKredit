@@ -47,15 +47,17 @@ class EnhancementsUnitTest {
         assertTrue(MasterSecurityManager.verifySecret("LegacyPass123", legacy))
         assertFalse(MasterSecurityManager.verifySecret("WrongPass", legacy))
 
-        // Default Master password works when no custom hash is configured
-        assertTrue(
+        // No embedded/hardcoded Master password: empty hashes must reject until created in login form
+        assertFalse(MasterSecurityManager.hasConfiguredMasterPassword("", null))
+        assertFalse(
             MasterSecurityManager.verifyMasterPassword(
-                inputPassword = StaffAuthConstants.SUPER_USER_DEFAULT_PASS,
+                inputPassword = "AnyOldPassword123",
                 localCustomHash = "",
                 cloudCustomHash = null
             )
         )
-        // Custom PBKDF2 hash supersedes default password
+        // Custom PBKDF2 hash created in login form grants access exclusively to matching secret
+        assertTrue(MasterSecurityManager.hasConfiguredMasterPassword(hash1, null))
         assertTrue(
             MasterSecurityManager.verifyMasterPassword(
                 inputPassword = "RahasiaKuat#2026",
@@ -65,7 +67,7 @@ class EnhancementsUnitTest {
         )
         assertFalse(
             MasterSecurityManager.verifyMasterPassword(
-                inputPassword = StaffAuthConstants.SUPER_USER_DEFAULT_PASS,
+                inputPassword = "SalahSandi#2026",
                 localCustomHash = hash1,
                 cloudCustomHash = null
             )
@@ -131,7 +133,8 @@ class EnhancementsUnitTest {
 
         // Sound packs update clips cleanly
         val cashPack = defaults.applyPack(SoundPackPreset.CASH_REGISTER)
-        assertEquals(SoundClip.COIN_DROP, cashPack.saveClip)
+        assertEquals(SoundClip.POS_PAYMENT_OK, cashPack.saveClip)
+        assertEquals(SoundClip.COIN_DROP, cashPack.modeSwitchClip)
         val customClip = cashPack.withEventClip(SoundEvent.NAVIGATION, SoundClip.POP_BUBBLE)
         assertEquals(SoundPackPreset.CUSTOM, customClip.soundPack)
         assertEquals(SoundClip.POP_BUBBLE, customClip.navClip)

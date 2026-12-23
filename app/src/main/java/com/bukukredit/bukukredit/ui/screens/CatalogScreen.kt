@@ -115,8 +115,10 @@ import com.bukukredit.bukukredit.ui.theme.JetBrainsMonoFontFamily
 import com.bukukredit.bukukredit.ui.theme.LedgerTokens
 import com.bukukredit.bukukredit.ui.theme.LocalAppAppearance
 import com.bukukredit.bukukredit.ui.theme.LocalBottomNavOverlayClearance
+import com.bukukredit.bukukredit.ui.theme.LocalCrystalBackdropState
 import com.bukukredit.bukukredit.ui.theme.PackButtonIcon
 import com.bukukredit.bukukredit.ui.theme.cardBorderForAppearance
+import com.bukukredit.bukukredit.ui.theme.crystalGlassBackdrop
 import com.bukukredit.bukukredit.ui.theme.rememberSmoothVerticalFlingBehavior
 import com.bukukredit.bukukredit.ui.theme.tactilePressScale
 import com.bukukredit.bukukredit.util.InputSanitizer
@@ -427,7 +429,11 @@ fun CatalogScreen(
                         .fillMaxWidth()
                         .graphicsLayer {}
                         .onSizeChanged { if (it.height != floatingControlsHeightPx) floatingControlsHeightPx = it.height }
-                        .padding(start = 16.dp, end = 16.dp, top = 22.dp)
+                        .padding(
+                            start = 16.dp,
+                            end = 16.dp,
+                            top = com.bukukredit.bukukredit.ui.theme.TOP_CONTENT_GAP_1MM_DP
+                        )
                 ) {
                     SlimFloatingSearchBar(
                         query = searchQuery,
@@ -649,14 +655,27 @@ private fun CustomerCard(
         customer.phone.isNotBlank() ||
         customer.address.isNotBlank()
 
+    val hasCrystalBlur = LocalCrystalBackdropState.current.blurredWallpaper != null && appearance.blurCardsEnabled
     Card(
         onClick = onOpenDetail,
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+        colors = CardDefaults.cardColors(
+            containerColor = if (hasCrystalBlur) androidx.compose.ui.graphics.Color.Transparent else MaterialTheme.colorScheme.surfaceContainerLow
+        ),
         shape = MaterialTheme.shapes.medium,
-        border = cardBorderForAppearance(appearance),
+        border = if (hasCrystalBlur) null else cardBorderForAppearance(appearance),
         elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
         modifier = Modifier
             .fillMaxWidth()
+            .then(
+                if (hasCrystalBlur) {
+                    Modifier.crystalGlassBackdrop(
+                        cornerRadiusDp = appearance.cornerStyle.baseRadiusDp.dp,
+                        drawCrystalRim = true
+                    )
+                } else {
+                    Modifier
+                }
+            )
             .tactilePressScale()
             .testTag("customer_card_${customer.id}")
     ) {
@@ -880,14 +899,27 @@ private fun ProductCard(
         line1 to line2
     }
 
+    val hasCrystalBlur = LocalCrystalBackdropState.current.blurredWallpaper != null && appearance.blurCardsEnabled
     Card(
         onClick = onOpenDetail,
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+        colors = CardDefaults.cardColors(
+            containerColor = if (hasCrystalBlur) androidx.compose.ui.graphics.Color.Transparent else MaterialTheme.colorScheme.surfaceContainerLow
+        ),
         shape = MaterialTheme.shapes.medium,
-        border = cardBorderForAppearance(appearance),
+        border = if (hasCrystalBlur) null else cardBorderForAppearance(appearance),
         elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
         modifier = Modifier
             .fillMaxWidth()
+            .then(
+                if (hasCrystalBlur) {
+                    Modifier.crystalGlassBackdrop(
+                        cornerRadiusDp = appearance.cornerStyle.baseRadiusDp.dp,
+                        drawCrystalRim = true
+                    )
+                } else {
+                    Modifier
+                }
+            )
             .tactilePressScale()
             .testTag("product_card_${product.id}")
     ) {
