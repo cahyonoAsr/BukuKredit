@@ -160,18 +160,6 @@ object SuperUserNotificationStateStore {
             .apply()
     }
 
-    // --- Persistent Background Realtime Monitor Service Toggle ---
-    private const val KEY_FG_MONITOR_ENABLED = "fg_realtime_monitor_enabled"
-
-    @Synchronized
-    fun isRealtimeForegroundMonitorEnabled(context: Context): Boolean =
-        prefs(context).getBoolean(KEY_FG_MONITOR_ENABLED, true)
-
-    @Synchronized
-    fun setRealtimeForegroundMonitorEnabled(context: Context, enabled: Boolean) {
-        prefs(context).edit().putBoolean(KEY_FG_MONITOR_ENABLED, enabled).apply()
-    }
-
     // --- Exclusive Master Owner Email Forwarding (Google Apps Script -> saputragadel@gmail.com) ---
     private const val KEY_EMAIL_FORWARD_ENABLED = "master_email_forward_enabled"
     private const val KEY_EMAIL_WEBHOOK_URL = "master_email_webhook_url"

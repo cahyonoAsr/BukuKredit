@@ -78,9 +78,6 @@ object SuperUserBackgroundNotificationEngine {
     var isAppInForeground: Boolean = false
 
     @Volatile
-    var isForegroundServiceActive: Boolean = false
-
-    @Volatile
     var isSuperUserChatSheetOpen: Boolean = false
 
     @Volatile
@@ -130,21 +127,11 @@ object SuperUserBackgroundNotificationEngine {
 
     /**
      * Called from MainActivity.onStop().
-     * When the lightweight foreground monitor service is enabled, starts or retains live listeners
-     * so notifications keep arriving instantaneously even when the app is closed; otherwise detaches
-     * listeners and falls back to JobScheduler periodic sync.
+     * Cleanly detaches live Firestore listeners so no persistent foreground service stays running
+     * in Android's "Aplikasi aktif" list; background alerts arrive silently via FCM and JobScheduler.
      */
     fun onAppBackgrounded(context: Context) {
-        val appCtx = context.applicationContext
         isAppInForeground = false
-        val alertsOn = SuperUserNotificationStateStore.isBackgroundAlertsEnabled(appCtx)
-        val monitorOn = SuperUserNotificationStateStore.isRealtimeForegroundMonitorEnabled(appCtx)
-        if (alertsOn && monitorOn) {
-            SuperUserRealtimeAlertService.startIfEligible(appCtx)
-        }
-        if (isForegroundServiceActive) {
-            return
-        }
         synchronized(lock) {
             clearRegistrationsLocked()
             attachedUid = null
@@ -161,9 +148,9 @@ object SuperUserBackgroundNotificationEngine {
         val isMaster = StaffAuthConstants.isMasterGoogleAccount(email)
         val alertsEnabled = SuperUserNotificationStateStore.isBackgroundAlertsEnabled(appCtx)
 
-        // Attach live listeners while in foreground OR while the lightweight foreground monitor service runs
+        // Attach live listeners only while the app is open in foreground; background uses FCM & JobScheduler
         val roleEligible = isMaster || SuperUserNotificationStateStore.isActiveRoleSuperUser(appCtx)
-        val processEligible = isAppInForeground || isForegroundServiceActive
+        val processEligible = isAppInForeground
         val isOfflineOrQuotaProtected = OfflineAiConnectivity.isManualOffline() || OfflineAiConnectivity.isQuotaExhausted()
         val shouldRun = uid.isNotBlank() && alertsEnabled && roleEligible && processEligible && !isOfflineOrQuotaProtected
 

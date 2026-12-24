@@ -105,15 +105,6 @@ class ChatNotificationEmailForwardingUnitTest {
     }
 
     @Test
-    fun realtimeMonitorToggle_defaultsTrueAndUpdates() {
-        assertTrue(SuperUserNotificationStateStore.isRealtimeForegroundMonitorEnabled(context))
-        SuperUserNotificationStateStore.setRealtimeForegroundMonitorEnabled(context, false)
-        assertFalse(SuperUserNotificationStateStore.isRealtimeForegroundMonitorEnabled(context))
-        SuperUserNotificationStateStore.setRealtimeForegroundMonitorEnabled(context, true)
-        assertTrue(SuperUserNotificationStateStore.isRealtimeForegroundMonitorEnabled(context))
-    }
-
-    @Test
     fun chatNotificationThreadHistory_capsAndClearsCleanly() {
         val notifId = 2201
         for (i in 1..10) {

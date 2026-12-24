@@ -809,14 +809,17 @@ class MainActivity : FragmentActivity() {
         super.onStart()
         applyWindowScreenSecurity(lastAppliedScreenSecure)
         AdaptivePerformanceAiEngine.startFrameMonitor(this)
+        val appCtx = applicationContext
         val nowUptime = SystemClock.uptimeMillis()
         val shouldSyncForeground = lastForegroundSyncUptimeMs == 0L || (nowUptime - lastForegroundSyncUptimeMs) >= 60_000L
         if (shouldSyncForeground) {
             lastForegroundSyncUptimeMs = nowUptime
-            val appCtx = applicationContext
-            lifecycleScope.launch(Dispatchers.IO) {
+        }
+        lifecycleScope.launch(Dispatchers.IO) {
+            SuperUserBackgroundNotificationEngine.onAppForegrounded(appCtx)
+            com.bukukredit.bukukredit.service.MasterEmailAlertForwarder.flushQueue(appCtx)
+            if (shouldSyncForeground) {
                 AdaptivePerformanceAiEngine.sampleDeviceTelemetry(appCtx)
-                SuperUserBackgroundNotificationEngine.onAppForegrounded(appCtx)
                 com.bukukredit.bukukredit.service.FcmTokenSyncManager.syncCurrentToken(appCtx)
             }
         }

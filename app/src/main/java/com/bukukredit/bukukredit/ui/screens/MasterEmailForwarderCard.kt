@@ -29,7 +29,6 @@ import androidx.compose.material.icons.rounded.Email
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
-import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Save
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -60,9 +59,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.bukukredit.bukukredit.data.model.FormatUtils
 import com.bukukredit.bukukredit.service.MasterEmailAlertForwarder
-import com.bukukredit.bukukredit.service.SuperUserBackgroundNotificationEngine
 import com.bukukredit.bukukredit.service.SuperUserNotificationStateStore
-import com.bukukredit.bukukredit.service.SuperUserRealtimeAlertService
 import com.bukukredit.bukukredit.ui.theme.LedgerTokens
 import kotlinx.coroutines.launch
 
@@ -367,8 +364,9 @@ fun MasterEmailForwarderCard(
 }
 
 /**
- * Reusable controls to keep background real-time notifications alive even when the app is closed
- * or swiped away, plus a one-tap shortcut to exempt BukuKredit from Android battery optimization.
+ * Reusable controls to help background notifications arrive silently like WhatsApp (via FCM
+ * and periodic JobScheduler sync without showing in Android's "Aplikasi aktif"), including a
+ * one-tap shortcut to exempt BukuKredit from Android battery optimization.
  */
 @Composable
 fun AlwaysOnBackgroundMonitorControls(
@@ -376,9 +374,6 @@ fun AlwaysOnBackgroundMonitorControls(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    var monitorEnabled by remember {
-        mutableStateOf(SuperUserNotificationStateStore.isRealtimeForegroundMonitorEnabled(context))
-    }
     val powerManager = remember { context.getSystemService(Context.POWER_SERVICE) as? PowerManager }
     var isIgnoringBattery by remember {
         mutableStateOf(
@@ -393,52 +388,11 @@ fun AlwaysOnBackgroundMonitorControls(
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         HorizontalDivider()
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.weight(1f)
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.NotificationsActive,
-                    contentDescription = null,
-                    tint = if (monitorEnabled) LedgerTokens.InflowGreen else MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(20.dp)
-                )
-                Column {
-                    Text(
-                        text = "Monitor Real-Time Latar Belakang",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                    Text(
-                        text = "Menjaga notifikasi tetap muncul instan walau aplikasi tidak dibuka",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
-            Switch(
-                checked = monitorEnabled,
-                onCheckedChange = { checked ->
-                    monitorEnabled = checked
-                    SuperUserNotificationStateStore.setRealtimeForegroundMonitorEnabled(context, checked)
-                    if (checked) {
-                        SuperUserRealtimeAlertService.startIfEligible(context)
-                        onMessage("Monitor real-time latar belakang diaktifkan")
-                    } else {
-                        SuperUserRealtimeAlertService.stop(context)
-                        onMessage("Monitor real-time latar belakang dimatikan (memakai sinkronisasi berkala 15 menit)")
-                    }
-                    SuperUserBackgroundNotificationEngine.refreshRealtimeListeners(context)
-                },
-                modifier = Modifier.testTag("toggle_realtime_fg_monitor_service")
-            )
-        }
+        Text(
+            text = "Notifikasi latar belakang berjalan senyap lewat FCM & sinkronisasi berkala tanpa muncul di daftar \"Aplikasi aktif\" Android.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
             OutlinedButton(
