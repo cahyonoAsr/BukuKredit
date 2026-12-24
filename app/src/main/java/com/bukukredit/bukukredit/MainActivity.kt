@@ -1364,21 +1364,31 @@ fun BukuKreditWorkspace(
         }
     }
 
-    // Floating in-app heads-up alert when a chat / renewal / registration arrives while app is open
-    var activeInAppAlert by remember { mutableStateOf<InAppSuperUserAlert?>(null) }
+    // Floating in-app heads-up alert queue (FIFO, max 10, deduped by id) so rapid alerts are never lost
+    var inAppAlertQueue by remember { mutableStateOf<List<InAppSuperUserAlert>>(emptyList()) }
+    val activeInAppAlert = inAppAlertQueue.firstOrNull()
+    val queuedMoreAlertCount = (inAppAlertQueue.size - 1).coerceAtLeast(0)
+    fun popCurrentInAppAlert() {
+        if (inAppAlertQueue.isNotEmpty()) {
+            inAppAlertQueue = inAppAlertQueue.drop(1)
+        }
+    }
     var isInAppAlertInteracting by remember { mutableStateOf(false) }
     var promptedAppUpdate by remember { mutableStateOf<com.bukukredit.bukukredit.data.model.AppUpdateRelease?>(null) }
     var dismissedMandatoryUpdateId by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(Unit) {
         SuperUserBackgroundNotificationEngine.inAppAlerts.collect { alert ->
-            activeInAppAlert = alert
+            if (inAppAlertQueue.none { it.id == alert.id }) {
+                val updated = inAppAlertQueue + alert
+                inAppAlertQueue = if (updated.size > 10) updated.takeLast(10) else updated
+            }
         }
     }
     LaunchedEffect(activeInAppAlert?.id, isInAppAlertInteracting) {
         if (activeInAppAlert != null && !isInAppAlertInteracting) {
             kotlinx.coroutines.delay(7500L)
             if (!isInAppAlertInteracting) {
-                activeInAppAlert = null
+                popCurrentInAppAlert()
             }
         }
     }
@@ -1472,12 +1482,12 @@ fun BukuKreditWorkspace(
             viewModel.markSuperUserChatsRead(listOf(alert.entityId))
         }
         isInAppAlertInteracting = false
-        activeInAppAlert = null
+        popCurrentInAppAlert()
     }
 
     fun handleInAppQuickAction(alert: InAppSuperUserAlert, actionId: String) {
         isInAppAlertInteracting = false
-        activeInAppAlert = null
+        popCurrentInAppAlert()
         when (actionId) {
             InAppAlertQuickAction.MARK_READ -> {
                 if (alert.entityId.isNotBlank()) {
@@ -1756,14 +1766,15 @@ fun BukuKreditWorkspace(
             InAppSuperUserAlertOverlay(
                 alert = activeInAppAlert,
                 isMasterOwner = StaffAuthConstants.isMasterGoogleAccount(googleEmail),
+                queuedMoreCount = queuedMoreAlertCount,
                 onOpen = {
                     isInAppAlertInteracting = false
-                    activeInAppAlert = null
+                    popCurrentInAppAlert()
                     viewModel.postMessage("Silakan masuk sebagai Super User untuk membuka: ${it.title}")
                 },
                 onQuickReplyChat = { alert, reply ->
                     isInAppAlertInteracting = false
-                    activeInAppAlert = null
+                    popCurrentInAppAlert()
                     viewModel.postMessage("Masuk sebagai Super User terlebih dahulu untuk membalas: $reply")
                 },
                 onQuickAction = { alert, actionId ->
@@ -1771,14 +1782,14 @@ fun BukuKreditWorkspace(
                         handleInAppQuickAction(alert, actionId)
                     } else {
                         isInAppAlertInteracting = false
-                        activeInAppAlert = null
+                        popCurrentInAppAlert()
                         viewModel.postMessage("Masuk sebagai Super User terlebih dahulu untuk memproses notifikasi ini.")
                     }
                 },
                 onInteractionChanged = { isInAppAlertInteracting = it },
                 onDismiss = {
                     isInAppAlertInteracting = false
-                    activeInAppAlert = null
+                    popCurrentInAppAlert()
                 },
                 modifier = Modifier.align(Alignment.TopCenter)
             )
@@ -1822,9 +1833,10 @@ fun BukuKreditWorkspace(
                 lastBackgroundAtMillis = 0L
             },
             activeInAppAlert = activeInAppAlert,
+            queuedMoreAlertCount = queuedMoreAlertCount,
             onOpenNotificationAlert = { clicked ->
                 isInAppAlertInteracting = false
-                activeInAppAlert = null
+                popCurrentInAppAlert()
                 navigateFromNotification(clicked.destination, clicked.chatSenderEmail)
             },
             onQuickReplyChat = ::handleInAppQuickReplyChat,
@@ -1832,7 +1844,7 @@ fun BukuKreditWorkspace(
             onAlertInteractionChanged = { isInAppAlertInteracting = it },
             onDismissAlert = {
                 isInAppAlertInteracting = false
-                activeInAppAlert = null
+                popCurrentInAppAlert()
             }
         )
         return
@@ -3168,9 +3180,10 @@ fun BukuKreditWorkspace(
         InAppSuperUserAlertOverlay(
             alert = activeInAppAlert,
             isMasterOwner = StaffAuthConstants.isMasterGoogleAccount(googleEmail),
+            queuedMoreCount = queuedMoreAlertCount,
             onOpen = { clicked ->
                 isInAppAlertInteracting = false
-                activeInAppAlert = null
+                popCurrentInAppAlert()
                 navigateFromNotification(clicked.destination, clicked.chatSenderEmail)
             },
             onQuickReplyChat = ::handleInAppQuickReplyChat,
@@ -3178,7 +3191,7 @@ fun BukuKreditWorkspace(
             onInteractionChanged = { isInAppAlertInteracting = it },
             onDismiss = {
                 isInAppAlertInteracting = false
-                activeInAppAlert = null
+                popCurrentInAppAlert()
             },
             modifier = Modifier.align(Alignment.TopCenter)
         )

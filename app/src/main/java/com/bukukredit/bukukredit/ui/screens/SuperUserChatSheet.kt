@@ -29,6 +29,10 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.AutoAwesome
@@ -41,6 +45,7 @@ import androidx.compose.material.icons.rounded.DoneAll
 import androidx.compose.material.icons.rounded.Forum
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material.icons.rounded.Search
 import com.bukukredit.bukukredit.ui.theme.MonetAlertDialog as AlertDialog
 import com.bukukredit.bukukredit.ui.theme.MonetPopupExitEasing
 import com.bukukredit.bukukredit.ui.theme.MonetPopupSilkyEasing
@@ -56,10 +61,12 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SuggestionChip
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -72,6 +79,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
@@ -81,6 +89,7 @@ import com.bukukredit.bukukredit.data.model.FormatUtils
 import com.bukukredit.bukukredit.data.model.StaffAuthConstants
 import com.bukukredit.bukukredit.data.model.SuperUserChatMessage
 import com.bukukredit.bukukredit.data.model.WorkspaceRole
+import com.bukukredit.bukukredit.service.SuperUserBackgroundNotificationEngine
 import com.bukukredit.bukukredit.ui.LedgerWorkspaceData
 import com.bukukredit.bukukredit.ui.theme.BindScrollPerformanceGate
 import com.bukukredit.bukukredit.ui.theme.LedgerTokens
@@ -95,7 +104,9 @@ private val ReadReceiptBlue = Color(0xFF2563EB)
 private data class SuperUserChatRecipient(
     val email: String,
     val label: String,
-    val isBroadcast: Boolean
+    val isBroadcast: Boolean,
+    val unreadCount: Int = 0,
+    val lastTimestampMillis: Long = 0L
 )
 
 /**
@@ -134,30 +145,59 @@ fun SuperUserChatSheet(
     val isMaster = data.isMasterGoogleOwner
     val cleanSelfEmail = currentGoogleEmail.trim().lowercase()
 
-    // Build recipient list for Master Owner (ALL + registered licenses + any sender in chat history)
-    val masterRecipients = remember(isMaster, data.superUserLicenses, data.superUserChats) {
+    // Build recipient list for Master Owner (ALL + registered licenses + senders, sorted by unread then recent)
+    val masterRecipients = remember(isMaster, data.superUserLicenses, data.superUserChats, cleanSelfEmail) {
         if (!isMaster) {
             emptyList()
         } else {
-            val list = mutableListOf(
-                SuperUserChatRecipient(
-                    email = StaffAuthConstants.SUPER_USER_CHAT_ALL,
-                    label = "Semua Super User",
-                    isBroadcast = true
-                )
+            val unreadByEmail = HashMap<String, Int>()
+            val lastTsByEmail = HashMap<String, Long>()
+            var broadcastLastTs = 0L
+            data.superUserChats.forEach { msg ->
+                val ts = msg.effectiveTimestampMillis()
+                if (msg.isBroadcastMessage()) {
+                    if (ts > broadcastLastTs) broadcastLastTs = ts
+                } else {
+                    val peer = if (!msg.isFromMaster()) {
+                        msg.senderEmail.trim().lowercase()
+                    } else {
+                        msg.targetEmail.trim().lowercase()
+                    }
+                    if (peer.isNotEmpty()) {
+                        if (ts > (lastTsByEmail[peer] ?: 0L)) lastTsByEmail[peer] = ts
+                        val isUnreadIncoming = !msg.isFromMaster() &&
+                            !msg.senderEmail.equals(cleanSelfEmail, ignoreCase = true) &&
+                            cleanSelfEmail.contains("@") &&
+                            !msg.isReadBy(cleanSelfEmail)
+                        if (isUnreadIncoming) {
+                            unreadByEmail[peer] = (unreadByEmail[peer] ?: 0) + 1
+                        }
+                    }
+                }
+            }
+
+            val broadcastItem = SuperUserChatRecipient(
+                email = StaffAuthConstants.SUPER_USER_CHAT_ALL,
+                label = "Semua Super User",
+                isBroadcast = true,
+                unreadCount = 0,
+                lastTimestampMillis = broadcastLastTs
             )
             val seen = mutableSetOf(
                 StaffAuthConstants.SUPER_USER_CHAT_ALL.lowercase(),
                 StaffAuthConstants.SUPER_USER_ID.lowercase()
             )
+            val peers = mutableListOf<SuperUserChatRecipient>()
             data.superUserLicenses.forEach { lic ->
                 val clean = lic.email.trim().lowercase()
                 if (clean.isNotEmpty() && seen.add(clean)) {
-                    list.add(
+                    peers.add(
                         SuperUserChatRecipient(
                             email = clean,
                             label = lic.displayName.ifBlank { clean.substringBefore("@") },
-                            isBroadcast = false
+                            isBroadcast = false,
+                            unreadCount = unreadByEmail[clean] ?: 0,
+                            lastTimestampMillis = lastTsByEmail[clean] ?: 0L
                         )
                     )
                 }
@@ -171,16 +211,37 @@ fun SuperUserChatSheet(
                     "" to ""
                 }
                 if (candidate.first.isNotEmpty() && seen.add(candidate.first)) {
-                    list.add(
+                    peers.add(
                         SuperUserChatRecipient(
                             email = candidate.first,
                             label = candidate.second.ifBlank { candidate.first.substringBefore("@") },
-                            isBroadcast = false
+                            isBroadcast = false,
+                            unreadCount = unreadByEmail[candidate.first] ?: 0,
+                            lastTimestampMillis = lastTsByEmail[candidate.first] ?: 0L
                         )
                     )
                 }
             }
-            list
+            val sortedPeers = peers.sortedWith(
+                compareByDescending<SuperUserChatRecipient> { it.unreadCount }
+                    .thenByDescending { it.lastTimestampMillis }
+                    .thenBy { it.label.lowercase() }
+            )
+            listOf(broadcastItem) + sortedPeers
+        }
+    }
+
+    var recipientSearchQuery by remember { mutableStateOf("") }
+    val filteredMasterRecipients = remember(masterRecipients, recipientSearchQuery) {
+        val q = recipientSearchQuery.trim()
+        if (q.isEmpty()) {
+            masterRecipients
+        } else {
+            masterRecipients.filter { r ->
+                r.isBroadcast ||
+                    r.label.contains(q, ignoreCase = true) ||
+                    r.email.contains(q, ignoreCase = true)
+            }
         }
     }
 
@@ -216,6 +277,14 @@ fun SuperUserChatSheet(
         }
     }
 
+    // Track currently viewed thread so alerts from OTHER Super Users still pop up as floating banners
+    DisposableEffect(selectedRecipient.email) {
+        SuperUserBackgroundNotificationEngine.activeOpenChatRecipientEmail = selectedRecipient.email
+        onDispose {
+            SuperUserBackgroundNotificationEngine.activeOpenChatRecipientEmail = null
+        }
+    }
+
     val visibleMessages = remember(data.superUserChats, isMaster, selectedRecipient) {
         if (!isMaster) {
             data.superUserChats
@@ -229,6 +298,13 @@ fun SuperUserChatSheet(
     }
 
     var draftText by remember { mutableStateOf("") }
+    var sendInFlight by remember { mutableStateOf(false) }
+    LaunchedEffect(sendInFlight) {
+        if (sendInFlight) {
+            kotlinx.coroutines.delay(4_000L)
+            sendInFlight = false
+        }
+    }
     var pendingMedia by remember { mutableStateOf<PendingChatMedia?>(null) }
     var showMediaTray by remember { mutableStateOf(false) }
     var viewingPhotoMessage by remember { mutableStateOf<SuperUserChatMessage?>(null) }
@@ -381,13 +457,36 @@ fun SuperUserChatSheet(
                 }
 
                 if (isMaster) {
+                    if (masterRecipients.size > 6) {
+                        OutlinedTextField(
+                            value = recipientSearchQuery,
+                            onValueChange = { if (it.length <= 60) recipientSearchQuery = it },
+                            placeholder = { Text("Cari Super User (${masterRecipients.size - 1})...") },
+                            leadingIcon = {
+                                Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(18.dp))
+                            },
+                            trailingIcon = {
+                                if (recipientSearchQuery.isNotEmpty()) {
+                                    IconButton(onClick = { recipientSearchQuery = "" }) {
+                                        Icon(Icons.Rounded.Close, contentDescription = "Bersihkan pencarian", modifier = Modifier.size(16.dp))
+                                    }
+                                }
+                            },
+                            singleLine = true,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 4.dp)
+                                .testTag("super_user_chat_recipient_search")
+                        )
+                    }
                     // Exclusive Master Owner recipient selector: "Semua Super User" + every Super User
                     LazyRow(
                         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         modifier = Modifier.testTag("super_user_chat_recipient_row")
                     ) {
-                        items(masterRecipients, key = { it.email }) { recipient ->
+                        items(filteredMasterRecipients, key = { it.email }) { recipient ->
                             val isSelected = selectedRecipient.email.equals(recipient.email, ignoreCase = true)
                             FilterChip(
                                 selected = isSelected,
@@ -400,11 +499,30 @@ fun SuperUserChatSheet(
                                     )
                                 },
                                 label = {
-                                    Text(
-                                        text = recipient.label,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                    ) {
+                                        Text(
+                                            text = recipient.label,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        if (recipient.unreadCount > 0) {
+                                            Surface(
+                                                color = LedgerTokens.OutflowRed,
+                                                shape = RoundedCornerShape(999.dp)
+                                            ) {
+                                                Text(
+                                                    text = recipient.unreadCount.toString(),
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = Color.White,
+                                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                                )
+                                            }
+                                        }
+                                    }
                                 },
                                 modifier = Modifier.testTag("chat_recipient_chip_${recipient.email}")
                             )
@@ -596,6 +714,43 @@ fun SuperUserChatSheet(
                         )
                     }
 
+                    if (draftText.isBlank() && pendingMedia == null) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            listOf("Siap!", "Terima kasih", "Mohon ditunggu", "Sudah diproses ✅", "Bisa kirim bukti?").forEach { preset ->
+                                SuggestionChip(
+                                    onClick = { draftText = preset },
+                                    label = {
+                                        Text(
+                                            text = preset,
+                                            style = MaterialTheme.typography.labelSmall
+                                        )
+                                    }
+                                )
+                            }
+                        }
+                    }
+
+                    val dispatchSend: () -> Unit = {
+                        val textToSend = draftText.trim()
+                        val mediaToSend = pendingMedia
+                        if (!sendInFlight && (textToSend.isNotEmpty() || mediaToSend != null)) {
+                            sendInFlight = true
+                            val targetEmail = if (isMaster) selectedRecipient.email else StaffAuthConstants.SUPER_USER_ID
+                            val targetName = if (isMaster) selectedRecipient.label else "Admin Utama"
+                            draftText = ""
+                            pendingMedia = null
+                            showMediaTray = false
+                            onSendMessage(targetEmail, targetName, textToSend, mediaToSend) {
+                                sendInFlight = false
+                            }
+                        }
+                    }
+
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.Bottom,
@@ -628,6 +783,8 @@ fun SuperUserChatSheet(
                             },
                             minLines = 1,
                             maxLines = 4,
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                            keyboardActions = KeyboardActions(onSend = { dispatchSend() }),
                             shape = RoundedCornerShape(18.dp),
                             modifier = Modifier
                                 .weight(1f)
@@ -635,20 +792,8 @@ fun SuperUserChatSheet(
                         )
 
                         FilledIconButton(
-                            onClick = {
-                                val textToSend = draftText.trim()
-                                val mediaToSend = pendingMedia
-                                if (textToSend.isNotEmpty() || mediaToSend != null) {
-                                    val targetEmail = if (isMaster) selectedRecipient.email else StaffAuthConstants.SUPER_USER_ID
-                                    val targetName = if (isMaster) selectedRecipient.label else "Admin Utama"
-                                    onSendMessage(targetEmail, targetName, textToSend, mediaToSend) {
-                                        draftText = ""
-                                        pendingMedia = null
-                                        showMediaTray = false
-                                    }
-                                }
-                            },
-                            enabled = draftText.isNotBlank() || pendingMedia != null,
+                            onClick = dispatchSend,
+                            enabled = !sendInFlight && (draftText.isNotBlank() || pendingMedia != null),
                             modifier = Modifier
                                 .size(50.dp)
                                 .testTag("super_user_chat_send_button")

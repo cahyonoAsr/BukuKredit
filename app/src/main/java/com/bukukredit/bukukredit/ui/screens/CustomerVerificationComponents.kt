@@ -193,16 +193,16 @@ fun CustomerKycFormSection(
                     ActivePhotoTarget.FACE -> CustomerMediaUtils.encodeUriToCompressedBase64(
                         context = context,
                         uri = uri,
-                        maxDimensionPx = 640,
-                        initialQuality = 74,
-                        maxBase64Chars = 240_000
+                        maxDimensionPx = 360,
+                        initialQuality = 58,
+                        maxBase64Chars = 32_000
                     )
                     ActivePhotoTarget.KTP -> CustomerMediaUtils.encodeUriToCompressedBase64(
                         context = context,
                         uri = uri,
-                        maxDimensionPx = 960,
-                        initialQuality = 76,
-                        maxBase64Chars = 285_000
+                        maxDimensionPx = 520,
+                        initialQuality = 62,
+                        maxBase64Chars = 48_000
                     )
                 }
             }
@@ -643,9 +643,9 @@ fun SignaturePadDialog(
                 CustomerMediaUtils.encodeUriToCompressedBase64(
                     context = context,
                     uri = uri,
-                    maxDimensionPx = 640,
-                    initialQuality = 76,
-                    maxBase64Chars = 110_000
+                    maxDimensionPx = 400,
+                    initialQuality = 58,
+                    maxBase64Chars = 36_000
                 )
             }
             isProcessingPhoto = false

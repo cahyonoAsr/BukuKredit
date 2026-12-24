@@ -115,7 +115,7 @@ private data class CreditCardRowModel(
 )
 
 enum class CreditFilter(val label: String, val compactLabel: String) {
-    ALL("Semua", "Semua"),
+    ALL("Belum Lunas", "Belum Lunas"),
     DUE("Jatuh Tempo", "J.Tempo"),
     DAILY("Harian", "Harian"),
     WEEKLY("Mingguan", "Mingguan"),
@@ -1103,7 +1103,7 @@ private fun CreditFilterInlineDropdown(
             )
             CreditFilter.entries.forEach { filter ->
                 val count = when (filter) {
-                    CreditFilter.ALL -> totalCount
+                    CreditFilter.ALL -> (totalCount - paidOffCount).coerceAtLeast(0)
                     CreditFilter.DUE -> dueCount
                     CreditFilter.DAILY -> dailyCount
                     CreditFilter.WEEKLY -> weeklyCount

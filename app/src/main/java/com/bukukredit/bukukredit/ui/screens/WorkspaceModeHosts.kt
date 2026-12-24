@@ -55,6 +55,7 @@ fun SuperAdminWorkspaceHost(
     isMasterVaultLocked: Boolean,
     onUnlockVault: () -> Unit,
     activeInAppAlert: InAppSuperUserAlert?,
+    queuedMoreAlertCount: Int = 0,
     onOpenNotificationAlert: (InAppSuperUserAlert) -> Unit,
     onQuickReplyChat: (InAppSuperUserAlert, String) -> Unit,
     onQuickAction: (InAppSuperUserAlert, String) -> Unit,
@@ -337,6 +338,7 @@ fun SuperAdminWorkspaceHost(
             InAppSuperUserAlertOverlay(
                 alert = activeInAppAlert,
                 isMasterOwner = true,
+                queuedMoreCount = queuedMoreAlertCount,
                 onOpen = onOpenNotificationAlert,
                 onQuickReplyChat = onQuickReplyChat,
                 onQuickAction = onQuickAction,

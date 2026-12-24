@@ -13,6 +13,7 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -22,6 +23,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -29,6 +31,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Reply
 import androidx.compose.material.icons.automirrored.rounded.Send
@@ -58,15 +62,20 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import kotlin.math.roundToInt
 import com.bukukredit.bukukredit.service.InAppSuperUserAlert
 import com.bukukredit.bukukredit.service.ReminderNotificationHelper
 import com.bukukredit.bukukredit.ui.theme.DisplayRefreshCoordinator
@@ -99,6 +108,7 @@ object InAppAlertQuickAction {
 fun InAppSuperUserAlertOverlay(
     alert: InAppSuperUserAlert?,
     isMasterOwner: Boolean = false,
+    queuedMoreCount: Int = 0,
     onOpen: (InAppSuperUserAlert) -> Unit,
     onQuickReplyChat: (InAppSuperUserAlert, String) -> Unit = { _, _ -> },
     onQuickAction: (InAppSuperUserAlert, String) -> Unit = { _, _ -> },
@@ -108,6 +118,7 @@ fun InAppSuperUserAlertOverlay(
 ) {
     var showQuickReplyBox by remember(alert?.id) { mutableStateOf(false) }
     var quickReplyText by remember(alert?.id) { mutableStateOf("") }
+    var dragOffsetY by remember(alert?.id) { mutableFloatStateOf(0f) }
 
     LaunchedEffect(alert?.id) {
         if (alert != null) {
@@ -157,15 +168,35 @@ fun InAppSuperUserAlertOverlay(
                 else -> Icons.Rounded.NotificationsActive
             }
             Surface(
-                color = MaterialTheme.colorScheme.inverseSurface,
+                color = MaterialTheme.colorScheme.inverseSurface.copy(alpha = 0.96f),
                 contentColor = MaterialTheme.colorScheme.inverseOnSurface,
-                shape = RoundedCornerShape(18.dp),
-                tonalElevation = 8.dp,
-                shadowElevation = 12.dp,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.65f)),
+                shape = RoundedCornerShape(20.dp),
+                tonalElevation = 10.dp,
+                shadowElevation = 14.dp,
+                border = BorderStroke(1.2.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.72f)),
                 modifier = Modifier
                     .fillMaxWidth()
                     .widthIn(max = 560.dp)
+                    .offset { IntOffset(0, dragOffsetY.roundToInt()) }
+                    .pointerInput(current.id, showQuickReplyBox) {
+                        if (!showQuickReplyBox) {
+                            detectVerticalDragGestures(
+                                onDragEnd = {
+                                    if (dragOffsetY < -85f) {
+                                        dragOffsetY = 0f
+                                        onDismiss()
+                                    } else {
+                                        dragOffsetY = 0f
+                                    }
+                                },
+                                onDragCancel = { dragOffsetY = 0f },
+                                onVerticalDrag = { _, dragAmount ->
+                                    val next = (dragOffsetY + dragAmount).coerceAtMost(12f)
+                                    dragOffsetY = next
+                                }
+                            )
+                        }
+                    }
                     .clickable {
                         if (!showQuickReplyBox) onOpen(current)
                     }
@@ -201,14 +232,34 @@ fun InAppSuperUserAlertOverlay(
                             modifier = Modifier.weight(1f),
                             verticalArrangement = Arrangement.spacedBy(2.dp)
                         ) {
-                            Text(
-                                text = current.title,
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.inverseOnSurface,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = current.title,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.inverseOnSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false)
+                                )
+                                if (queuedMoreCount > 0) {
+                                    Surface(
+                                        color = MaterialTheme.colorScheme.primary,
+                                        shape = RoundedCornerShape(999.dp)
+                                    ) {
+                                        Text(
+                                            text = "+$queuedMoreCount lagi",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.onPrimary,
+                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                                        )
+                                    }
+                                }
+                            }
                             Text(
                                 text = current.body,
                                 style = MaterialTheme.typography.bodySmall,
@@ -511,6 +562,17 @@ fun InAppSuperUserAlertOverlay(
                                         )
                                     },
                                     singleLine = true,
+                                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                                    keyboardActions = KeyboardActions(
+                                        onSend = {
+                                            val txt = quickReplyText.trim()
+                                            if (txt.isNotEmpty()) {
+                                                onQuickReplyChat(current, txt)
+                                                showQuickReplyBox = false
+                                                quickReplyText = ""
+                                            }
+                                        }
+                                    ),
                                     shape = RoundedCornerShape(14.dp),
                                     colors = OutlinedTextFieldDefaults.colors(
                                         focusedTextColor = MaterialTheme.colorScheme.inverseOnSurface,

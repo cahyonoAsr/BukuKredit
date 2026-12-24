@@ -73,6 +73,17 @@ class BukuKreditFirebaseMessagingService : FirebaseMessagingService() {
                 messageText = messageText,
                 sentAtMillis = remoteMessage.sentTime.takeIf { it > 0L } ?: System.currentTimeMillis()
             )
+            MasterEmailAlertForwarder.enqueueAndSend(
+                context = appCtx,
+                eventKey = "chat_$messageId",
+                category = "Chat Super User (FCM)",
+                title = title.ifBlank { "Chat • $senderName" },
+                body = messageText,
+                senderName = senderName,
+                senderEmail = senderEmail,
+                entityId = messageId,
+                timestampMillis = chatMsg.sentAtMillis
+            )
             val posted = ReminderNotificationHelper.showSuperUserChatNotification(appCtx, chatMsg)
             if (posted) {
                 val signedInUid = com.google.firebase.Firebase.auth.currentUser?.uid.orEmpty()

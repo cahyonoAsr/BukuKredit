@@ -130,9 +130,9 @@ fun ChatMediaAttachmentBar(
                 CustomerMediaUtils.encodeUriToCompressedBase64(
                     context = context,
                     uri = uri,
-                    maxDimensionPx = 1080,
-                    initialQuality = 82,
-                    maxBase64Chars = 220_000
+                    maxDimensionPx = 640,
+                    initialQuality = 60,
+                    maxBase64Chars = 60_000
                 )
             }
             isProcessing = false

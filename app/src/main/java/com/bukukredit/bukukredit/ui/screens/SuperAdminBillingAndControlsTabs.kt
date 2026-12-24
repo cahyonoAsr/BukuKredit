@@ -971,6 +971,11 @@ fun SuperAdminControlsTab(
             )
         }
 
+        // Exclusive Master Owner Email Forwarding Card (Google Apps Script -> saputragadel@gmail.com)
+        item(key = "controls_master_email_forwarder") {
+            MasterEmailForwarderCard(onMessage = onMessage)
+        }
+
         // Exclusive Master Owner APK Update Distribution & History Card
         item(key = "controls_app_update_distribution") {
             SuperAdminAppUpdateCard(
@@ -1351,6 +1356,8 @@ fun SuperAdminControlsTab(
                             color = MaterialTheme.colorScheme.primary
                         )
                     }
+
+                    AlwaysOnBackgroundMonitorControls(onMessage = onMessage)
                 }
             }
         }

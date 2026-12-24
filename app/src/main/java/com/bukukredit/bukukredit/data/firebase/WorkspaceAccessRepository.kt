@@ -51,6 +51,44 @@ class WorkspaceAccessRepository(
             ?: throw IllegalStateException("Pengguna harus masuk dengan Google terlebih dahulu.")
     }
 
+    companion object {
+        internal const val GLOBAL_BILLING_CONFIG_TTL_MS = 6L * 60L * 60L * 1000L
+        internal const val GLOBAL_APP_UPDATE_TTL_MS = 6L * 60L * 60L * 1000L
+        internal const val GLOBAL_SHARED_BAD_DEBT_TTL_MS = 30L * 60L * 1000L
+        internal const val MASTER_LICENSES_TTL_MS = 15L * 60L * 1000L
+        internal const val MASTER_REQUESTS_TTL_MS = 10L * 60L * 1000L
+        internal const val MASTER_RENEWALS_TTL_MS = 10L * 60L * 1000L
+        internal const val MASTER_LIST_LIMIT = 200L
+        internal const val MASTER_LICENSES_LIMIT = 500L
+
+        @Volatile
+        private var lastBillingConfigFetchMs: Long = 0L
+
+        @Volatile
+        private var lastAppUpdateFetchMs: Long = 0L
+
+        @Volatile
+        private var lastSharedBadDebtFetchMs: Long = 0L
+
+        @Volatile
+        private var lastMasterLicensesFetchMs: Long = 0L
+
+        @Volatile
+        private var lastMasterRequestsFetchMs: Long = 0L
+
+        @Volatile
+        private var lastMasterRenewalsFetchMs: Long = 0L
+
+        fun invalidateGlobalTtlCaches() {
+            lastBillingConfigFetchMs = 0L
+            lastAppUpdateFetchMs = 0L
+            lastSharedBadDebtFetchMs = 0L
+            lastMasterLicensesFetchMs = 0L
+            lastMasterRequestsFetchMs = 0L
+            lastMasterRenewalsFetchMs = 0L
+        }
+    }
+
     private fun currentEmailNormalized(): String {
         return (auth.currentUser?.email ?: fallbackLocalEmail).orEmpty().trim().lowercase()
     }
@@ -502,28 +540,53 @@ class WorkspaceAccessRepository(
 
     // --- Master-Only Super User Licenses & Day-Based Expiry Management ---
 
-    fun observeAllSuperUserLicenses(isMasterOwner: Boolean): Flow<List<SuperUserLicense>> {
+    fun observeAllSuperUserLicenses(isMasterOwner: Boolean, forceRefresh: Boolean = false): Flow<List<SuperUserLicense>> {
         if (!isMasterOwner) return flowOf(emptyList())
         return flow {
             val uid = requireSignedInUid()
             val path = "superUserLicenses"
-            val colRef = db.collection("superUserLicenses")
-            emitAll(
-                colRef.snapshots()
-                    .map { snap ->
-                        snap.toObjects(SuperUserLicense::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                            .sortedWith(compareBy<SuperUserLicense> { it.expiresAtMillis }.thenBy { it.displayName.lowercase() })
+            val query = db.collection("superUserLicenses").limit(MASTER_LICENSES_LIMIT)
+            val sortLicenses: (List<SuperUserLicense>) -> List<SuperUserLicense> = { list ->
+                list.sortedWith(compareBy<SuperUserLicense> { it.expiresAtMillis }.thenBy { it.displayName.lowercase() })
+            }
+
+            val cached = withTimeoutOrNull(400L) {
+                runCatching {
+                    query.get(Source.CACHE).await()
+                        .toObjects(SuperUserLicense::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        .let(sortLicenses)
+                }.getOrNull()
+            }.orEmpty()
+            emit(cached)
+
+            val now = System.currentTimeMillis()
+            val expired = forceRefresh ||
+                cached.isEmpty() ||
+                lastMasterLicensesFetchMs <= 0L ||
+                (now - lastMasterLicensesFetchMs) >= MASTER_LICENSES_TTL_MS
+            if (!expired) return@flow
+
+            runCatching {
+                val snap = query.get(Source.SERVER).await()
+                lastMasterLicensesFetchMs = System.currentTimeMillis()
+                snap.toObjects(SuperUserLicense::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    .let(sortLicenses)
+            }.onSuccess { emit(it) }
+                .onFailure { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    if (com.bukukredit.bukukredit.service.OfflineAiConnectivity.isQuotaExhaustedError(error)) {
+                        com.bukukredit.bukukredit.service.OfflineAiConnectivity.onFirestoreQuotaExhausted(db)
                     }
-                    .catchListWithLocalFallback(
-                        uid = uid,
-                        path = path,
-                        query = colRef,
-                        modelClass = SuperUserLicense::class.java,
-                        postProcess = { list ->
-                            list.sortedWith(compareBy<SuperUserLicense> { it.expiresAtMillis }.thenBy { it.displayName.lowercase() })
+                    if (firestoreError?.code != FirebaseFirestoreException.Code.PERMISSION_DENIED) {
+                        val exceptionToLog = firestoreError ?: (error as? Exception)
+                        if (exceptionToLog != null && auth.currentUser?.uid == uid) {
+                            handleFirestoreError(exceptionToLog, OperationType.LIST, path)
                         }
-                    )
-            )
+                    }
+                }
         }
     }
 
@@ -955,28 +1018,57 @@ class WorkspaceAccessRepository(
 
     // --- Super User Registration Requests (Login Form -> Master Owner saputragadel@gmail.com) ---
 
-    fun observeAllSuperUserRequests(isMasterOwner: Boolean): Flow<List<SuperUserRegistrationRequest>> {
+    fun observeAllSuperUserRequests(isMasterOwner: Boolean, forceRefresh: Boolean = false): Flow<List<SuperUserRegistrationRequest>> {
         if (!isMasterOwner) return flowOf(emptyList())
         return flow {
             val uid = requireSignedInUid()
             val path = "superUserRequests"
-            val colRef = db.collection("superUserRequests")
-            emitAll(
-                colRef.snapshots()
-                    .map { snap ->
-                        snap.toObjects(
+            val query = db.collection("superUserRequests").limit(MASTER_LIST_LIMIT)
+            val sortRequests: (List<SuperUserRegistrationRequest>) -> List<SuperUserRegistrationRequest> = { list ->
+                list.sortedByDescending { it.createdAt?.toDate()?.time ?: 0L }
+            }
+
+            val cached = withTimeoutOrNull(400L) {
+                runCatching {
+                    query.get(Source.CACHE).await()
+                        .toObjects(
                             SuperUserRegistrationRequest::class.java,
                             DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-                        ).sortedByDescending { it.createdAt?.toDate()?.time ?: 0L }
+                        ).let(sortRequests)
+                }.getOrNull()
+            }.orEmpty()
+            emit(cached)
+
+            val now = System.currentTimeMillis()
+            val expired = forceRefresh ||
+                cached.isEmpty() ||
+                lastMasterRequestsFetchMs <= 0L ||
+                (now - lastMasterRequestsFetchMs) >= MASTER_REQUESTS_TTL_MS
+            if (!expired) return@flow
+
+            runCatching {
+                val snap = query.get(Source.SERVER).await()
+                lastMasterRequestsFetchMs = System.currentTimeMillis()
+                snap.toObjects(
+                    SuperUserRegistrationRequest::class.java,
+                    DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                ).let(sortRequests)
+            }.onSuccess { emit(it) }
+                .onFailure { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    if (com.bukukredit.bukukredit.service.OfflineAiConnectivity.isQuotaExhaustedError(error)) {
+                        com.bukukredit.bukukredit.service.OfflineAiConnectivity.onFirestoreQuotaExhausted(db)
                     }
-                    .catchListWithLocalFallback(
-                        uid = uid,
-                        path = path,
-                        query = colRef,
-                        modelClass = SuperUserRegistrationRequest::class.java,
-                        postProcess = { list -> list.sortedByDescending { it.createdAt?.toDate()?.time ?: 0L } }
-                    )
-            )
+                    if (firestoreError?.code != FirebaseFirestoreException.Code.PERMISSION_DENIED) {
+                        val exceptionToLog = firestoreError ?: (error as? Exception)
+                        if (exceptionToLog != null && auth.currentUser?.uid == uid) {
+                            handleFirestoreError(exceptionToLog, OperationType.LIST, path)
+                        }
+                    }
+                }
         }
     }
 
@@ -1323,21 +1415,26 @@ class WorkspaceAccessRepository(
             val uid = requireSignedInUid()
             val path = "superUserChats"
             if (isMasterOwner) {
-                val colRef = db.collection("superUserChats")
+                val query = db.collection("superUserChats")
+                    .orderBy("sentAtMillis", Query.Direction.DESCENDING)
+                    .limit(MASTER_LIST_LIMIT)
+                val sortChats: (List<SuperUserChatMessage>) -> List<SuperUserChatMessage> = { list ->
+                    list.sortedBy { it.effectiveTimestampMillis() }
+                }
                 emitAll(
-                    colRef.snapshots()
+                    query.snapshots()
                         .map { snap ->
                             snap.toObjects(
                                 SuperUserChatMessage::class.java,
                                 DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-                            ).sortedBy { it.effectiveTimestampMillis() }
+                            ).let(sortChats)
                         }
                         .catchListWithLocalFallback(
                             uid = uid,
                             path = path,
-                            query = colRef,
+                            query = query,
                             modelClass = SuperUserChatMessage::class.java,
-                            postProcess = { list -> list.sortedBy { it.effectiveTimestampMillis() } }
+                            postProcess = sortChats
                         )
                 )
             } else {
@@ -1534,27 +1631,57 @@ class WorkspaceAccessRepository(
 
     // --- Super User Rental Payment Settings & Extension Proof Submissions ---
 
-    fun observeSuperUserBillingConfig(): Flow<SuperUserBillingConfig?> = flow {
+    fun observeSuperUserBillingConfig(forceRefresh: Boolean = false): Flow<SuperUserBillingConfig?> = flow {
         val uid = requireSignedInUid()
         val path = "superUserBillingConfig/default"
         val docRef = db.collection("superUserBillingConfig").document("default")
-        emitAll(
-            docRef.snapshots()
-                .map { snap ->
-                    if (snap.exists()) {
-                        snap.toObject(
-                            SuperUserBillingConfig::class.java,
-                            DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-                        )
-                    } else null
-                }
-                .catchSingleWithLocalFallback(
-                    uid = uid,
-                    path = path,
-                    docRef = docRef,
-                    modelClass = SuperUserBillingConfig::class.java
+
+        val cached = withTimeoutOrNull(400L) {
+            runCatching {
+                val snap = docRef.get(Source.CACHE).await()
+                if (snap.exists()) {
+                    snap.toObject(
+                        SuperUserBillingConfig::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    )
+                } else null
+            }.getOrNull()
+        }
+        emit(cached)
+
+        val now = System.currentTimeMillis()
+        val cacheExpired = forceRefresh ||
+            cached == null ||
+            lastBillingConfigFetchMs <= 0L ||
+            (now - lastBillingConfigFetchMs) >= GLOBAL_BILLING_CONFIG_TTL_MS
+        if (!cacheExpired) return@flow
+
+        runCatching {
+            val serverSnap = docRef.get(Source.SERVER).await()
+            lastBillingConfigFetchMs = System.currentTimeMillis()
+            if (serverSnap.exists()) {
+                serverSnap.toObject(
+                    SuperUserBillingConfig::class.java,
+                    DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
                 )
-        )
+            } else null
+        }.onSuccess { serverValue ->
+            emit(serverValue)
+        }.onFailure { error ->
+            val firestoreError = generateSequence(error) { it.cause }
+                .filterIsInstance<FirebaseFirestoreException>()
+                .firstOrNull()
+            if (firestoreError == null && error is CancellationException) throw error
+            if (com.bukukredit.bukukredit.service.OfflineAiConnectivity.isQuotaExhaustedError(error)) {
+                com.bukukredit.bukukredit.service.OfflineAiConnectivity.onFirestoreQuotaExhausted(db)
+            }
+            if (firestoreError?.code != FirebaseFirestoreException.Code.PERMISSION_DENIED) {
+                val exceptionToLog = firestoreError ?: (error as? Exception)
+                if (exceptionToLog != null && auth.currentUser?.uid == uid) {
+                    handleFirestoreError(exceptionToLog, OperationType.GET, path)
+                }
+            }
+        }
     }
 
     suspend fun saveSuperUserBillingConfig(
@@ -2081,34 +2208,59 @@ class WorkspaceAccessRepository(
 
     // --- App Update Releases (Published & Managed Exclusively by Super User Utama) ---
 
-    fun observeAppUpdateReleases(): Flow<List<AppUpdateRelease>> = flow {
+    fun observeAppUpdateReleases(forceRefresh: Boolean = false): Flow<List<AppUpdateRelease>> = flow {
         val uid = requireSignedInUid()
         val path = "appUpdateReleases"
         val colRef = db.collection("appUpdateReleases")
-        emitAll(
-            colRef.snapshots()
-                .map { snap ->
-                    snap.toObjects(
+        val sortReleases: (List<AppUpdateRelease>) -> List<AppUpdateRelease> = { list ->
+            list.sortedWith(
+                compareByDescending<AppUpdateRelease> { it.effectivePublishedMillis() }
+                    .thenByDescending { it.versionCode }
+            )
+        }
+
+        val cached = withTimeoutOrNull(400L) {
+            runCatching {
+                colRef.get(Source.CACHE).await()
+                    .toObjects(
                         AppUpdateRelease::class.java,
                         DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-                    ).sortedWith(
-                        compareByDescending<AppUpdateRelease> { it.effectivePublishedMillis() }
-                            .thenByDescending { it.versionCode }
-                    )
+                    ).let(sortReleases)
+            }.getOrNull()
+        }.orEmpty()
+        emit(cached)
+
+        val now = System.currentTimeMillis()
+        val cacheExpired = forceRefresh ||
+            cached.isEmpty() ||
+            lastAppUpdateFetchMs <= 0L ||
+            (now - lastAppUpdateFetchMs) >= GLOBAL_APP_UPDATE_TTL_MS
+        if (!cacheExpired) return@flow
+
+        runCatching {
+            val serverSnap = colRef.get(Source.SERVER).await()
+            lastAppUpdateFetchMs = System.currentTimeMillis()
+            serverSnap.toObjects(
+                AppUpdateRelease::class.java,
+                DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+            ).let(sortReleases)
+        }.onSuccess { serverList ->
+            emit(serverList)
+        }.onFailure { error ->
+            val firestoreError = generateSequence(error) { it.cause }
+                .filterIsInstance<FirebaseFirestoreException>()
+                .firstOrNull()
+            if (firestoreError == null && error is CancellationException) throw error
+            if (com.bukukredit.bukukredit.service.OfflineAiConnectivity.isQuotaExhaustedError(error)) {
+                com.bukukredit.bukukredit.service.OfflineAiConnectivity.onFirestoreQuotaExhausted(db)
+            }
+            if (firestoreError?.code != FirebaseFirestoreException.Code.PERMISSION_DENIED) {
+                val exceptionToLog = firestoreError ?: (error as? Exception)
+                if (exceptionToLog != null && auth.currentUser?.uid == uid) {
+                    handleFirestoreError(exceptionToLog, OperationType.LIST, path)
                 }
-                .catchListWithLocalFallback(
-                    uid = uid,
-                    path = path,
-                    query = colRef,
-                    modelClass = AppUpdateRelease::class.java,
-                    postProcess = { list ->
-                        list.sortedWith(
-                            compareByDescending<AppUpdateRelease> { it.effectivePublishedMillis() }
-                                .thenByDescending { it.versionCode }
-                        )
-                    }
-                )
-        )
+            }
+        }
     }
 
     suspend fun publishAppUpdateRelease(
@@ -2218,26 +2370,53 @@ class WorkspaceAccessRepository(
     // Reportable (create) by any signed-in Super User, User, or Kolektor.
     // Deletable STRICTLY ONLY by Super User Utama (saputragadel@gmail.com).
 
-    fun observeSharedBadDebtCustomers(): Flow<List<SharedBadDebtCustomer>> = flow {
+    fun observeSharedBadDebtCustomers(forceRefresh: Boolean = false): Flow<List<SharedBadDebtCustomer>> = flow {
         val uid = requireSignedInUid()
         val path = "sharedBadDebtCustomers"
         val colRef = db.collection("sharedBadDebtCustomers")
-        emitAll(
-            colRef.snapshots()
-                .map { snap ->
-                    snap.toObjects(
+
+        val cached = withTimeoutOrNull(400L) {
+            runCatching {
+                colRef.get(Source.CACHE).await()
+                    .toObjects(
                         SharedBadDebtCustomer::class.java,
                         DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
                     ).sortedByDescending { it.effectiveReportedAtMillis() }
+            }.getOrNull()
+        }.orEmpty()
+        emit(cached)
+
+        val now = System.currentTimeMillis()
+        val cacheExpired = forceRefresh ||
+            cached.isEmpty() ||
+            lastSharedBadDebtFetchMs <= 0L ||
+            (now - lastSharedBadDebtFetchMs) >= GLOBAL_SHARED_BAD_DEBT_TTL_MS
+        if (!cacheExpired) return@flow
+
+        runCatching {
+            val serverSnap = colRef.get(Source.SERVER).await()
+            lastSharedBadDebtFetchMs = System.currentTimeMillis()
+            serverSnap.toObjects(
+                SharedBadDebtCustomer::class.java,
+                DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+            ).sortedByDescending { it.effectiveReportedAtMillis() }
+        }.onSuccess { serverList ->
+            emit(serverList)
+        }.onFailure { error ->
+            val firestoreError = generateSequence(error) { it.cause }
+                .filterIsInstance<FirebaseFirestoreException>()
+                .firstOrNull()
+            if (firestoreError == null && error is CancellationException) throw error
+            if (com.bukukredit.bukukredit.service.OfflineAiConnectivity.isQuotaExhaustedError(error)) {
+                com.bukukredit.bukukredit.service.OfflineAiConnectivity.onFirestoreQuotaExhausted(db)
+            }
+            if (firestoreError?.code != FirebaseFirestoreException.Code.PERMISSION_DENIED) {
+                val exceptionToLog = firestoreError ?: (error as? Exception)
+                if (exceptionToLog != null && auth.currentUser?.uid == uid) {
+                    handleFirestoreError(exceptionToLog, OperationType.LIST, path)
                 }
-                .catchListWithLocalFallback(
-                    uid = uid,
-                    path = path,
-                    query = colRef,
-                    modelClass = SharedBadDebtCustomer::class.java,
-                    postProcess = { list -> list.sortedByDescending { it.effectiveReportedAtMillis() } }
-                )
-        )
+            }
+        }
     }
 
     suspend fun reportSharedBadDebtCustomer(

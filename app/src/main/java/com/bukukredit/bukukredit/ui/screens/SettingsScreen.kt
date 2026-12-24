@@ -1897,6 +1897,10 @@ fun SettingsScreen(
                         ) {
                             Text(if (checkingSuperAlerts) "Memeriksa Notifikasi..." else "Cek Notifikasi Super User Sekarang")
                         }
+                        AlwaysOnBackgroundMonitorControls(onMessage = onMessage)
+                        if (data.isMasterGoogleOwner) {
+                            MasterEmailForwarderCard(onMessage = onMessage)
+                        }
                         HorizontalDivider()
                     }
 

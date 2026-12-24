@@ -53,7 +53,7 @@ class SuperUserNotificationActionReceiver : BroadcastReceiver() {
                     )
                     return@launch
                 }
-                val db = FirebaseFirestore.getInstance(appCtx.getString(R.string.firestore_database_id))
+                val db = com.bukukredit.bukukredit.data.firebase.FirestoreProvider.getDatabase(appCtx)
                 val repo = WorkspaceAccessRepository(db)
                 val selfEmail = user.email?.trim()?.lowercase().orEmpty()
                 val isMaster = StaffAuthConstants.isMasterGoogleAccount(selfEmail)
@@ -67,6 +67,7 @@ class SuperUserNotificationActionReceiver : BroadcastReceiver() {
                 when (action) {
                     ACTION_QUICK_REPLY_CHAT -> {
                         if (remoteReply.isBlank()) {
+                            ReminderNotificationHelper.clearChatThreadHistory(notificationId)
                             cancelNotification(appCtx, notificationId)
                             return@launch
                         }
@@ -82,11 +83,13 @@ class SuperUserNotificationActionReceiver : BroadcastReceiver() {
                             runCatching { repo.markSuperUserChatsRead(listOf(entityId)) }
                         }
                         if (sendResult.isSuccess) {
-                            postStatusUpdate(
+                            ReminderNotificationHelper.appendQuickReplyToChatNotification(
                                 context = appCtx,
                                 notificationId = notificationId,
-                                title = "Balasan Terkirim",
-                                body = "Ke ${resolvedTargetName.ifBlank { resolvedTargetEmail }}: $remoteReply"
+                                targetEmail = resolvedTargetEmail,
+                                targetName = resolvedTargetName,
+                                replyText = remoteReply,
+                                originalEntityId = entityId
                             )
                         } else {
                             postStatusUpdate(
@@ -102,6 +105,7 @@ class SuperUserNotificationActionReceiver : BroadcastReceiver() {
                         if (entityId.isNotBlank()) {
                             runCatching { repo.markSuperUserChatsRead(listOf(entityId)) }
                         }
+                        ReminderNotificationHelper.clearChatThreadHistory(notificationId)
                         cancelNotification(appCtx, notificationId)
                     }
 

@@ -22,6 +22,7 @@ import com.google.firebase.auth.auth
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.ListenerRegistration
+import com.google.firebase.firestore.Query
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -65,6 +66,7 @@ object SuperUserBackgroundNotificationEngine {
     private const val BUCKET_PENDING_INVITES = "pending_invites"
     private const val BUCKET_APP_UPDATES = "app_updates"
     private const val RECENT_CHAT_GRACE_MS = 5L * 60L * 1000L
+    private const val MASTER_CHAT_LIMIT = 200L
 
     private val engineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val lock = Any()
@@ -76,7 +78,13 @@ object SuperUserBackgroundNotificationEngine {
     var isAppInForeground: Boolean = false
 
     @Volatile
+    var isForegroundServiceActive: Boolean = false
+
+    @Volatile
     var isSuperUserChatSheetOpen: Boolean = false
+
+    @Volatile
+    var activeOpenChatRecipientEmail: String? = null
 
     private var appContext: Context? = null
     private var authListenerRegistered = false
@@ -122,12 +130,21 @@ object SuperUserBackgroundNotificationEngine {
 
     /**
      * Called from MainActivity.onStop().
-     * Always detaches live Firestore snapshot listeners when backgrounded so no persistent
-     * background process or network connection keeps draining battery
-     * (periodic SuperUserNotificationJobService handles background alerts cleanly).
+     * When the lightweight foreground monitor service is enabled, starts or retains live listeners
+     * so notifications keep arriving instantaneously even when the app is closed; otherwise detaches
+     * listeners and falls back to JobScheduler periodic sync.
      */
     fun onAppBackgrounded(context: Context) {
+        val appCtx = context.applicationContext
         isAppInForeground = false
+        val alertsOn = SuperUserNotificationStateStore.isBackgroundAlertsEnabled(appCtx)
+        val monitorOn = SuperUserNotificationStateStore.isRealtimeForegroundMonitorEnabled(appCtx)
+        if (alertsOn && monitorOn) {
+            SuperUserRealtimeAlertService.startIfEligible(appCtx)
+        }
+        if (isForegroundServiceActive) {
+            return
+        }
         synchronized(lock) {
             clearRegistrationsLocked()
             attachedUid = null
@@ -144,9 +161,9 @@ object SuperUserBackgroundNotificationEngine {
         val isMaster = StaffAuthConstants.isMasterGoogleAccount(email)
         val alertsEnabled = SuperUserNotificationStateStore.isBackgroundAlertsEnabled(appCtx)
 
-        // Attach live listeners only while the app is in foreground and online (not in manual offline / quota protection mode)
+        // Attach live listeners while in foreground OR while the lightweight foreground monitor service runs
         val roleEligible = isMaster || SuperUserNotificationStateStore.isActiveRoleSuperUser(appCtx)
-        val processEligible = isAppInForeground
+        val processEligible = isAppInForeground || isForegroundServiceActive
         val isOfflineOrQuotaProtected = OfflineAiConnectivity.isManualOffline() || OfflineAiConnectivity.isQuotaExhausted()
         val shouldRun = uid.isNotBlank() && alertsEnabled && roleEligible && processEligible && !isOfflineOrQuotaProtected
 
@@ -197,6 +214,8 @@ object SuperUserBackgroundNotificationEngine {
         if (isMaster) {
             var seededMasterChats = false
             activeRegistrations += db.collection("superUserChats")
+                .orderBy("sentAtMillis", Query.Direction.DESCENDING)
+                .limit(MASTER_CHAT_LIMIT)
                 .addSnapshotListener { snap, error ->
                     if (handleListenerError(error) || snap == null) return@addSnapshotListener
                     if (seededMasterChats && snap.documentChanges.isEmpty()) return@addSnapshotListener
@@ -423,6 +442,9 @@ object SuperUserBackgroundNotificationEngine {
         var postedCount = 0
 
         try {
+            // Flush any previously queued email alerts opportunistically
+            runCatching { MasterEmailAlertForwarder.flushQueue(appCtx) }
+
             // 0. Master Owner: Refresh auto-reply config before evaluating incoming chats
             if (isMaster) {
                 withTimeoutOrNull(6_000L) {
@@ -449,7 +471,10 @@ object SuperUserBackgroundNotificationEngine {
             val chats = withTimeoutOrNull(12_000L) {
                 if (isMaster) {
                     runCatching {
-                        db.collection("superUserChats").get().await()
+                        db.collection("superUserChats")
+                            .orderBy("sentAtMillis", Query.Direction.DESCENDING)
+                            .limit(MASTER_CHAT_LIMIT)
+                            .get().await()
                             .toObjects(
                                 SuperUserChatMessage::class.java,
                                 DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
@@ -660,33 +685,53 @@ object SuperUserBackgroundNotificationEngine {
                 }
         }
 
-        if (isAppInForeground && isSuperUserChatSheetOpen) {
-            ReminderNotificationHelper.playSystemNotificationSound(context)
-            return false
-        }
-
         var anyShown = false
-        incomingMessages.takeLast(3).forEach { msg ->
+        val openRecipient = activeOpenChatRecipientEmail?.trim()?.lowercase()
+        incomingMessages.takeLast(5).forEach { msg ->
+            val senderTitle = if (msg.isBroadcastMessage()) {
+                "Pengumuman Admin Utama"
+            } else if (msg.isFromMaster()) {
+                "Pesan Admin Utama"
+            } else {
+                "Chat • ${msg.senderName.ifBlank { msg.senderEmail }}"
+            }
+            val senderLabel = if (msg.isFromMaster()) {
+                "Admin Utama"
+            } else {
+                msg.senderName.ifBlank { msg.senderEmail.substringBefore("@") }
+            }
+            // Forward every incoming chat alert to saputragadel@gmail.com (deduplicated)
+            MasterEmailAlertForwarder.enqueueAndSend(
+                context = context,
+                eventKey = "chat_${msg.id}",
+                category = "Chat Super User",
+                title = senderTitle,
+                body = msg.previewText().take(800),
+                senderName = senderLabel,
+                senderEmail = msg.senderEmail,
+                entityId = msg.id,
+                timestampMillis = msg.effectiveTimestampMillis()
+            )
+
+            val viewingSameThread = isAppInForeground && isSuperUserChatSheetOpen && (
+                !isMaster ||
+                    openRecipient.isNullOrBlank() ||
+                    openRecipient.equals(StaffAuthConstants.SUPER_USER_CHAT_ALL, ignoreCase = true) ||
+                    openRecipient.equals(msg.senderEmail.trim(), ignoreCase = true)
+                )
+            if (viewingSameThread) {
+                ReminderNotificationHelper.playSystemNotificationSound(context)
+                return@forEach
+            }
+
             if (ReminderNotificationHelper.showSuperUserChatNotification(context, msg)) {
                 anyShown = true
             }
             if (isAppInForeground) {
-                val senderTitle = if (msg.isBroadcastMessage()) {
-                    "Pengumuman Admin Utama"
-                } else if (msg.isFromMaster()) {
-                    "Pesan Admin Utama"
-                } else {
-                    "Chat • ${msg.senderName.ifBlank { msg.senderEmail }}"
-                }
                 val replyTargetEmail = if (msg.isFromMaster()) {
                     StaffAuthConstants.SUPER_USER_ID
                 } else {
                     msg.senderEmail
-                }
-                val replyTargetName = if (msg.isFromMaster()) {
-                    "Admin Utama"
-                } else {
-                    msg.senderName.ifBlank { msg.senderEmail.substringBefore("@") }
                 }
                 _inAppAlerts.tryEmit(
                     InAppSuperUserAlert(
@@ -697,7 +742,7 @@ object SuperUserBackgroundNotificationEngine {
                         chatSenderEmail = if (!msg.isFromMaster()) msg.senderEmail else null,
                         entityId = msg.id,
                         targetEmail = replyTargetEmail,
-                        targetName = replyTargetName
+                        targetName = senderLabel
                     )
                 )
             }
@@ -725,6 +770,17 @@ object SuperUserBackgroundNotificationEngine {
         val newRequests = pending.filter { it.id in unseen }
         var anyShown = false
         newRequests.take(3).forEach { req ->
+            val reqBody = "${req.displayName} (${req.email}) mengajukan ${req.requestedDays} hari • WA: ${req.whatsappNumber}."
+            MasterEmailAlertForwarder.enqueueAndSend(
+                context = context,
+                eventKey = "req_${req.id}",
+                category = "Pendaftaran Super User",
+                title = "Pendaftaran Super User Baru",
+                body = reqBody,
+                senderName = req.displayName,
+                senderEmail = req.email,
+                entityId = req.id
+            )
             if (ReminderNotificationHelper.showSuperUserRequestNotification(context, req, pending.size)) {
                 anyShown = true
             }
@@ -766,11 +822,22 @@ object SuperUserBackgroundNotificationEngine {
         val newRenewals = pending.filter { it.id in unseen }
         var anyShown = false
         newRenewals.take(3).forEach { req ->
+            val nominal = if (req.amountPaid > 0L) " • ${FormatUtils.formatRupiah(req.amountPaid)}" else ""
+            val renewalBody = "${req.displayName} (${req.email}) mengajukan +${req.requestedDays} hari (${req.paymentMethod}$nominal)."
+            MasterEmailAlertForwarder.enqueueAndSend(
+                context = context,
+                eventKey = "ren_${req.id}",
+                category = "Perpanjangan Sewa",
+                title = "Pengajuan Perpanjangan Sewa Baru",
+                body = renewalBody,
+                senderName = req.displayName,
+                senderEmail = req.email,
+                entityId = req.id
+            )
             if (ReminderNotificationHelper.showSuperUserRenewalNotification(context, req, pending.size)) {
                 anyShown = true
             }
             if (isAppInForeground) {
-                val nominal = if (req.amountPaid > 0L) " • ${FormatUtils.formatRupiah(req.amountPaid)}" else ""
                 _inAppAlerts.tryEmit(
                     InAppSuperUserAlert(
                         id = "ren_${req.id}",
@@ -817,6 +884,17 @@ object SuperUserBackgroundNotificationEngine {
             .filter { "${it.id}:${it.expiresAtMillis}" in unseen }
             .take(3)
             .forEach { lic ->
+                val licName = lic.displayName.ifBlank { lic.email }
+                MasterEmailAlertForwarder.enqueueAndSend(
+                    context = context,
+                    eventKey = "exp_${lic.id}_${lic.expiresAtMillis}",
+                    category = "Lisensi Habis",
+                    title = "Masa Aktif Super User Habis",
+                    body = "Masa sewa $licName (${lic.email}) telah berakhir pada ${FormatUtils.formatDateTime(lic.expiresAtMillis)}.",
+                    senderName = licName,
+                    senderEmail = lic.email,
+                    entityId = lic.id
+                )
                 if (ReminderNotificationHelper.showSuperUserLicenseExpiredNotification(context, lic)) {
                     anyShown = true
                 }
@@ -825,12 +903,12 @@ object SuperUserBackgroundNotificationEngine {
                         InAppSuperUserAlert(
                             id = "exp_${lic.id}_${lic.expiresAtMillis}",
                             title = "Masa Aktif Super User Habis",
-                            body = "${lic.displayName.ifBlank { lic.email }} telah habis masa sewanya.",
+                            body = "$licName telah habis masa sewanya.",
                             destination = ReminderNotificationHelper.DEST_SUPER_USER_LICENSES,
                             chatSenderEmail = lic.email,
                             entityId = lic.id,
                             targetEmail = lic.email,
-                            targetName = lic.displayName.ifBlank { lic.email },
+                            targetName = licName,
                             actionDays = 30
                         )
                     )
@@ -864,18 +942,31 @@ object SuperUserBackgroundNotificationEngine {
                 "${req.id}:${st.name}" in unseen
         } ?: return false
 
+        val approved = decided.statusEnum() == SuperUserRequestStatus.APPROVED
+        val statusTitle = if (approved) "Perpanjangan Sewa Disetujui!" else "Perpanjangan Sewa Ditolak"
+        val statusBody = if (approved) {
+            "Pengajuan +${decided.requestedDays} hari (${decided.displayName}) telah disetujui Admin Utama."
+        } else {
+            "Pengajuan +${decided.requestedDays} hari (${decided.displayName}) ditolak oleh Admin Utama."
+        }
+        MasterEmailAlertForwarder.enqueueAndSend(
+            context = context,
+            eventKey = "own_ren_${decided.id}_${decided.statusEnum().name}",
+            category = "Status Sewa",
+            title = statusTitle,
+            body = statusBody,
+            senderName = decided.displayName,
+            senderEmail = decided.email,
+            entityId = decided.id
+        )
+
         val shown = ReminderNotificationHelper.showSuperUserRenewalStatusNotification(context, decided)
         if (isAppInForeground) {
-            val approved = decided.statusEnum() == SuperUserRequestStatus.APPROVED
             _inAppAlerts.tryEmit(
                 InAppSuperUserAlert(
                     id = "own_ren_${decided.id}_${decided.statusEnum().name}",
-                    title = if (approved) "Perpanjangan Sewa Disetujui!" else "Perpanjangan Sewa Ditolak",
-                    body = if (approved) {
-                        "Pengajuan +${decided.requestedDays} hari Anda telah disetujui Admin Utama."
-                    } else {
-                        "Pengajuan +${decided.requestedDays} hari Anda ditolak oleh Admin Utama."
-                    },
+                    title = statusTitle,
+                    body = statusBody,
                     destination = ReminderNotificationHelper.DEST_SUPER_USER_RENEWALS,
                     entityId = decided.id
                 )
@@ -909,18 +1000,31 @@ object SuperUserBackgroundNotificationEngine {
                 "${req.id}:${st.name}" in unseen
         } ?: return false
 
+        val approved = decided.statusEnum() == SuperUserRequestStatus.APPROVED
+        val statusTitle = if (approved) "Pendaftaran Super User Disetujui!" else "Pendaftaran Super User Ditolak"
+        val statusBody = if (approved) {
+            "Akun Super User ${decided.displayName} (${decided.email}) telah aktif untuk ${decided.requestedDays} hari."
+        } else {
+            "Pendaftaran Super User ${decided.displayName} (${decided.email}) ditolak oleh Admin Utama."
+        }
+        MasterEmailAlertForwarder.enqueueAndSend(
+            context = context,
+            eventKey = "own_req_${decided.id}_${decided.statusEnum().name}",
+            category = "Status Pendaftaran",
+            title = statusTitle,
+            body = statusBody,
+            senderName = decided.displayName,
+            senderEmail = decided.email,
+            entityId = decided.id
+        )
+
         val shown = ReminderNotificationHelper.showSuperUserRegistrationStatusNotification(context, decided)
         if (isAppInForeground) {
-            val approved = decided.statusEnum() == SuperUserRequestStatus.APPROVED
             _inAppAlerts.tryEmit(
                 InAppSuperUserAlert(
                     id = "own_req_${decided.id}_${decided.statusEnum().name}",
-                    title = if (approved) "Pendaftaran Super User Disetujui!" else "Pendaftaran Super User Ditolak",
-                    body = if (approved) {
-                        "Akun Super User Anda telah aktif untuk ${decided.requestedDays} hari."
-                    } else {
-                        "Pendaftaran Super User Anda ditolak oleh Admin Utama."
-                    },
+                    title = statusTitle,
+                    body = statusBody,
                     destination = ReminderNotificationHelper.DEST_SUPER_USER_REQUESTS,
                     entityId = decided.id
                 )
@@ -945,9 +1049,19 @@ object SuperUserBackgroundNotificationEngine {
             alertOnFirstSeed = true
         )
         if (unseen.isEmpty()) return false
+        val latest = pendingInvites.first()
+        MasterEmailAlertForwarder.enqueueAndSend(
+            context = context,
+            eventKey = "inv_${latest.id}",
+            category = "Undangan Workspace",
+            title = "Undangan Workspace Baru",
+            body = "Undangan ke ${latest.workspaceName} sebagai ${latest.roleEnum().labelId} oleh ${latest.invitedByEmail}.",
+            senderName = latest.workspaceName,
+            senderEmail = latest.invitedByEmail,
+            entityId = latest.id
+        )
         val shown = ReminderNotificationHelper.showWorkspaceInviteNotification(context, pendingInvites)
         if (isAppInForeground) {
-            val latest = pendingInvites.first()
             _inAppAlerts.tryEmit(
                 InAppSuperUserAlert(
                     id = "inv_${latest.id}",
@@ -985,16 +1099,27 @@ object SuperUserBackgroundNotificationEngine {
         if (unseen.isEmpty()) return false
 
         val latestNew = availableNewer.firstOrNull { it.id in unseen } ?: return false
+        val updTitle = if (latestNew.mandatory) {
+            "Update Wajib • v${latestNew.versionName}"
+        } else {
+            "Update Aplikasi • v${latestNew.versionName}"
+        }
+        MasterEmailAlertForwarder.enqueueAndSend(
+            context = context,
+            eventKey = "upd_${latestNew.id}",
+            category = "Update Aplikasi",
+            title = updTitle,
+            body = "${latestNew.apkFileName} tersedia. ${latestNew.releaseNotes.take(300)}",
+            senderName = "Sistem Update BukuKredit",
+            senderEmail = StaffAuthConstants.SUPER_USER_ID,
+            entityId = latestNew.id
+        )
         val shown = ReminderNotificationHelper.showAppUpdateAvailableNotification(context, latestNew)
         if (isAppInForeground) {
             _inAppAlerts.tryEmit(
                 InAppSuperUserAlert(
                     id = "upd_${latestNew.id}",
-                    title = if (latestNew.mandatory) {
-                        "Update Wajib • v${latestNew.versionName}"
-                    } else {
-                        "Update Aplikasi • v${latestNew.versionName}"
-                    },
+                    title = updTitle,
                     body = "${latestNew.apkFileName} tersedia. Ketuk untuk Update & Install.",
                     destination = ReminderNotificationHelper.DEST_APP_UPDATE,
                     entityId = latestNew.id,

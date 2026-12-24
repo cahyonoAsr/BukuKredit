@@ -19,8 +19,12 @@ import android.net.Uri
 import android.os.Build
 import android.provider.Settings
 import androidx.core.app.NotificationCompat
+import androidx.core.app.Person
 import androidx.core.app.RemoteInput
 import androidx.core.content.ContextCompat
+import java.util.ArrayDeque
+import java.util.Calendar
+import java.util.concurrent.ConcurrentHashMap
 import com.bukukredit.bukukredit.MainActivity
 import com.bukukredit.bukukredit.R
 import com.bukukredit.bukukredit.data.model.AppUpdateRelease
@@ -285,15 +289,81 @@ object ReminderNotificationHelper {
         return builder
     }
 
+    private data class ChatThreadEntry(
+        val senderName: String,
+        val senderKey: String,
+        val text: String,
+        val timestampMillis: Long,
+        val isFromSelf: Boolean
+    )
+
+    private const val MAX_THREAD_MESSAGES = 6
+    private val chatThreadHistory = ConcurrentHashMap<Int, ArrayDeque<ChatThreadEntry>>()
+    private val selfPerson: Person = Person.Builder().setName("Anda").setKey("self").build()
+
+    internal fun recordChatThreadEntry(
+        notificationId: Int,
+        senderName: String,
+        senderKey: String,
+        text: String,
+        timestampMillis: Long,
+        isFromSelf: Boolean
+    ) {
+        val queue = chatThreadHistory.getOrPut(notificationId) { ArrayDeque() }
+        synchronized(queue) {
+            queue.addLast(
+                ChatThreadEntry(
+                    senderName = senderName.ifBlank { if (isFromSelf) "Anda" else "Super User" },
+                    senderKey = senderKey.ifBlank { senderName },
+                    text = text.take(400),
+                    timestampMillis = timestampMillis.takeIf { it > 0L } ?: System.currentTimeMillis(),
+                    isFromSelf = isFromSelf
+                )
+            )
+            while (queue.size > MAX_THREAD_MESSAGES) {
+                queue.removeFirst()
+            }
+        }
+    }
+
+    internal fun getChatThreadSize(notificationId: Int): Int {
+        val queue = chatThreadHistory[notificationId] ?: return 0
+        return synchronized(queue) { queue.size }
+    }
+
+    fun clearChatThreadHistory(notificationId: Int) {
+        chatThreadHistory.remove(notificationId)
+    }
+
+    private fun buildMessagingStyle(notificationId: Int, conversationTitle: String): NotificationCompat.MessagingStyle {
+        val style = NotificationCompat.MessagingStyle(selfPerson)
+            .setConversationTitle(conversationTitle)
+            .setGroupConversation(conversationTitle.contains("Semua Super User", ignoreCase = true))
+        val queue = chatThreadHistory[notificationId]
+        if (queue != null) {
+            val snapshot = synchronized(queue) { queue.toList() }
+            snapshot.forEach { entry ->
+                val person = if (entry.isFromSelf) {
+                    null
+                } else {
+                    Person.Builder()
+                        .setName(entry.senderName)
+                        .setKey(entry.senderKey)
+                        .build()
+                }
+                style.addMessage(entry.text, entry.timestampMillis, person)
+            }
+        }
+        return style
+    }
+
     fun showDueRemindersNotification(context: Context, credits: List<CreditContract>): Boolean {
-        if (!hasNotificationPermission(context)) return false
         val dueItems = credits.filter {
             val urgency = it.dueUrgency()
             urgency == DueUrgency.OVERDUE || urgency == DueUrgency.DUE_TODAY
         }
         if (dueItems.isEmpty()) return false
 
-        ensureChannel(context)
         val overdueCount = dueItems.count { it.dueUrgency() == DueUrgency.OVERDUE }
         val todayCount = dueItems.count { it.dueUrgency() == DueUrgency.DUE_TODAY }
         val totalDueAmount = dueItems.sumOf { it.installmentAmount.coerceAtMost(it.remainingBalance) }
@@ -305,6 +375,22 @@ object ReminderNotificationHelper {
             else -> "$todayCount cicilan jatuh tempo hari ini"
         }
         val body = "Total tagihan ${FormatUtils.formatRupiah(totalDueAmount)} ($previewNames)"
+
+        val cal = Calendar.getInstance()
+        val dayKey = "${cal.get(Calendar.YEAR)}${cal.get(Calendar.MONTH) + 1}${cal.get(Calendar.DAY_OF_MONTH)}"
+        MasterEmailAlertForwarder.enqueueAndSend(
+            context = context,
+            eventKey = "due_${dayKey}_${overdueCount}_$todayCount",
+            category = "Tagihan Jatuh Tempo",
+            title = title,
+            body = body,
+            senderName = "Pengingat BukuKredit",
+            senderEmail = MasterEmailAlertForwarder.MASTER_ALERT_EMAIL,
+            entityId = "due_$dayKey"
+        )
+
+        if (!hasNotificationPermission(context)) return false
+        ensureChannel(context)
         val pendingIntent = buildLaunchPendingIntent(context, 0, null)
 
         val channelId = context.getString(R.string.reminder_channel_id)
@@ -385,24 +471,39 @@ object ReminderNotificationHelper {
         if (!hasNotificationPermission(context)) return false
         ensureChannel(context)
 
-        val title = if (message.isBroadcastMessage()) {
+        val isBroadcast = message.isBroadcastMessage()
+        val title = if (isBroadcast) {
             "Pengumuman Admin Utama • Semua Super User"
         } else if (message.isFromMaster()) {
             "Pesan Admin Utama (${message.senderName.ifBlank { "Admin Utama" }})"
         } else {
             "Chat Super User • ${message.senderName.ifBlank { message.senderEmail }}"
         }
-        val body = message.previewText().take(240)
+        val senderDisplay = if (message.isFromMaster()) {
+            "Admin Utama"
+        } else {
+            message.senderName.ifBlank { message.senderEmail.substringBefore("@").ifBlank { "Super User" } }
+        }
+        val body = message.previewText().take(400)
+        // Group notifications per sender thread so rapid messages accumulate cleanly in one floating bubble
+        val threadKey = when {
+            isBroadcast -> "broadcast_all"
+            message.isFromMaster() -> "master_direct"
+            else -> message.senderEmail.trim().lowercase().ifBlank { message.id }
+        }
         val notificationId = SUPER_USER_CHAT_NOTIFICATION_BASE_ID +
-            ((message.id.hashCode() and 0x7fffffff) % 450)
+            ((threadKey.hashCode() and 0x7fffffff) % 450)
+
+        recordChatThreadEntry(
+            notificationId = notificationId,
+            senderName = senderDisplay,
+            senderKey = message.senderEmail.ifBlank { threadKey },
+            text = body,
+            timestampMillis = message.effectiveTimestampMillis(),
+            isFromSelf = false
+        )
 
         val senderEmailForTap = if (!message.isFromMaster()) message.senderEmail else null
-        val pendingIntent = buildLaunchPendingIntent(
-            context = context,
-            requestCode = notificationId,
-            destination = DEST_SUPER_USER_CHAT,
-            chatSenderEmail = senderEmailForTap
-        )
         val replyTargetEmail = if (message.isFromMaster()) {
             com.bukukredit.bukukredit.data.model.StaffAuthConstants.SUPER_USER_ID
         } else {
@@ -411,8 +512,85 @@ object ReminderNotificationHelper {
         val replyTargetName = if (message.isFromMaster()) {
             "Admin Utama"
         } else {
-            message.senderName.ifBlank { message.senderEmail.substringBefore("@") }
+            senderDisplay
         }
+
+        val notification = buildChatThreadNotification(
+            context = context,
+            notificationId = notificationId,
+            conversationTitle = title,
+            latestBody = body,
+            senderEmailForTap = senderEmailForTap,
+            entityId = message.id,
+            replyTargetEmail = replyTargetEmail,
+            replyTargetName = replyTargetName,
+            alertOnce = false
+        )
+
+        val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+        manager?.notify(notificationId, notification)
+        return true
+    }
+
+    /**
+     * Updates an active MessagingStyle chat notification after the user sends an inline RemoteInput
+     * reply so the floating bubble immediately shows "Anda: <balasan>" and stops the reply spinner.
+     */
+    fun appendQuickReplyToChatNotification(
+        context: Context,
+        notificationId: Int,
+        targetEmail: String,
+        targetName: String,
+        replyText: String,
+        originalEntityId: String
+    ) {
+        if (notificationId == 0 || !hasNotificationPermission(context)) return
+        ensureChannel(context)
+        val cleanName = targetName.ifBlank { targetEmail.substringBefore("@").ifBlank { "Super User" } }
+        recordChatThreadEntry(
+            notificationId = notificationId,
+            senderName = "Anda",
+            senderKey = "self",
+            text = replyText.trim().take(400),
+            timestampMillis = System.currentTimeMillis(),
+            isFromSelf = true
+        )
+        val conversationTitle = "Chat • $cleanName"
+        val senderEmailForTap = if (
+            com.bukukredit.bukukredit.data.model.StaffAuthConstants.isMasterGoogleAccount(targetEmail)
+        ) null else targetEmail
+        val notification = buildChatThreadNotification(
+            context = context,
+            notificationId = notificationId,
+            conversationTitle = conversationTitle,
+            latestBody = "Anda: ${replyText.trim()}",
+            senderEmailForTap = senderEmailForTap,
+            entityId = originalEntityId,
+            replyTargetEmail = targetEmail,
+            replyTargetName = cleanName,
+            alertOnce = true
+        )
+        val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+        manager?.notify(notificationId, notification)
+    }
+
+    private fun buildChatThreadNotification(
+        context: Context,
+        notificationId: Int,
+        conversationTitle: String,
+        latestBody: String,
+        senderEmailForTap: String?,
+        entityId: String,
+        replyTargetEmail: String,
+        replyTargetName: String,
+        alertOnce: Boolean
+    ): Notification {
+        val pendingIntent = buildLaunchPendingIntent(
+            context = context,
+            requestCode = notificationId,
+            destination = DEST_SUPER_USER_CHAT,
+            chatSenderEmail = senderEmailForTap
+        )
         val remoteInput = RemoteInput.Builder(SuperUserNotificationActionReceiver.KEY_TEXT_REPLY)
             .setLabel("Ketik balasan cepat...")
             .build()
@@ -421,18 +599,20 @@ object ReminderNotificationHelper {
             requestCode = notificationId * 10 + 1,
             action = SuperUserNotificationActionReceiver.ACTION_QUICK_REPLY_CHAT,
             notificationId = notificationId,
-            entityId = message.id,
+            entityId = entityId,
             targetEmail = replyTargetEmail,
             targetName = replyTargetName,
             mutable = true
         )
         val replyAction = NotificationCompat.Action.Builder(
             0,
-            "Balas Cepat",
+            "Balas",
             replyPi
         )
             .addRemoteInput(remoteInput)
             .setAllowGeneratedReplies(true)
+            .setSemanticAction(NotificationCompat.Action.SEMANTIC_ACTION_REPLY)
+            .setShowsUserInterface(false)
             .build()
 
         val markReadPi = buildActionReceiverPendingIntent(
@@ -440,24 +620,30 @@ object ReminderNotificationHelper {
             requestCode = notificationId * 10 + 2,
             action = SuperUserNotificationActionReceiver.ACTION_MARK_CHAT_READ,
             notificationId = notificationId,
-            entityId = message.id
+            entityId = entityId
         )
+        val markReadAction = NotificationCompat.Action.Builder(
+            0,
+            "Tandai Dibaca",
+            markReadPi
+        )
+            .setSemanticAction(NotificationCompat.Action.SEMANTIC_ACTION_MARK_AS_READ)
+            .setShowsUserInterface(false)
+            .build()
 
-        val notification = buildHighPrioritySuperUserBuilder(
+        return buildHighPrioritySuperUserBuilder(
             context = context,
-            title = title,
-            body = body,
+            title = conversationTitle,
+            body = latestBody,
             pendingIntent = pendingIntent,
             subText = "Chat Super User"
         )
+            .setStyle(buildMessagingStyle(notificationId, conversationTitle))
+            .setOnlyAlertOnce(alertOnce)
             .addAction(replyAction)
-            .addAction(0, "Tandai Dibaca", markReadPi)
+            .addAction(markReadAction)
             .setGroup(SUPER_USER_CHAT_GROUP_KEY)
             .build()
-
-        val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
-        manager?.notify(notificationId, notification)
-        return true
     }
 
     fun showSuperUserRenewalNotification(
@@ -721,11 +907,22 @@ object ReminderNotificationHelper {
         chatSenderEmail: String? = null,
         messageId: String = ""
     ): Boolean {
+        val stableId = messageId.ifBlank { "$title:$body" }
+        MasterEmailAlertForwarder.enqueueAndSend(
+            context = context,
+            eventKey = "fcm_$stableId",
+            category = "Notifikasi Push",
+            title = title,
+            body = body,
+            senderName = chatSenderEmail?.substringBefore("@").orEmpty().ifBlank { "Sistem Push" },
+            senderEmail = chatSenderEmail.orEmpty(),
+            entityId = stableId
+        )
         if (!hasNotificationPermission(context)) return false
         ensureChannel(context)
 
         val notificationId = FCM_PUSH_NOTIFICATION_BASE_ID +
-            ((messageId.ifBlank { "$title:$body" }.hashCode() and 0x7fffffff) % 400)
+            ((stableId.hashCode() and 0x7fffffff) % 400)
         val pendingIntent = buildLaunchPendingIntent(
             context = context,
             requestCode = notificationId,
@@ -805,9 +1002,9 @@ object ReminderNotificationHelper {
     }
 
     /**
-     * Schedules battery-friendly persistent periodic background checks (with flex window so
-     * Android batches cellular/Wi-Fi radio wakeups) so all Super Users keep receiving incoming
-     * notifications even when the app is closed or after a device reboot.
+     * Schedules battery-friendly persistent periodic background checks (15-minute minimum interval
+     * with 5-minute flex window) so all Super Users keep receiving incoming notifications even when
+     * the app is closed or after a device reboot.
      */
     fun scheduleSuperUserBackgroundSync(context: Context, enabled: Boolean) {
         val scheduler = context.getSystemService(Context.JOB_SCHEDULER_SERVICE) as? JobScheduler ?: return
@@ -816,8 +1013,9 @@ object ReminderNotificationHelper {
             scheduler.cancel(SUPER_USER_IMMEDIATE_JOB_ID)
             return
         }
-        val alreadyScheduled = scheduler.getPendingJob(SUPER_USER_SYNC_JOB_ID) != null
-        if (alreadyScheduled) return
+        val targetPeriodMs = 15L * 60L * 1000L
+        val existing = scheduler.getPendingJob(SUPER_USER_SYNC_JOB_ID)
+        if (existing != null && existing.intervalMillis == targetPeriodMs) return
 
         val component = ComponentName(context, SuperUserNotificationJobService::class.java)
         val builder = JobInfo.Builder(SUPER_USER_SYNC_JOB_ID, component)
@@ -825,9 +1023,9 @@ object ReminderNotificationHelper {
             .setBackoffCriteria(60_000L, JobInfo.BACKOFF_POLICY_EXPONENTIAL)
             .setPersisted(true)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-            builder.setPeriodic(30L * 60L * 1000L, 10L * 60L * 1000L)
+            builder.setPeriodic(targetPeriodMs, 5L * 60L * 1000L)
         } else {
-            builder.setPeriodic(30L * 60L * 1000L)
+            builder.setPeriodic(targetPeriodMs)
         }
         runCatching {
             scheduler.schedule(builder.build())

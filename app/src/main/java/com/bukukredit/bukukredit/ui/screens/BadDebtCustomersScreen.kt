@@ -1049,9 +1049,9 @@ private fun ReportBadDebtCustomerDialog(
                     CustomerMediaUtils.encodeUriToCompressedBase64(
                         context = context,
                         uri = uri,
-                        maxDimensionPx = 480,
-                        initialQuality = 78,
-                        maxBase64Chars = 150_000
+                        maxDimensionPx = 320,
+                        initialQuality = 56,
+                        maxBase64Chars = 28_000
                     )
                 }
                 if (!encoded.isNullOrBlank()) facePhotoBase64 = encoded
