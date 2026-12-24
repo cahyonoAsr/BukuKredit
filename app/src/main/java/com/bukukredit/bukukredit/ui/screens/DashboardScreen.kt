@@ -210,23 +210,23 @@ fun DashboardScreen(
                     }
                     Text(
                         text = storeTitle,
-                        style = MaterialTheme.typography.headlineSmall,
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f)
                     )
                 }
                 Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    FilledTonalButton(
+                    FilledTonalIconButton(
                         onClick = {
                             onToggleManualOfflineMode(!liveManualOffline)
                         },
-                        contentPadding = PaddingValues(horizontal = 9.dp),
                         shape = RoundedCornerShape(12.dp),
-                        colors = ButtonDefaults.filledTonalButtonColors(
+                        colors = IconButtonDefaults.filledTonalIconButtonColors(
                             containerColor = if (liveManualOffline) {
                                 MaterialTheme.colorScheme.errorContainer
                             } else {
@@ -239,51 +239,38 @@ fun DashboardScreen(
                             }
                         ),
                         modifier = Modifier
-                            .height(38.dp)
+                            .size(34.dp)
                             .testTag("dashboard_quick_offline_chip")
                     ) {
                         Icon(
                             imageVector = if (liveManualOffline) Icons.Rounded.CloudOff else Icons.Rounded.CloudDone,
                             contentDescription = if (liveManualOffline) "Matikan Mode Offline" else "Aktifkan Mode Offline",
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text(
-                            text = if (liveManualOffline) "Offline" else "Online",
-                            style = MaterialTheme.typography.labelMedium,
-                            maxLines = 1
+                            modifier = Modifier.size(17.dp)
                         )
                     }
                     if (data.permissions.canUseCalculator) {
-                        FilledTonalButton(
+                        FilledTonalIconButton(
                             onClick = {
                                 playSound(SoundEvent.CALCULATOR_TAP)
                                 onOpenCalculator()
                             },
-                            contentPadding = PaddingValues(horizontal = 10.dp),
                             shape = RoundedCornerShape(12.dp),
                             modifier = Modifier
-                                .height(38.dp)
+                                .size(34.dp)
                                 .testTag("dashboard_calculator_button")
                         ) {
                             PackButtonIcon(
                                 action = ButtonActionIcon.CALCULATOR,
                                 contentDescription = if (isHutangMode) "Kalkulator Pinjaman" else "Kalkulator Kredit",
                                 isHutangMode = isHutangMode,
-                                iconSize = 16.dp
-                            )
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text(
-                                text = "Kalkulator",
-                                style = MaterialTheme.typography.labelMedium,
-                                maxLines = 1
+                                iconSize = 17.dp
                             )
                         }
                     }
                     if (data.currentRole == WorkspaceRole.SUPER_USER) {
                         val hasUnread = unreadChatCount > 0
                         Box(
-                            modifier = Modifier.size(38.dp),
+                            modifier = Modifier.size(34.dp),
                             contentAlignment = Alignment.Center
                         ) {
                             FilledTonalIconButton(
@@ -305,7 +292,7 @@ fun DashboardScreen(
                                     }
                                 ),
                                 modifier = Modifier
-                                    .size(38.dp)
+                                    .size(34.dp)
                                     .tactilePressScale()
                                     .testTag("dashboard_chat_button")
                             ) {
@@ -316,7 +303,7 @@ fun DashboardScreen(
                                     } else {
                                         "Chat Super User"
                                     },
-                                    modifier = Modifier.size(19.dp)
+                                    modifier = Modifier.size(17.dp)
                                 )
                             }
                             Surface(

@@ -10,10 +10,13 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -21,8 +24,15 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.material.icons.rounded.Menu
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.GridView
+import androidx.compose.material.icons.rounded.Warning
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.ui.text.font.FontWeight
 import android.content.Context
 import android.os.PowerManager
 import android.os.SystemClock
@@ -451,7 +461,13 @@ fun Android17UpwardDrawerLayout(
 ) {
     val safeTopHeaderPadding = LocalTopCurvedBoundaryClearance.current.coerceAtLeast(8.dp)
     val openTopNavigation = LocalOpenTopNavigation.current
+    val openBadDebtRegistry = LocalOpenBadDebtRegistry.current
+    val badDebtCount = LocalBadDebtCount.current
     val crystalState = LocalCrystalBackdropState.current
+    val isDarkSurface = crystalState.isDark ||
+        MaterialTheme.colorScheme.background.red * 0.299f +
+            MaterialTheme.colorScheme.background.green * 0.587f +
+            MaterialTheme.colorScheme.background.blue * 0.114f < 0.45f
     val isCrystalMode = crystalState.sharpWallpaper != null && (
         appearance.glassMaterialStyle == GlassMaterialStyle.FROSTED_TRANSLUCENT_GLASS ||
             crystalState.isCustomPhoto ||
@@ -459,8 +475,8 @@ fun Android17UpwardDrawerLayout(
         )
 
     Column(modifier = modifier.fillMaxSize()) {
-        // Tahap 1: Floating Frosted Top Boundary Capsule (identical Y-height across all 5 tabs)
-        androidx.compose.foundation.layout.Row(
+        // Floating Frosted Top Boundary Capsule (left title, right Macet (N) pill + far-right circular GridView nav trigger)
+        Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(
@@ -477,37 +493,14 @@ fun Android17UpwardDrawerLayout(
                         )
                     } else {
                         Modifier
-                            .clip(androidx.compose.foundation.shape.RoundedCornerShape(24.dp))
+                            .clip(RoundedCornerShape(24.dp))
                             .background(MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.92f))
                     }
                 )
-                .padding(horizontal = 12.dp, vertical = 8.dp)
+                .padding(horizontal = 14.dp, vertical = 8.dp)
                 .testTag("floating_top_boundary_${activeTabKey.lowercase()}"),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            if (openTopNavigation != null) {
-                Box(
-                    modifier = Modifier
-                        .size(38.dp)
-                        .clip(androidx.compose.foundation.shape.RoundedCornerShape(12.dp))
-                        .background(
-                            Brush.linearGradient(
-                                colors = listOf(Color(0xFF6BA66E), Color(0xFF3E6F44))
-                            )
-                        )
-                        .clickable { openTopNavigation() }
-                        .testTag("floating_top_nav_trigger"),
-                    contentAlignment = Alignment.Center
-                ) {
-                    androidx.compose.material3.Icon(
-                        imageVector = androidx.compose.material.icons.Icons.Rounded.Menu,
-                        contentDescription = "Buka Navigasi Atas",
-                        tint = Color.White,
-                        modifier = Modifier.size(21.dp)
-                    )
-                }
-                androidx.compose.foundation.layout.Spacer(modifier = Modifier.width(10.dp))
-            }
             Box(
                 modifier = Modifier
                     .weight(1f)
@@ -515,6 +508,87 @@ fun Android17UpwardDrawerLayout(
                 contentAlignment = Alignment.CenterStart
             ) {
                 topHeader()
+            }
+
+            if (openBadDebtRegistry != null) {
+                Spacer(modifier = Modifier.width(8.dp))
+                val macetBg = if (isDarkSurface) {
+                    Color(0xFF5D2026).copy(alpha = 0.88f)
+                } else {
+                    Color(0xFFF6D5D8).copy(alpha = 0.92f)
+                }
+                val macetBorder = if (isDarkSurface) {
+                    Color(0xFFA84C54).copy(alpha = 0.62f)
+                } else {
+                    Color(0xFFE7B6BB).copy(alpha = 0.88f)
+                }
+                val macetContent = if (isDarkSurface) {
+                    Color(0xFFFFD8DB)
+                } else {
+                    Color(0xFF6B1419)
+                }
+                Row(
+                    modifier = Modifier
+                        .height(38.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(macetBg)
+                        .border(width = 1.dp, color = macetBorder, shape = RoundedCornerShape(16.dp))
+                        .clickable { openBadDebtRegistry() }
+                        .padding(horizontal = 11.dp)
+                        .testTag("floating_top_macet_button"),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Warning,
+                        contentDescription = "Daftar Pelanggan Macet",
+                        tint = macetContent,
+                        modifier = Modifier.size(15.dp)
+                    )
+                    Spacer(modifier = Modifier.width(5.dp))
+                    Text(
+                        text = "Macet ($badDebtCount)",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = macetContent,
+                        maxLines = 1
+                    )
+                }
+            }
+
+            if (openTopNavigation != null) {
+                Spacer(modifier = Modifier.width(8.dp))
+                val navBtnBg = if (isDarkSurface) {
+                    Color(0xFF2B3137).copy(alpha = 0.88f)
+                } else {
+                    Color(0xFFFAF6EE).copy(alpha = 0.92f)
+                }
+                val navBtnBorder = if (isDarkSurface) {
+                    Color.White.copy(alpha = 0.24f)
+                } else {
+                    Color.White.copy(alpha = 0.78f)
+                }
+                val navBtnTint = if (isDarkSurface) {
+                    Color(0xFFF3F5F7)
+                } else {
+                    Color(0xFF202224)
+                }
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(CircleShape)
+                        .background(navBtnBg)
+                        .border(width = 1.dp, color = navBtnBorder, shape = CircleShape)
+                        .clickable { openTopNavigation() }
+                        .testTag("floating_top_nav_trigger"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.GridView,
+                        contentDescription = "Buka Navigasi Atas",
+                        tint = navBtnTint,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
             }
         }
 

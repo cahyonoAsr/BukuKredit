@@ -349,7 +349,8 @@ fun CreditsScreen(
             topHeader = {
                 Text(
                     text = if (isHutangMode) "Buku Hutang Piutang" else "Buku Kredit",
-                    style = MaterialTheme.typography.headlineSmall,
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -509,6 +510,7 @@ fun CreditsScreen(
             existingCreditKtpSet = data.existingCreditKtpSet,
             existingHutangKtpSet = data.existingHutangKtpSet,
             existingCredits = data.credits,
+            sharedBadDebtCustomers = data.sharedBadDebtCustomers,
             appMode = data.appMode,
             initialContractType = modeContractType,
             assignableCollectors = assignableCollectors,

@@ -26,11 +26,214 @@ service cloud.firestore {
       return isSignedIn() && request.auth.uid == userId;
     }
 
+    function hasVerifiedEmail() {
+      return isSignedIn() &&
+             request.auth.token.get('email_verified', false) == true &&
+             request.auth.token.get('email', '') is string &&
+             request.auth.token.get('email', '').size() > 0;
+    }
+
+    function callerEmailLower() {
+      return request.auth.token.get('email', '').lower();
+    }
+
     // Master application owner (saputragadel@gmail.com) exclusively manages Super User licenses & day limits
     function isMasterOwner() {
-      return isSignedIn() &&
-             request.auth.token.email_verified == true &&
-             request.auth.token.email.lower() == 'saputragadel@gmail.com';
+      return hasVerifiedEmail() && callerEmailLower() == 'saputragadel@gmail.com';
+    }
+
+    function licenseIsLiveForCaller(lic) {
+      return lic.get('email', '').lower() == callerEmailLower() &&
+             lic.get('active', false) == true &&
+             lic.get('expiresAtMillis', 0) is int &&
+             lic.get('expiresAtMillis', 0) > request.time.toMillis();
+    }
+
+    function hasValidLicenseProof(proofId) {
+      return isValidId(proofId) &&
+             exists(/databases/$(database)/documents/superUserLicenses/$(proofId)) &&
+             licenseIsLiveForCaller(get(/databases/$(database)/documents/superUserLicenses/$(proofId)).data);
+    }
+
+    function memberMatchesOperator(memberData, expectedRole) {
+      return memberData.get('active', false) == true &&
+             memberData.get('role', '') == expectedRole;
+    }
+
+    function isTrustedOperatorWorkspaceDoc(op) {
+      return op.get('active', false) == true &&
+             (
+               op.get('proofType', '') == 'MASTER' ||
+               (
+                 op.get('proofType', '') == 'LICENSE' &&
+                 isValidId(op.get('proofId', '')) &&
+                 exists(/databases/$(database)/documents/superUserLicenses/$(op.proofId)) &&
+                 get(/databases/$(database)/documents/superUserLicenses/$(op.proofId)).data.get('active', false) == true &&
+                 get(/databases/$(database)/documents/superUserLicenses/$(op.proofId)).data.get('expiresAtMillis', 0) is int &&
+                 get(/databases/$(database)/documents/superUserLicenses/$(op.proofId)).data.get('expiresAtMillis', 0) > request.time.toMillis()
+               )
+             );
+    }
+
+    function isTrustedOperatorWorkspace(workspaceId) {
+      return (
+               exists(/databases/$(database)/documents/authorizedOperators/$(workspaceId)) &&
+               isTrustedOperatorWorkspaceDoc(get(/databases/$(database)/documents/authorizedOperators/$(workspaceId)).data)
+             ) ||
+             (
+               exists(/databases/$(database)/documents/users/$(workspaceId)) &&
+               get(/databases/$(database)/documents/users/$(workspaceId)).data.get('email', '').lower() == 'saputragadel@gmail.com'
+             );
+    }
+
+    function hasValidSelfOperatorProof(operatorUid, data) {
+      return (
+               data.proofType == 'LICENSE' &&
+               data.role == 'SUPER_USER' &&
+               hasValidLicenseProof(data.proofId)
+             ) ||
+             (
+               data.proofType == 'MEMBER' &&
+               data.role in ['SUPER_USER', 'USER', 'COLEKTOR'] &&
+               isValidId(data.proofId) &&
+               data.proofId != operatorUid &&
+               exists(/databases/$(database)/documents/users/$(data.proofId)/members/$(operatorUid)) &&
+               memberMatchesOperator(
+                 get(/databases/$(database)/documents/users/$(data.proofId)/members/$(operatorUid)).data,
+                 data.role
+               ) &&
+               isTrustedOperatorWorkspace(data.proofId)
+             );
+    }
+
+    function isValidLiveOperatorDoc(op) {
+      return op.get('active', false) == true &&
+             op.get('email', '').lower() == callerEmailLower() &&
+             (
+               op.get('proofType', '') == 'MASTER' ||
+               (
+                 op.get('proofType', '') == 'LICENSE' &&
+                 isValidId(op.get('proofId', '')) &&
+                 exists(/databases/$(database)/documents/superUserLicenses/$(op.proofId)) &&
+                 licenseIsLiveForCaller(get(/databases/$(database)/documents/superUserLicenses/$(op.proofId)).data)
+               ) ||
+               (
+                 op.get('proofType', '') == 'MEMBER' &&
+                 isValidId(op.get('proofId', '')) &&
+                 exists(/databases/$(database)/documents/users/$(op.proofId)/members/$(request.auth.uid)) &&
+                 get(/databases/$(database)/documents/users/$(op.proofId)/members/$(request.auth.uid)).data.get('active', false) == true &&
+                 isTrustedOperatorWorkspace(op.proofId)
+               )
+             );
+    }
+
+    function isAuthorizedOperator() {
+      return hasVerifiedEmail() &&
+             !exists(/databases/$(database)/documents/customerPortalAccounts/$(request.auth.uid)) &&
+             exists(/databases/$(database)/documents/authorizedOperators/$(request.auth.uid)) &&
+             isValidLiveOperatorDoc(get(/databases/$(database)/documents/authorizedOperators/$(request.auth.uid)).data);
+    }
+
+    function isValidLiveSuperUserOperatorDoc(op) {
+      return op.get('active', false) == true &&
+             op.get('email', '').lower() == callerEmailLower() &&
+             op.get('role', '') == 'SUPER_USER' &&
+             (
+               op.get('proofType', '') == 'MASTER' ||
+               (
+                 op.get('proofType', '') == 'LICENSE' &&
+                 isValidId(op.get('proofId', '')) &&
+                 exists(/databases/$(database)/documents/superUserLicenses/$(op.proofId)) &&
+                 licenseIsLiveForCaller(get(/databases/$(database)/documents/superUserLicenses/$(op.proofId)).data)
+               ) ||
+               (
+                 op.get('proofType', '') == 'MEMBER' &&
+                 isValidId(op.get('proofId', '')) &&
+                 exists(/databases/$(database)/documents/users/$(op.proofId)/members/$(request.auth.uid)) &&
+                 get(/databases/$(database)/documents/users/$(op.proofId)/members/$(request.auth.uid)).data.get('active', false) == true &&
+                 get(/databases/$(database)/documents/users/$(op.proofId)/members/$(request.auth.uid)).data.get('role', '') == 'SUPER_USER' &&
+                 isTrustedOperatorWorkspace(op.proofId)
+               )
+             );
+    }
+
+    function isAuthorizedSuperUserOperator() {
+      return hasVerifiedEmail() &&
+             !exists(/databases/$(database)/documents/customerPortalAccounts/$(request.auth.uid)) &&
+             exists(/databases/$(database)/documents/authorizedOperators/$(request.auth.uid)) &&
+             isValidLiveSuperUserOperatorDoc(get(/databases/$(database)/documents/authorizedOperators/$(request.auth.uid)).data);
+    }
+
+    function operatorCanReportRole(op, reportedRole) {
+      return (op.get('role', '') == 'SUPER_USER' && reportedRole in ['SUPER_USER', 'USER', 'COLEKTOR']) ||
+             (op.get('role', '') == 'USER' && reportedRole in ['USER', 'COLEKTOR']) ||
+             (op.get('role', '') == 'COLEKTOR' && reportedRole == 'COLEKTOR');
+    }
+
+    function memberCanReportRole(memberData, reportedRole) {
+      return memberData.get('active', false) == true &&
+             (
+               (memberData.get('role', '') == 'SUPER_USER' && reportedRole in ['SUPER_USER', 'USER', 'COLEKTOR']) ||
+               (memberData.get('role', '') == 'USER' && reportedRole in ['USER', 'COLEKTOR']) ||
+               (memberData.get('role', '') == 'COLEKTOR' && reportedRole == 'COLEKTOR')
+             );
+    }
+
+    function isValidLiveOperatorDocWithRole(op, reportedRole) {
+      return op.get('active', false) == true &&
+             op.get('email', '').lower() == callerEmailLower() &&
+             (
+               (
+                 op.get('proofType', '') == 'MASTER' &&
+                 operatorCanReportRole(op, reportedRole)
+               ) ||
+               (
+                 op.get('proofType', '') == 'LICENSE' &&
+                 isValidId(op.get('proofId', '')) &&
+                 exists(/databases/$(database)/documents/superUserLicenses/$(op.proofId)) &&
+                 licenseIsLiveForCaller(get(/databases/$(database)/documents/superUserLicenses/$(op.proofId)).data) &&
+                 operatorCanReportRole(op, reportedRole)
+               ) ||
+               (
+                 op.get('proofType', '') == 'MEMBER' &&
+                 isValidId(op.get('proofId', '')) &&
+                 exists(/databases/$(database)/documents/users/$(op.proofId)/members/$(request.auth.uid)) &&
+                 memberCanReportRole(
+                   get(/databases/$(database)/documents/users/$(op.proofId)/members/$(request.auth.uid)).data,
+                   reportedRole
+                 ) &&
+                 isTrustedOperatorWorkspace(op.proofId)
+               )
+             );
+    }
+
+    function isAuthorizedOperatorForBadDebtCreate(reportedRole) {
+      return hasVerifiedEmail() &&
+             !exists(/databases/$(database)/documents/customerPortalAccounts/$(request.auth.uid)) &&
+             exists(/databases/$(database)/documents/authorizedOperators/$(request.auth.uid)) &&
+             isValidLiveOperatorDocWithRole(
+               get(/databases/$(database)/documents/authorizedOperators/$(request.auth.uid)).data,
+               reportedRole
+             );
+    }
+
+    // Assumed Data Model — Collection: authorizedOperators/{operatorUid}
+    // Verified operator registry used to gate global operator-only collections (8 required fields):
+    //   - uid: string (1..128, == operatorUid, immutable)
+    //   - email: string (1..120, immutable, == callerEmailLower() on self-create)
+    //   - role: string enum ['SUPER_USER', 'USER', 'COLEKTOR']
+    //   - proofType: string enum ['MASTER', 'LICENSE', 'MEMBER']
+    //   - proofId: string (0..128)
+    //   - active: bool
+    //   - createdAt: timestamp (<= request.time, immutable)
+    //   - updatedAt: timestamp (<= request.time)
+    function isValidAuthorizedOperator(data, operatorUid) {
+      return data.uid is string && data.uid == operatorUid && isValidId(data.uid) &&
+             data.email is string && data.email.size() >= 1 && data.email.size() <= 120 &&
+             data.role is string && data.role in ['SUPER_USER', 'USER', 'COLEKTOR'] &&
+             data.proofType is string && data.proofType in ['MASTER', 'LICENSE', 'MEMBER'] &&
+             data.proofId is string && data.proofId.size() <= 128 &&
+             data.active is bool;
     }
 
     function memberDocPath(workspaceId) {
@@ -76,6 +279,20 @@ service cloud.firestore {
     function isWorkspaceMember(workspaceId) {
       return isOwner(workspaceId) ||
              (hasActiveMemberDoc(workspaceId) && memberRole(workspaceId) in ['SUPER_USER', 'USER', 'COLEKTOR']);
+    }
+
+    // Midtrans integration restricted strictly to Master Super User (saputragadel@gmail.com)
+    // and active USER / COLEKTOR accounts belonging to the Master Super User's workspace
+    function isMasterMidtransEligible(workspaceId) {
+      return (isOwner(workspaceId) && isMasterOwner()) ||
+             (
+               exists(/databases/$(database)/documents/users/$(workspaceId)) &&
+               get(/databases/$(database)/documents/users/$(workspaceId)).data.get('email', '').lower() == 'saputragadel@gmail.com' &&
+               (
+                 isMasterOwner() ||
+                 (hasActiveMemberDoc(workspaceId) && memberRole(workspaceId) in ['USER', 'COLEKTOR'])
+               )
+             );
     }
 
     function isValidUserProfile(data) {
@@ -130,10 +347,32 @@ service cloud.firestore {
 
     function isValidAllowedRegionCodes(codes) {
       return codes is list &&
-             codes.size() <= 30 &&
-             (codes.size() == 0 || isValidRegionCode(codes[0])) &&
+             codes.size() <= 10 &&
+             (codes.size() <= 0 || isValidRegionCode(codes[0])) &&
              (codes.size() <= 1 || isValidRegionCode(codes[1])) &&
-             (codes.size() <= 2 || isValidRegionCode(codes[2]));
+             (codes.size() <= 2 || isValidRegionCode(codes[2])) &&
+             (codes.size() <= 3 || isValidRegionCode(codes[3])) &&
+             (codes.size() <= 4 || isValidRegionCode(codes[4])) &&
+             (codes.size() <= 5 || isValidRegionCode(codes[5])) &&
+             (codes.size() <= 6 || isValidRegionCode(codes[6])) &&
+             (codes.size() <= 7 || isValidRegionCode(codes[7])) &&
+             (codes.size() <= 8 || isValidRegionCode(codes[8])) &&
+             (codes.size() <= 9 || isValidRegionCode(codes[9]));
+    }
+
+    function isValidAllowedAiFeatures(features) {
+      return features is list &&
+             features.size() <= 10 &&
+             (features.size() <= 0 || (features[0] is string && features[0].size() <= 64)) &&
+             (features.size() <= 1 || (features[1] is string && features[1].size() <= 64)) &&
+             (features.size() <= 2 || (features[2] is string && features[2].size() <= 64)) &&
+             (features.size() <= 3 || (features[3] is string && features[3].size() <= 64)) &&
+             (features.size() <= 4 || (features[4] is string && features[4].size() <= 64)) &&
+             (features.size() <= 5 || (features[5] is string && features[5].size() <= 64)) &&
+             (features.size() <= 6 || (features[6] is string && features[6].size() <= 64)) &&
+             (features.size() <= 7 || (features[7] is string && features[7].size() <= 64)) &&
+             (features.size() <= 8 || (features[8] is string && features[8].size() <= 64)) &&
+             (features.size() <= 9 || (features[9] is string && features[9].size() <= 64));
     }
 
     function isValidStaffAccount(data, workspaceId) {
@@ -180,7 +419,7 @@ service cloud.firestore {
              (!('canUseCalculator' in data) || data.canUseCalculator is bool) &&
              (!('suspendReason' in data) || (data.suspendReason is string && data.suspendReason.size() <= 200)) &&
              (!('adminTag' in data) || (data.adminTag is string && data.adminTag.size() <= 40)) &&
-             (!('allowedAiFeatures' in data) || (data.allowedAiFeatures is list && data.allowedAiFeatures.size() <= 40)) &&
+             (!('allowedAiFeatures' in data) || isValidAllowedAiFeatures(data.allowedAiFeatures)) &&
              (!('firebaseAppCheckDebugToken' in data) || (data.firebaseAppCheckDebugToken is string && data.firebaseAppCheckDebugToken.size() <= 64));
     }
 
@@ -293,13 +532,23 @@ service cloud.firestore {
              data.active is bool;
     }
 
+    function isValidAdminUidList(uids) {
+      return uids is list &&
+             uids.size() >= 1 &&
+             uids.size() <= 5 &&
+             (uids[0] is string && uids[0].size() >= 1 && uids[0].size() <= 128) &&
+             (uids.size() <= 1 || (uids[1] is string && uids[1].size() >= 1 && uids[1].size() <= 128)) &&
+             (uids.size() <= 2 || (uids[2] is string && uids[2].size() >= 1 && uids[2].size() <= 128)) &&
+             (uids.size() <= 3 || (uids[3] is string && uids[3].size() >= 1 && uids[3].size() <= 128)) &&
+             (uids.size() <= 4 || (uids[4] is string && uids[4].size() >= 1 && uids[4].size() <= 128));
+    }
+
     function isValidWorkspaceInvite(data) {
       return data.workspaceId is string && isValidId(data.workspaceId) &&
              data.workspaceName is string && data.workspaceName.size() >= 1 && data.workspaceName.size() <= 80 &&
              data.invitedByUid is string && isValidId(data.invitedByUid) &&
              data.invitedByEmail is string && data.invitedByEmail.size() <= 120 &&
-             data.adminUids is list && data.adminUids.size() >= 1 && data.adminUids.size() <= 20 &&
-             data.adminUids[0] is string &&
+             isValidAdminUidList(data.adminUids) &&
              data.targetEmail is string && data.targetEmail.size() >= 3 && data.targetEmail.size() <= 120 &&
              data.targetName is string && data.targetName.size() >= 1 && data.targetName.size() <= 80 &&
              data.role in ['SUPER_USER', 'USER', 'COLEKTOR'] &&
@@ -449,7 +698,10 @@ service cloud.firestore {
                     'nextDueDateMillis', 'status', 'updatedAt'
                   ]) &&
                   incoming().remainingBalance <= existing().remainingBalance &&
-                  incoming().paidInstallments >= existing().paidInstallments
+                  incoming().paidInstallments >= existing().paidInstallments &&
+                  incoming().paidInstallmentsAmount >= existing().paidInstallmentsAmount &&
+                  (incoming().paidInstallmentsAmount - existing().paidInstallmentsAmount) == (existing().remainingBalance - incoming().remainingBalance) &&
+                  (incoming().status == 'PAID_OFF') == (incoming().remainingBalance == 0)
                 )
           );
     }
@@ -470,7 +722,9 @@ service cloud.firestore {
              data.totalInstallments is int && data.totalInstallments >= 0 &&
              data.amount is int && data.amount > 0 &&
              data.remainingAfterPayment is int && data.remainingAfterPayment >= 0 &&
-             data.paymentMethod in ['TUNAI', 'TRANSFER', 'QRIS'] &&
+             data.paymentMethod in ['TUNAI', 'TRANSFER', 'VA', 'QRIS'] &&
+             (!('customerPaymentCode' in data) || (data.customerPaymentCode is string && data.customerPaymentCode.size() <= 40)) &&
+             (!('midtransOrderId' in data) || (data.midtransOrderId is string && data.midtransOrderId.size() <= 60)) &&
              data.notes is string && data.notes.size() <= 200 &&
              data.paidAtMillis is int && data.paidAtMillis > 0 &&
              (!('nextDueDateMillis' in data) || (data.nextDueDateMillis is int && data.nextDueDateMillis >= 0)) &&
@@ -495,7 +749,7 @@ service cloud.firestore {
              data.expectedCollectionAmount is int && data.expectedCollectionAmount >= 0 &&
              data.amountSubmitted is int && data.amountSubmitted > 0 &&
              data.differenceAmount is int &&
-             data.paymentMethod in ['TUNAI', 'TRANSFER', 'QRIS'] &&
+             data.paymentMethod in ['TUNAI', 'TRANSFER', 'VA', 'QRIS'] &&
              data.notes is string && data.notes.size() <= 300 &&
              (!('proofPhotoBase64' in data) || (data.proofPhotoBase64 is string && data.proofPhotoBase64.size() <= 300000)) &&
              data.status in ['PENDING', 'VERIFIED', 'REJECTED'] &&
@@ -505,16 +759,84 @@ service cloud.firestore {
              (!('recordedByUid' in data) || (data.recordedByUid is string && data.recordedByUid.size() <= 128));
     }
 
-    function hasVerifiedEmail() {
-      return isSignedIn() &&
-             request.auth.token.email_verified == true &&
-             request.auth.token.email is string &&
-             request.auth.token.email.size() >= 3;
+    // Assumed Data Model — Collection: users/{userId}/storeConfig/{configId}
+    // Non-sensitive workspace store metadata readable by workspace members (ZERO password hashes, KTP, face photos, or signatures):
+    //   - userId: string (== workspaceId, immutable)
+    //   - storeName: string (1..80)
+    //   - storePhone: string (0..30)
+    //   - storeAddress: string (0..200)
+    //   - storeLogoBase64: string (0..220000)
+    //   - receiptFooterNote: string (0..200)
+    //   - agreementTemplate: string (0..5000)
+    //   - defaultRegionCodeForNewData: valid region code
+    //   - kolektorFollowsParentRegion: bool
+    //   - allowSharedUnassignedProducts: bool
+    //   - strictRegionIsolation: bool
+    //   - createdAt: timestamp (<= request.time, immutable)
+    //   - updatedAt: timestamp (<= request.time)
+    function isValidStoreConfig(data, workspaceId) {
+      return data.userId is string && data.userId == workspaceId &&
+             data.storeName is string && data.storeName.size() >= 1 && data.storeName.size() <= 80 &&
+             data.storePhone is string && data.storePhone.size() <= 30 &&
+             data.storeAddress is string && data.storeAddress.size() <= 200 &&
+             data.storeLogoBase64 is string && data.storeLogoBase64.size() <= 220000 &&
+             data.receiptFooterNote is string && data.receiptFooterNote.size() <= 200 &&
+             data.agreementTemplate is string && data.agreementTemplate.size() <= 5000 &&
+             isValidRegionCode(data.defaultRegionCodeForNewData) &&
+             data.kolektorFollowsParentRegion is bool &&
+             data.allowSharedUnassignedProducts is bool &&
+             data.strictRegionIsolation is bool;
+    }
+
+    function isValidMidtransTransaction(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.ownerAccountId is string && data.ownerAccountId.size() <= 128 &&
+             data.appMode in ['KREDIT', 'HUTANG_PIUTANG'] &&
+             isValidRegionCode(data.regionCode) &&
+             data.customerId is string && data.customerId.size() >= 1 && data.customerId.size() <= 128 &&
+             data.customerName is string && data.customerName.size() >= 1 && data.customerName.size() <= 80 &&
+             data.customerPaymentCode is string && data.customerPaymentCode.size() >= 1 && data.customerPaymentCode.size() <= 40 &&
+             data.creditId is string && data.creditId.size() >= 1 && data.creditId.size() <= 128 &&
+             data.productName is string && data.productName.size() >= 1 && data.productName.size() <= 100 &&
+             data.orderId is string && data.orderId.size() >= 1 && data.orderId.size() <= 60 &&
+             data.midtransTransactionId is string && data.midtransTransactionId.size() <= 80 &&
+             data.paymentMethod in ['TRANSFER', 'VA', 'QRIS'] &&
+             data.channel in ['bca', 'bni', 'bri', 'mandiri', 'permata', 'qris'] &&
+             data.grossAmount is int && data.grossAmount >= 1 && data.grossAmount <= 10000000000 &&
+             data.status in ['PENDING', 'SETTLEMENT', 'CAPTURE', 'EXPIRE', 'CANCEL', 'DENY', 'FAILURE'] &&
+             data.vaNumber is string && data.vaNumber.size() <= 64 &&
+             data.billerCode is string && data.billerCode.size() <= 32 &&
+             data.billKey is string && data.billKey.size() <= 64 &&
+             data.qrString is string && data.qrString.size() <= 2048 &&
+             data.qrUrl is string && data.qrUrl.size() <= 512 &&
+             data.expiryMillis is int && data.expiryMillis >= 0 &&
+             data.settledAtMillis is int && data.settledAtMillis >= 0 &&
+             data.settledPaymentId is string && data.settledPaymentId.size() <= 128 &&
+             data.settledRecorded is bool &&
+             data.notes is string && data.notes.size() <= 200 &&
+             data.createdAtMillis is int && data.createdAtMillis >= 1 &&
+             data.updatedAtMillis is int && data.updatedAtMillis >= 1 &&
+             data.createdByUid is string && data.createdByUid.size() >= 1 && data.createdByUid.size() <= 128 &&
+             data.createdByAccountId is string && data.createdByAccountId.size() <= 128 &&
+             data.createdByName is string && data.createdByName.size() <= 80;
     }
 
     function isStoreAcceptingOnline(workspaceId) {
       return exists(/databases/$(database)/documents/onlineStoreDirectory/$(workspaceId)) &&
              get(/databases/$(database)/documents/onlineStoreDirectory/$(workspaceId)).data.acceptingOnlineApplications == true;
+    }
+
+    function hasActiveCustomerPortalAccount(workspaceId) {
+      return isSignedIn() &&
+             exists(/databases/$(database)/documents/customerPortalAccounts/$(request.auth.uid)) &&
+             get(/databases/$(database)/documents/customerPortalAccounts/$(request.auth.uid)).data.get('portalStatus', '') == 'ACTIVE' &&
+             get(/databases/$(database)/documents/customerPortalAccounts/$(request.auth.uid)).data.get('workspaceId', '') == workspaceId;
+    }
+
+    function matchesOnlineStoreDirectory(data, store) {
+      return data.creditLimitRupiah == store.defaultCustomerLimitRupiah &&
+             data.storeCode == store.storeCode &&
+             data.storeName == store.storeName;
     }
 
     function isValidOnlineStoreDirectory(data, workspaceId) {
@@ -619,6 +941,53 @@ service cloud.firestore {
              data.reviewedAtMillis is int && data.reviewedAtMillis >= 0;
     }
 
+    // Assumed Data Model — Collection: sharedBadDebtCustomers/{recordId}
+    // Global shared bad-debt customer registry (22 required fields, strict schema):
+    //   - customerName: string (1..80)
+    //   - ktpNumber: string (0..32)
+    //   - ktpNormalized: string (0..32)
+    //   - phone: string (0..30)
+    //   - phoneNormalized: string (0..30)
+    //   - address: string (0..240)
+    //   - facePhotoBase64: string (0..180000)
+    //   - ktpPhotoBase64: string (0..220000)
+    //   - productOrLoanInfo: string (0..120)
+    //   - outstandingAmount: int (0..10000000000)
+    //   - overdueDays: int (0..36500)
+    //   - reason: string (0..500)
+    //   - sourceType: string enum ['MANUAL', 'AUTO_OVERDUE_90D']
+    //   - contractMode: string enum ['KREDIT', 'HUTANG']
+    //   - reportedByUid: string (1..128, immutable, == request.auth.uid on create)
+    //   - reportedByEmail: string (0..120, immutable, == request.auth.token.email.lower() on create)
+    //   - reportedByName: string (1..80)
+    //   - reportedByRole: string enum ['SUPER_USER', 'USER', 'COLEKTOR']
+    //   - reportedByStoreName: string (0..100)
+    //   - reportedAtMillis: int (> 0, immutable)
+    //   - createdAt: timestamp (<= request.time, immutable)
+    //   - updatedAt: timestamp (<= request.time)
+    function isValidSharedBadDebtCustomer(data) {
+      return data.customerName is string && data.customerName.size() >= 1 && data.customerName.size() <= 80 &&
+             data.ktpNumber is string && data.ktpNumber.size() <= 32 &&
+             data.ktpNormalized is string && data.ktpNormalized.size() <= 32 &&
+             data.phone is string && data.phone.size() <= 30 &&
+             data.phoneNormalized is string && data.phoneNormalized.size() <= 30 &&
+             data.address is string && data.address.size() <= 240 &&
+             data.facePhotoBase64 is string && data.facePhotoBase64.size() <= 180000 &&
+             data.ktpPhotoBase64 is string && data.ktpPhotoBase64.size() <= 220000 &&
+             data.productOrLoanInfo is string && data.productOrLoanInfo.size() <= 120 &&
+             data.outstandingAmount is int && data.outstandingAmount >= 0 && data.outstandingAmount <= 10000000000 &&
+             data.overdueDays is int && data.overdueDays >= 0 && data.overdueDays <= 36500 &&
+             data.reason is string && data.reason.size() <= 500 &&
+             data.sourceType is string && data.sourceType in ['MANUAL', 'AUTO_OVERDUE_90D'] &&
+             data.contractMode is string && data.contractMode in ['KREDIT', 'HUTANG'] &&
+             data.reportedByUid is string && data.reportedByUid.size() >= 1 && data.reportedByUid.size() <= 128 &&
+             data.reportedByEmail is string && data.reportedByEmail.size() <= 120 &&
+             data.reportedByName is string && data.reportedByName.size() >= 1 && data.reportedByName.size() <= 80 &&
+             data.reportedByRole is string && data.reportedByRole in ['SUPER_USER', 'USER', 'COLEKTOR'] &&
+             data.reportedByStoreName is string && data.reportedByStoreName.size() <= 100 &&
+             data.reportedAtMillis is int && data.reportedAtMillis > 0;
+    }
+
     // Public store directory for Online Credit & Loan Customer Portal (non-PII store metadata only)
     match /onlineStoreDirectory/{workspaceId} {
       allow get: if isSignedIn() && isValidId(workspaceId);
@@ -683,11 +1052,14 @@ service cloud.firestore {
                        hasVerifiedEmail() &&
                        isValidCustomerPortalAccount(incoming()) &&
                        incoming().uid == request.auth.uid &&
-                       incoming().email == request.auth.token.email.lower() &&
+                       incoming().email == callerEmailLower() &&
                        incoming().portalStatus == 'ACTIVE' &&
                        incoming().linkedCustomerId == '' &&
                        isStoreAcceptingOnline(incoming().workspaceId) &&
-                       incoming().creditLimitRupiah == get(/databases/$(database)/documents/onlineStoreDirectory/$(incoming().workspaceId)).data.defaultCustomerLimitRupiah &&
+                       matchesOnlineStoreDirectory(
+                         incoming(),
+                         get(/databases/$(database)/documents/onlineStoreDirectory/$(incoming().workspaceId)).data
+                       ) &&
                        incoming().keys().hasAll([
                          'uid', 'email', 'workspaceId', 'storeCode', 'storeName',
                          'linkedCustomerId', 'name', 'ktpNumber', 'phone', 'address',
@@ -710,13 +1082,17 @@ service cloud.firestore {
                        incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
                        (
                          (
-                           // Customer switches store (direct biodata editing is NOT allowed; biodata changes require store approval via profileChangeRequests; removed customers cannot self-reactivate)
+                           // Customer switches store (direct biodata editing is NOT allowed; biodata changes require store approval via profileChangeRequests; only ACTIVE accounts can switch to a different store)
                            isOwner(customerUid) &&
-                           existing().portalStatus != 'REMOVED' &&
+                           existing().portalStatus == 'ACTIVE' &&
+                           incoming().workspaceId != existing().workspaceId &&
                            incoming().portalStatus == 'ACTIVE' &&
                            incoming().linkedCustomerId == '' &&
                            isStoreAcceptingOnline(incoming().workspaceId) &&
-                           incoming().creditLimitRupiah == get(/databases/$(database)/documents/onlineStoreDirectory/$(incoming().workspaceId)).data.defaultCustomerLimitRupiah &&
+                           matchesOnlineStoreDirectory(
+                             incoming(),
+                             get(/databases/$(database)/documents/onlineStoreDirectory/$(incoming().workspaceId)).data
+                           ) &&
                            incoming().diff(existing()).affectedKeys().hasOnly([
                              'workspaceId', 'storeCode', 'storeName', 'linkedCustomerId',
                              'regionCode', 'creditLimitRupiah', 'portalStatus', 'updatedAt'
@@ -736,7 +1112,10 @@ service cloud.firestore {
                        );
 
       allow delete: if isValidId(customerUid) &&
-                       (isOwner(customerUid) || isWorkspaceSuperUser(existing().workspaceId));
+                       (
+                         isWorkspaceSuperUser(existing().workspaceId) ||
+                         (isOwner(customerUid) && existing().portalStatus == 'ACTIVE')
+                       );
     }
 
     // Time-limited Super User Google account licenses managed exclusively by master owner (saputragadel@gmail.com)
@@ -744,11 +1123,11 @@ service cloud.firestore {
       allow get: if isValidId(licenseId) &&
                     (
                       isMasterOwner() ||
-                      (isSignedIn() && request.auth.token.email_verified == true && existing().email == request.auth.token.email.lower())
+                      (hasVerifiedEmail() && existing().email == callerEmailLower())
                     );
 
       allow list: if isMasterOwner() ||
-                     (isSignedIn() && request.auth.token.email_verified == true && existing().email == request.auth.token.email.lower());
+                     (hasVerifiedEmail() && existing().email == callerEmailLower());
 
       allow create: if isMasterOwner() &&
                        isValidId(licenseId) &&
@@ -797,13 +1176,12 @@ service cloud.firestore {
       allow list: if isMasterOwner() ||
                      (isSignedIn() && existing().requesterUid == request.auth.uid);
 
-      allow create: if isSignedIn() &&
+      allow create: if hasVerifiedEmail() &&
                        !isMasterOwner() &&
                        isValidId(requestId) &&
-                       request.auth.token.email_verified == true &&
                        isValidSuperUserRequest(incoming()) &&
                        incoming().requesterUid == request.auth.uid &&
-                       incoming().email == request.auth.token.email.lower() &&
+                       incoming().email == callerEmailLower() &&
                        incoming().status == 'PENDING' &&
                        incoming().reviewedByEmail == '' &&
                        incoming().reviewedAtMillis == 0 &&
@@ -846,34 +1224,34 @@ service cloud.firestore {
     }
 
     // Super User Chat: ONLY saputragadel@gmail.com can broadcast ('ALL') or chat with all Super Users.
-    // Non-master Super Users can only read broadcasts/direct messages addressed to them and reply privately to saputragadel@gmail.com.
+    // Non-master verified SUPER_USER Authorized Operators can only read broadcasts/direct messages addressed to them and reply privately to saputragadel@gmail.com.
     match /superUserChats/{messageId} {
       allow get: if isValidId(messageId) &&
                     (
                       isMasterOwner() ||
                       (
-                        isSignedIn() &&
-                        request.auth.token.email_verified == true &&
+                        isAuthorizedSuperUserOperator() &&
                         (
                           'ALL' in existing().visibleToEmails ||
-                          request.auth.token.email.lower() in existing().visibleToEmails
+                          callerEmailLower() in existing().visibleToEmails
                         )
                       )
                     );
 
       allow list: if isMasterOwner() ||
                      (
-                       isSignedIn() &&
-                       request.auth.token.email_verified == true &&
+                       isAuthorizedSuperUserOperator() &&
                        (
                          'ALL' in existing().visibleToEmails ||
-                         request.auth.token.email.lower() in existing().visibleToEmails
+                         callerEmailLower() in existing().visibleToEmails
                        )
                      );
 
       allow create: if isValidId(messageId) &&
                        isValidSuperUserChat(incoming()) &&
                        incoming().senderUid == request.auth.uid &&
+                       (!('readByEmails' in incoming()) || incoming().readByEmails.size() == 0) &&
+                       (!('readAtMillis' in incoming()) || incoming().readAtMillis == 0) &&
                        incoming().keys().hasAll([
                          'senderUid', 'senderEmail', 'senderName', 'targetEmail',
                          'targetName', 'visibleToEmails', 'messageText', 'sentAtMillis',
@@ -896,36 +1274,43 @@ service cloud.firestore {
                            incoming().targetEmail in incoming().visibleToEmails
                          ) ||
                          (
-                           isSignedIn() &&
+                           isAuthorizedSuperUserOperator() &&
                            !isMasterOwner() &&
-                           request.auth.token.email_verified == true &&
-                           incoming().senderEmail == request.auth.token.email.lower() &&
+                           incoming().senderEmail == callerEmailLower() &&
                            incoming().targetEmail == 'saputragadel@gmail.com' &&
                            'saputragadel@gmail.com' in incoming().visibleToEmails &&
-                           request.auth.token.email.lower() in incoming().visibleToEmails &&
+                           callerEmailLower() in incoming().visibleToEmails &&
                            !('ALL' in incoming().visibleToEmails) &&
                            (!('isAutoReply' in incoming()) || incoming().isAutoReply == false)
                          )
                        );
 
-      // Recipients can mark messages as read (readByEmails + readAtMillis + updatedAt ONLY)
+      // Recipients can mark messages as read once (readByEmails + readAtMillis + updatedAt ONLY; anti-duplicate-padding append-only)
       allow update: if isValidId(messageId) &&
-                       isSignedIn() &&
-                       request.auth.token.email_verified == true &&
-                       request.auth.token.email is string &&
-                       existing().senderEmail != request.auth.token.email.lower() &&
+                       hasVerifiedEmail() &&
+                       existing().senderEmail != callerEmailLower() &&
                        (
                          isMasterOwner() ||
-                         'ALL' in existing().visibleToEmails ||
-                         request.auth.token.email.lower() in existing().visibleToEmails
+                         (
+                           isAuthorizedSuperUserOperator() &&
+                           (
+                             'ALL' in existing().visibleToEmails ||
+                             callerEmailLower() in existing().visibleToEmails
+                           )
+                         )
                        ) &&
+                       isValidSuperUserChat(incoming()) &&
                        incoming().diff(existing()).affectedKeys().hasOnly([
                          'readByEmails', 'readAtMillis', 'updatedAt'
                        ]) &&
                        incoming().readByEmails is list &&
                        incoming().readByEmails.size() >= 1 &&
                        incoming().readByEmails.size() <= 100 &&
-                       request.auth.token.email.lower() in incoming().readByEmails &&
+                       !(callerEmailLower() in existing().get('readByEmails', [])) &&
+                       incoming().readByEmails.size() == existing().get('readByEmails', []).size() + 1 &&
+                       callerEmailLower() in incoming().readByEmails &&
+                       incoming().readByEmails.toSet().difference(existing().get('readByEmails', []).toSet()).hasOnly([callerEmailLower()]) &&
+                       existing().get('readByEmails', []).toSet().difference(incoming().readByEmails.toSet()).size() == 0 &&
                        incoming().readAtMillis is int && incoming().readAtMillis > 0 &&
                        incoming().updatedAt is timestamp && incoming().updatedAt <= request.time;
 
@@ -988,13 +1373,12 @@ service cloud.firestore {
       allow list: if isMasterOwner() ||
                      (isSignedIn() && existing().requesterUid == request.auth.uid);
 
-      allow create: if isSignedIn() &&
+      allow create: if hasVerifiedEmail() &&
                        !isMasterOwner() &&
                        isValidId(renewalId) &&
-                       request.auth.token.email_verified == true &&
                        isValidSuperUserRenewal(incoming()) &&
                        incoming().requesterUid == request.auth.uid &&
-                       incoming().email == request.auth.token.email.lower() &&
+                       incoming().email == callerEmailLower() &&
                        incoming().status == 'PENDING' &&
                        incoming().reviewedByEmail == '' &&
                        incoming().reviewedAtMillis == 0 &&
@@ -1119,20 +1503,21 @@ service cloud.firestore {
                     isValidId(inviteId) &&
                     (
                       (request.auth.uid in existing().adminUids) ||
-                      (request.auth.token.email_verified == true && existing().targetEmail == request.auth.token.email.lower()) ||
+                      (hasVerifiedEmail() && existing().targetEmail == callerEmailLower()) ||
                       isWorkspaceSuperUser(existing().workspaceId)
                     );
 
       allow list: if isSignedIn() &&
                      (
                        (request.auth.uid in existing().adminUids) ||
-                       (request.auth.token.email_verified == true && existing().targetEmail == request.auth.token.email.lower())
+                       (hasVerifiedEmail() && existing().targetEmail == callerEmailLower())
                      );
 
-      allow create: if isSignedIn() &&
+      allow create: if hasVerifiedEmail() &&
                        isValidId(inviteId) &&
                        isValidWorkspaceInvite(incoming()) &&
                        incoming().invitedByUid == request.auth.uid &&
+                       incoming().invitedByEmail.lower() == callerEmailLower() &&
                        request.auth.uid in incoming().adminUids &&
                        incoming().status == 'PENDING' &&
                        incoming().acceptedUid == '' &&
@@ -1168,8 +1553,8 @@ service cloud.firestore {
                            existing().status == 'PENDING' &&
                            incoming().status == 'ACCEPTED' &&
                            incoming().acceptedUid == request.auth.uid &&
-                           request.auth.token.email_verified == true &&
-                           existing().targetEmail == request.auth.token.email.lower() &&
+                           hasVerifiedEmail() &&
+                           existing().targetEmail == callerEmailLower() &&
                            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'acceptedUid', 'updatedAt'])
                          )
                        );
@@ -1179,8 +1564,142 @@ service cloud.firestore {
                        (existing().invitedByUid == request.auth.uid || isWorkspaceSuperUser(existing().workspaceId));
     }
 
+    // Verified operator registry used to authorize access to global operator-only collections
+    // (unforgeable proof required: Master Owner, active unexpired SuperUserLicense, or active member of a trusted operator workspace)
+    match /authorizedOperators/{operatorUid} {
+      allow get: if isValidId(operatorUid) && (isMasterOwner() || isOwner(operatorUid));
+      allow list: if isMasterOwner();
+
+      allow create: if isValidId(operatorUid) &&
+                       incoming().keys().hasAll([
+                         'uid', 'email', 'role', 'proofType', 'proofId', 'active', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'uid', 'email', 'role', 'proofType', 'proofId', 'active', 'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidAuthorizedOperator(incoming(), operatorUid) &&
+                       incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                       (
+                         isMasterOwner() ||
+                         (
+                           isOwner(operatorUid) &&
+                           hasVerifiedEmail() &&
+                           !exists(/databases/$(database)/documents/customerPortalAccounts/$(operatorUid)) &&
+                           incoming().email == callerEmailLower() &&
+                           incoming().active == true &&
+                           hasValidSelfOperatorProof(operatorUid, incoming())
+                         )
+                       );
+
+      allow update: if isValidId(operatorUid) &&
+                       incoming().keys().hasAll([
+                         'uid', 'email', 'role', 'proofType', 'proofId', 'active', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'uid', 'email', 'role', 'proofType', 'proofId', 'active', 'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidAuthorizedOperator(incoming(), operatorUid) &&
+                       incoming().uid == existing().uid &&
+                       incoming().email == existing().email &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                       (
+                         (
+                           isMasterOwner() &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'role', 'proofType', 'proofId', 'active', 'updatedAt'
+                           ])
+                         ) ||
+                         (
+                           isOwner(operatorUid) &&
+                           hasVerifiedEmail() &&
+                           !exists(/databases/$(database)/documents/customerPortalAccounts/$(operatorUid)) &&
+                           existing().active == true &&
+                           incoming().active == true &&
+                           incoming().email == callerEmailLower() &&
+                           hasValidSelfOperatorProof(operatorUid, incoming()) &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'role', 'proofType', 'proofId', 'updatedAt'
+                           ])
+                         )
+                       );
+
+      allow delete: if isMasterOwner() && isValidId(operatorUid);
+    }
+
+    // Global shared bad-debt customer registry strictly gated to Master Owner and verified live Authorized Operators;
+    // updates & deletions are strictly restricted to Master Owner (saputragadel@gmail.com) with immutable reporter attribution.
+    match /sharedBadDebtCustomers/{recordId} {
+      allow get: if isValidId(recordId) && (isMasterOwner() || isAuthorizedOperator());
+      allow list: if isMasterOwner() || isAuthorizedOperator();
+
+      allow create: if hasVerifiedEmail() &&
+                       isValidId(recordId) &&
+                       incoming().keys().hasAll([
+                         'customerName', 'ktpNumber', 'ktpNormalized', 'phone', 'phoneNormalized',
+                         'address', 'facePhotoBase64', 'ktpPhotoBase64', 'productOrLoanInfo',
+                         'outstandingAmount', 'overdueDays', 'reason', 'sourceType', 'contractMode',
+                         'reportedByUid', 'reportedByEmail', 'reportedByName', 'reportedByRole',
+                         'reportedByStoreName', 'reportedAtMillis', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'customerName', 'ktpNumber', 'ktpNormalized', 'phone', 'phoneNormalized',
+                         'address', 'facePhotoBase64', 'ktpPhotoBase64', 'productOrLoanInfo',
+                         'outstandingAmount', 'overdueDays', 'reason', 'sourceType', 'contractMode',
+                         'reportedByUid', 'reportedByEmail', 'reportedByName', 'reportedByRole',
+                         'reportedByStoreName', 'reportedAtMillis', 'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidSharedBadDebtCustomer(incoming()) &&
+                       (
+                         isMasterOwner() ||
+                         isAuthorizedOperatorForBadDebtCreate(incoming().reportedByRole)
+                       ) &&
+                       incoming().reportedByUid == request.auth.uid &&
+                       incoming().reportedByEmail == callerEmailLower() &&
+                       incoming().reportedAtMillis >= request.time.toMillis() - 900000 &&
+                       incoming().reportedAtMillis <= request.time.toMillis() + 300000 &&
+                       incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time;
+
+      allow update: if isMasterOwner() &&
+                       isValidId(recordId) &&
+                       incoming().keys().hasAll([
+                         'customerName', 'ktpNumber', 'ktpNormalized', 'phone', 'phoneNormalized',
+                         'address', 'facePhotoBase64', 'ktpPhotoBase64', 'productOrLoanInfo',
+                         'outstandingAmount', 'overdueDays', 'reason', 'sourceType', 'contractMode',
+                         'reportedByUid', 'reportedByEmail', 'reportedByName', 'reportedByRole',
+                         'reportedByStoreName', 'reportedAtMillis', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'customerName', 'ktpNumber', 'ktpNormalized', 'phone', 'phoneNormalized',
+                         'address', 'facePhotoBase64', 'ktpPhotoBase64', 'productOrLoanInfo',
+                         'outstandingAmount', 'overdueDays', 'reason', 'sourceType', 'contractMode',
+                         'reportedByUid', 'reportedByEmail', 'reportedByName', 'reportedByRole',
+                         'reportedByStoreName', 'reportedAtMillis', 'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidSharedBadDebtCustomer(incoming()) &&
+                       incoming().reportedByUid == existing().reportedByUid &&
+                       incoming().reportedByEmail == existing().reportedByEmail &&
+                       incoming().reportedByName == existing().reportedByName &&
+                       incoming().reportedByRole == existing().reportedByRole &&
+                       incoming().reportedByStoreName == existing().reportedByStoreName &&
+                       incoming().reportedAtMillis == existing().reportedAtMillis &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'customerName', 'ktpNumber', 'ktpNormalized', 'phone', 'phoneNormalized',
+                         'address', 'facePhotoBase64', 'ktpPhotoBase64', 'productOrLoanInfo',
+                         'outstandingAmount', 'overdueDays', 'reason', 'sourceType', 'contractMode',
+                         'updatedAt'
+                       ]);
+
+      allow delete: if isMasterOwner() && isValidId(recordId);
+    }
+
     match /users/{userId} {
-      allow get: if isValidId(userId) && isWorkspaceMember(userId);
+      // Strictly restricted to Super User to protect superUserPasswordHash, KYC photos, and signatures
+      allow get: if isValidId(userId) && isWorkspaceSuperUser(userId);
       allow list: if isOwner(userId);
 
       allow create: if isOwner(userId) &&
@@ -1207,7 +1726,8 @@ service cloud.firestore {
                        ]) &&
                        incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
                        incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
-                       isValidUserProfile(incoming());
+                       isValidUserProfile(incoming()) &&
+                       (incoming().email == '' || (hasVerifiedEmail() && incoming().email.lower() == callerEmailLower()));
 
       allow update: if isValidId(userId) &&
                        isValidUserProfile(incoming()) &&
@@ -1217,6 +1737,7 @@ service cloud.firestore {
                        (
                          (
                            isOwner(userId) &&
+                           (incoming().email == existing().email || incoming().email == '' || (hasVerifiedEmail() && incoming().email.lower() == callerEmailLower())) &&
                            incoming().diff(existing()).affectedKeys().hasOnly([
                              'displayName', 'email', 'storeName', 'storePhone', 'storeAddress',
                              'storeLogoBase64', 'receiptFooterNote', 'agreementTemplate',
@@ -1251,12 +1772,69 @@ service cloud.firestore {
 
       allow delete: if isOwner(userId) && isValidId(userId);
 
-      // Direct Staff Accounts (USER & COLEKTOR login credentials, KYC, tenant isolation & granular permissions)
-      match /staffAccounts/{accountId} {
-        allow get: if isWorkspaceMember(userId) && isValidId(accountId);
+      // Non-sensitive workspace store metadata readable by all active workspace members (ZERO password hashes/KTP/signatures)
+      match /storeConfig/{configId} {
+        allow get: if isWorkspaceMember(userId) && isValidId(configId);
         allow list: if isWorkspaceMember(userId);
 
-        allow create: if isWorkspaceOperator(userId) &&
+        allow create: if isWorkspaceSuperUser(userId) &&
+                         isValidId(configId) &&
+                         incoming().keys().hasAll([
+                           'userId', 'storeName', 'storePhone', 'storeAddress', 'storeLogoBase64',
+                           'receiptFooterNote', 'agreementTemplate', 'defaultRegionCodeForNewData',
+                           'kolektorFollowsParentRegion', 'allowSharedUnassignedProducts',
+                           'strictRegionIsolation', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'storeName', 'storePhone', 'storeAddress', 'storeLogoBase64',
+                           'receiptFooterNote', 'agreementTemplate', 'defaultRegionCodeForNewData',
+                           'kolektorFollowsParentRegion', 'allowSharedUnassignedProducts',
+                           'strictRegionIsolation', 'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidStoreConfig(incoming(), userId) &&
+                         incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time;
+
+        allow update: if isWorkspaceSuperUser(userId) &&
+                         isValidId(configId) &&
+                         incoming().keys().hasAll([
+                           'userId', 'storeName', 'storePhone', 'storeAddress', 'storeLogoBase64',
+                           'receiptFooterNote', 'agreementTemplate', 'defaultRegionCodeForNewData',
+                           'kolektorFollowsParentRegion', 'allowSharedUnassignedProducts',
+                           'strictRegionIsolation', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'storeName', 'storePhone', 'storeAddress', 'storeLogoBase64',
+                           'receiptFooterNote', 'agreementTemplate', 'defaultRegionCodeForNewData',
+                           'kolektorFollowsParentRegion', 'allowSharedUnassignedProducts',
+                           'strictRegionIsolation', 'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidStoreConfig(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'storeName', 'storePhone', 'storeAddress', 'storeLogoBase64',
+                           'receiptFooterNote', 'agreementTemplate', 'defaultRegionCodeForNewData',
+                           'kolektorFollowsParentRegion', 'allowSharedUnassignedProducts',
+                           'strictRegionIsolation', 'updatedAt'
+                         ]);
+
+        allow delete: if isWorkspaceSuperUser(userId) && isValidId(configId);
+      }
+
+      // Direct Staff Accounts (USER & COLEKTOR login credentials, KYC, tenant isolation & granular permissions)
+      // Managed exclusively by Super User; non-Super-User members can ONLY read their own matching googleEmail record
+      match /staffAccounts/{accountId} {
+        allow get: if isValidId(accountId) &&
+                      (
+                        isWorkspaceSuperUser(userId) ||
+                        (isWorkspaceMember(userId) && hasVerifiedEmail() && existing().get('googleEmail', '').lower() == callerEmailLower())
+                      );
+        allow list: if isWorkspaceSuperUser(userId) ||
+                       (isWorkspaceMember(userId) && hasVerifiedEmail() && existing().get('googleEmail', '').lower() == callerEmailLower());
+
+        allow create: if isWorkspaceSuperUser(userId) &&
                          isValidId(accountId) &&
                          incoming().userId == userId &&
                          incoming().keys().hasAll([
@@ -1277,7 +1855,7 @@ service cloud.firestore {
                          incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
                          isValidStaffAccount(incoming(), userId);
 
-        allow update: if isWorkspaceOperator(userId) &&
+        allow update: if isWorkspaceSuperUser(userId) &&
                          isValidId(accountId) &&
                          isValidStaffAccount(incoming(), userId) &&
                          incoming().userId == existing().userId &&
@@ -1292,11 +1870,7 @@ service cloud.firestore {
                            'regionCode', 'allowedRegionCodes', 'updatedAt'
                          ]);
 
-        allow delete: if isValidId(accountId) &&
-                         (
-                           isWorkspaceSuperUser(userId) ||
-                           (isWorkspaceOperator(userId) && existing().role == 'COLEKTOR')
-                         );
+        allow delete: if isValidId(accountId) && isWorkspaceSuperUser(userId);
       }
 
       // Collaborator membership roles inside workspace
@@ -1327,8 +1901,8 @@ service cloud.firestore {
                              get(/databases/$(database)/documents/workspaceInvites/$(incoming().inviteId)).data.workspaceId == userId &&
                              get(/databases/$(database)/documents/workspaceInvites/$(incoming().inviteId)).data.status == 'PENDING' &&
                              get(/databases/$(database)/documents/workspaceInvites/$(incoming().inviteId)).data.role == incoming().role &&
-                             request.auth.token.email_verified == true &&
-                             get(/databases/$(database)/documents/workspaceInvites/$(incoming().inviteId)).data.targetEmail == request.auth.token.email.lower() &&
+                             hasVerifiedEmail() &&
+                             get(/databases/$(database)/documents/workspaceInvites/$(incoming().inviteId)).data.targetEmail == callerEmailLower() &&
                              getAfter(/databases/$(database)/documents/workspaceInvites/$(incoming().inviteId)).data.status == 'ACCEPTED' &&
                              getAfter(/databases/$(database)/documents/workspaceInvites/$(incoming().inviteId)).data.acceptedUid == request.auth.uid
                            )
@@ -1367,13 +1941,32 @@ service cloud.firestore {
 
         allow update: if isOwner(userId) &&
                          isValidId(workspaceId) &&
+                         incoming().keys().hasAll([
+                           'userId', 'workspaceId', 'workspaceName', 'role', 'inviteId', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'workspaceId', 'workspaceName', 'role', 'inviteId', 'createdAt', 'updatedAt'
+                         ]) &&
                          isValidJoinedWorkspace(incoming(), userId, workspaceId) &&
                          incoming().userId == existing().userId &&
                          incoming().workspaceId == existing().workspaceId &&
-                         incoming().inviteId == existing().inviteId &&
-                         incoming().createdAt == existing().createdAt &&
                          incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
-                         incoming().diff(existing()).affectedKeys().hasOnly(['workspaceName', 'role', 'updatedAt']);
+                         (
+                           (
+                             incoming().inviteId == existing().inviteId &&
+                             incoming().createdAt == existing().createdAt &&
+                             incoming().diff(existing()).affectedKeys().hasOnly(['workspaceName', 'role', 'updatedAt'])
+                           ) ||
+                           (
+                             incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                             existsAfter(/databases/$(database)/documents/users/$(workspaceId)/members/$(userId)) &&
+                             getAfter(/databases/$(database)/documents/users/$(workspaceId)/members/$(userId)).data.inviteId == incoming().inviteId &&
+                             getAfter(/databases/$(database)/documents/users/$(workspaceId)/members/$(userId)).data.active == true &&
+                             incoming().diff(existing()).affectedKeys().hasOnly([
+                               'workspaceName', 'role', 'inviteId', 'createdAt', 'updatedAt'
+                             ])
+                           )
+                         );
 
         allow delete: if isOwner(userId) && isValidId(workspaceId);
       }
@@ -1382,12 +1975,12 @@ service cloud.firestore {
         allow get: if isValidId(customerId) &&
                       (
                         isWorkspaceMember(userId) ||
-                        (hasVerifiedEmail() && existing().googleEmail == request.auth.token.email.lower()) ||
-                        (isSignedIn() && existing().googleUid == request.auth.uid)
+                        (hasVerifiedEmail() && existing().get('googleEmail', '') == callerEmailLower()) ||
+                        (isSignedIn() && existing().get('googleUid', '') == request.auth.uid)
                       );
         allow list: if isWorkspaceMember(userId) ||
-                       (hasVerifiedEmail() && existing().googleEmail == request.auth.token.email.lower()) ||
-                       (isSignedIn() && existing().googleUid == request.auth.uid);
+                       (hasVerifiedEmail() && existing().get('googleEmail', '') == callerEmailLower()) ||
+                       (isSignedIn() && existing().get('googleUid', '') == request.auth.uid);
 
         allow create: if isValidId(customerId) &&
                          incoming().userId == userId &&
@@ -1405,10 +1998,11 @@ service cloud.firestore {
                            isWorkspaceOperator(userId) ||
                            (
                              hasVerifiedEmail() &&
+                             hasActiveCustomerPortalAccount(userId) &&
                              isStoreAcceptingOnline(userId) &&
                              incoming().ownerAccountId == 'SUPER_USER' &&
                              incoming().googleUid == request.auth.uid &&
-                             incoming().googleEmail == request.auth.token.email.lower() &&
+                             incoming().googleEmail == callerEmailLower() &&
                              incoming().onlinePortalEnabled == true &&
                              incoming().creditLimitRupiah == get(/databases/$(database)/documents/onlineStoreDirectory/$(userId)).data.defaultCustomerLimitRupiah &&
                              (
@@ -1475,12 +2069,12 @@ service cloud.firestore {
         allow get: if isValidId(creditId) &&
                       (
                         isWorkspaceMember(userId) ||
-                        (hasVerifiedEmail() && existing().customerGoogleEmail == request.auth.token.email.lower()) ||
-                        (isSignedIn() && existing().customerGoogleUid == request.auth.uid)
+                        (hasVerifiedEmail() && existing().get('customerGoogleEmail', '') == callerEmailLower()) ||
+                        (isSignedIn() && existing().get('customerGoogleUid', '') == request.auth.uid)
                       );
         allow list: if isWorkspaceMember(userId) ||
-                       (hasVerifiedEmail() && existing().customerGoogleEmail == request.auth.token.email.lower()) ||
-                       (isSignedIn() && existing().customerGoogleUid == request.auth.uid);
+                       (hasVerifiedEmail() && existing().get('customerGoogleEmail', '') == callerEmailLower()) ||
+                       (isSignedIn() && existing().get('customerGoogleUid', '') == request.auth.uid);
 
         allow create: if isWorkspaceOperator(userId) &&
                          isValidId(creditId) &&
@@ -1524,12 +2118,12 @@ service cloud.firestore {
         allow get: if isValidId(paymentId) &&
                       (
                         isWorkspaceMember(userId) ||
-                        (hasVerifiedEmail() && existing().customerGoogleEmail == request.auth.token.email.lower()) ||
-                        (isSignedIn() && existing().customerGoogleUid == request.auth.uid)
+                        (hasVerifiedEmail() && existing().get('customerGoogleEmail', '') == callerEmailLower()) ||
+                        (isSignedIn() && existing().get('customerGoogleUid', '') == request.auth.uid)
                       );
         allow list: if isWorkspaceMember(userId) ||
-                       (hasVerifiedEmail() && existing().customerGoogleEmail == request.auth.token.email.lower()) ||
-                       (isSignedIn() && existing().customerGoogleUid == request.auth.uid);
+                       (hasVerifiedEmail() && existing().get('customerGoogleEmail', '') == callerEmailLower()) ||
+                       (isSignedIn() && existing().get('customerGoogleUid', '') == request.auth.uid);
 
         allow create: if isValidId(paymentId) &&
                          incoming().userId == userId &&
@@ -1544,7 +2138,7 @@ service cloud.firestore {
                            'userId', 'ownerAccountId', 'appMode', 'regionCode', 'receiptNumber', 'entryType', 'direction',
                            'creditId', 'customerId', 'customerName', 'customerGoogleEmail', 'customerGoogleUid', 'productName',
                            'installmentNumber', 'totalInstallments', 'amount',
-                           'remainingAfterPayment', 'paymentMethod', 'notes',
+                           'remainingAfterPayment', 'paymentMethod', 'customerPaymentCode', 'midtransOrderId', 'notes',
                            'paidAtMillis', 'nextDueDateMillis', 'finalDueDateMillis',
                            'recordedByUid', 'recordedByAccountId', 'recordedByName',
                            'createdAt', 'updatedAt'
@@ -1591,10 +2185,11 @@ service cloud.firestore {
 
         allow create: if hasVerifiedEmail() &&
                          isValidId(applicationId) &&
+                         hasActiveCustomerPortalAccount(userId) &&
                          isStoreAcceptingOnline(userId) &&
                          isValidOnlineApplication(incoming(), userId) &&
                          incoming().applicantUid == request.auth.uid &&
-                         incoming().applicantEmail == request.auth.token.email.lower() &&
+                         incoming().applicantEmail == callerEmailLower() &&
                          incoming().status == 'PENDING' &&
                          incoming().reviewNote == '' &&
                          incoming().reviewedByName == '' &&
@@ -1651,7 +2246,7 @@ service cloud.firestore {
         allow delete: if isValidId(applicationId) &&
                          (
                            isWorkspaceOperator(userId) ||
-                           (isSignedIn() && existing().applicantUid == request.auth.uid)
+                           (isSignedIn() && existing().applicantUid == request.auth.uid && existing().status in ['PENDING', 'CANCELLED'])
                          );
       }
 
@@ -1668,10 +2263,11 @@ service cloud.firestore {
 
         allow create: if hasVerifiedEmail() &&
                          isValidId(requestId) &&
+                         hasActiveCustomerPortalAccount(userId) &&
                          isStoreAcceptingOnline(userId) &&
                          isValidProfileChangeRequest(incoming(), userId) &&
                          incoming().customerUid == request.auth.uid &&
-                         incoming().customerEmail == request.auth.token.email.lower() &&
+                         incoming().customerEmail == callerEmailLower() &&
                          incoming().status == 'PENDING' &&
                          incoming().reviewNote == '' &&
                          incoming().reviewedByName == '' &&
@@ -1726,7 +2322,7 @@ service cloud.firestore {
         allow delete: if isValidId(requestId) &&
                          (
                            isWorkspaceOperator(userId) ||
-                           (isSignedIn() && existing().customerUid == request.auth.uid)
+                           (isSignedIn() && existing().customerUid == request.auth.uid && existing().status in ['PENDING', 'CANCELLED'])
                          );
       }
 
@@ -1742,7 +2338,6 @@ service cloud.firestore {
                          incoming().verifiedByName == '' &&
                          incoming().verifiedAtMillis == 0 &&
                          incoming().rejectionNote == '' &&
-                         (!('recordedByUid' in incoming()) || incoming().recordedByUid == request.auth.uid) &&
                          incoming().keys().hasAll([
                            'userId', 'ownerAccountId', 'appMode', 'regionCode',
                            'senderAccountId', 'senderName', 'senderRole',
@@ -1750,7 +2345,7 @@ service cloud.firestore {
                            'expectedCollectionAmount', 'amountSubmitted', 'differenceAmount',
                            'paymentMethod', 'notes', 'status',
                            'verifiedByName', 'verifiedAtMillis', 'rejectionNote',
-                           'createdAt', 'updatedAt'
+                           'recordedByUid', 'createdAt', 'updatedAt'
                          ]) &&
                          incoming().keys().hasOnly([
                            'userId', 'ownerAccountId', 'appMode', 'regionCode',
@@ -1761,6 +2356,8 @@ service cloud.firestore {
                            'verifiedByName', 'verifiedAtMillis', 'rejectionNote',
                            'recordedByUid', 'createdAt', 'updatedAt'
                          ]) &&
+                         incoming().recordedByUid == request.auth.uid &&
+                         (isWorkspaceSuperUser(userId) || incoming().senderRole == workspaceRole(userId)) &&
                          incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
                          incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
                          isValidDailyRemittance(incoming());
@@ -1772,6 +2369,7 @@ service cloud.firestore {
                          incoming().senderAccountId == existing().senderAccountId &&
                          incoming().senderRole == existing().senderRole &&
                          incoming().amountSubmitted == existing().amountSubmitted &&
+                         incoming().get('recordedByUid', '') == existing().get('recordedByUid', '') &&
                          incoming().createdAt == existing().createdAt &&
                          incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
                          incoming().diff(existing()).affectedKeys().hasOnly([
@@ -1782,7 +2380,11 @@ service cloud.firestore {
         allow delete: if isValidId(remittanceId) &&
                          (
                            isWorkspaceSuperUser(userId) ||
-                           (isWorkspaceMember(userId) && existing().status == 'PENDING')
+                           (
+                             isWorkspaceMember(userId) &&
+                             existing().status == 'PENDING' &&
+                             existing().get('recordedByUid', '') == request.auth.uid
+                           )
                          );
       }
 
@@ -1827,11 +2429,12 @@ service cloud.firestore {
 
       // Per-device Firebase Cloud Messaging (FCM) push tokens owned strictly by the signed-in user
       match /fcmTokens/{deviceId} {
-        allow get: if (isOwner(userId) || isMasterSuperUser()) && isValidId(deviceId);
-        allow list: if isOwner(userId) || isMasterSuperUser();
+        allow get: if (isOwner(userId) || isMasterOwner()) && isValidId(deviceId);
+        allow list: if isOwner(userId) || isMasterOwner();
 
         allow create: if isOwner(userId) &&
                          isValidId(deviceId) &&
+                         hasVerifiedEmail() &&
                          incoming().userId == userId &&
                          incoming().deviceId == deviceId &&
                          incoming().keys().hasAll([
@@ -1843,6 +2446,7 @@ service cloud.firestore {
                            'appVersion', 'notificationsEnabled', 'createdAt', 'updatedAt'
                          ]) &&
                          incoming().email is string && incoming().email.size() <= 120 &&
+                         incoming().email.lower() == callerEmailLower() &&
                          incoming().token is string && incoming().token.size() >= 10 && incoming().token.size() <= 512 &&
                          incoming().platform in ['ANDROID', 'WEB'] &&
                          incoming().appVersion is string && incoming().appVersion.size() <= 32 &&
@@ -1852,11 +2456,13 @@ service cloud.firestore {
 
         allow update: if isOwner(userId) &&
                          isValidId(deviceId) &&
+                         hasVerifiedEmail() &&
                          incoming().userId == existing().userId &&
                          incoming().deviceId == existing().deviceId &&
                          incoming().platform == existing().platform &&
                          incoming().createdAt == existing().createdAt &&
                          incoming().email is string && incoming().email.size() <= 120 &&
+                         incoming().email.lower() == callerEmailLower() &&
                          incoming().token is string && incoming().token.size() >= 10 && incoming().token.size() <= 512 &&
                          incoming().appVersion is string && incoming().appVersion.size() <= 32 &&
                          incoming().notificationsEnabled is bool &&
@@ -1866,6 +2472,86 @@ service cloud.firestore {
                          ]);
 
         allow delete: if isOwner(userId) && isValidId(deviceId);
+      }
+
+      // Midtrans Core API payment transactions isolated per customer payment code
+      // Restricted strictly to saputragadel@gmail.com and associated User / Kolektor accounts
+      match /midtransTransactions/{txId} {
+        allow get: if isMasterMidtransEligible(userId) && isValidId(txId);
+        allow list: if isMasterMidtransEligible(userId);
+
+        allow create: if isMasterMidtransEligible(userId) &&
+                         isValidId(txId) &&
+                         incoming().userId == userId &&
+                         incoming().orderId == txId &&
+                         incoming().createdByUid == request.auth.uid &&
+                         incoming().keys().hasAll([
+                           'userId', 'ownerAccountId', 'appMode', 'regionCode',
+                           'customerId', 'customerName', 'customerPaymentCode',
+                           'creditId', 'productName', 'orderId', 'midtransTransactionId',
+                           'paymentMethod', 'channel', 'grossAmount', 'status',
+                           'vaNumber', 'billerCode', 'billKey', 'qrString', 'qrUrl',
+                           'expiryMillis', 'settledAtMillis', 'settledPaymentId', 'settledRecorded',
+                           'notes', 'createdAtMillis', 'updatedAtMillis',
+                           'createdByUid', 'createdByAccountId', 'createdByName',
+                           'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'ownerAccountId', 'appMode', 'regionCode',
+                           'customerId', 'customerName', 'customerPaymentCode',
+                           'creditId', 'productName', 'orderId', 'midtransTransactionId',
+                           'paymentMethod', 'channel', 'grossAmount', 'status',
+                           'vaNumber', 'billerCode', 'billKey', 'qrString', 'qrUrl',
+                           'expiryMillis', 'settledAtMillis', 'settledPaymentId', 'settledRecorded',
+                           'notes', 'createdAtMillis', 'updatedAtMillis',
+                           'createdByUid', 'createdByAccountId', 'createdByName',
+                           'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                         isValidMidtransTransaction(incoming());
+
+        allow update: if isMasterMidtransEligible(userId) &&
+                         isValidId(txId) &&
+                         incoming().keys().hasAll([
+                           'userId', 'ownerAccountId', 'appMode', 'regionCode',
+                           'customerId', 'customerName', 'customerPaymentCode',
+                           'creditId', 'productName', 'orderId', 'midtransTransactionId',
+                           'paymentMethod', 'channel', 'grossAmount', 'status',
+                           'vaNumber', 'billerCode', 'billKey', 'qrString', 'qrUrl',
+                           'expiryMillis', 'settledAtMillis', 'settledPaymentId', 'settledRecorded',
+                           'notes', 'createdAtMillis', 'updatedAtMillis',
+                           'createdByUid', 'createdByAccountId', 'createdByName',
+                           'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'ownerAccountId', 'appMode', 'regionCode',
+                           'customerId', 'customerName', 'customerPaymentCode',
+                           'creditId', 'productName', 'orderId', 'midtransTransactionId',
+                           'paymentMethod', 'channel', 'grossAmount', 'status',
+                           'vaNumber', 'billerCode', 'billKey', 'qrString', 'qrUrl',
+                           'expiryMillis', 'settledAtMillis', 'settledPaymentId', 'settledRecorded',
+                           'notes', 'createdAtMillis', 'updatedAtMillis',
+                           'createdByUid', 'createdByAccountId', 'createdByName',
+                           'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidMidtransTransaction(incoming()) &&
+                         incoming().userId == existing().userId &&
+                         incoming().customerId == existing().customerId &&
+                         incoming().customerPaymentCode == existing().customerPaymentCode &&
+                         incoming().creditId == existing().creditId &&
+                         incoming().orderId == existing().orderId &&
+                         incoming().grossAmount == existing().grossAmount &&
+                         incoming().createdByUid == existing().createdByUid &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'status', 'midtransTransactionId', 'vaNumber', 'billerCode', 'billKey',
+                           'qrString', 'qrUrl', 'expiryMillis', 'settledAtMillis',
+                           'settledPaymentId', 'settledRecorded', 'updatedAtMillis', 'updatedAt'
+                         ]);
+
+        allow delete: if isMasterOwner() && isOwner(userId) && isValidId(txId);
       }
     }
   }

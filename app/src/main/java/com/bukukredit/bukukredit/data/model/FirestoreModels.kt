@@ -1343,3 +1343,194 @@ fun generateInstallmentSchedule(
     }
     return items
 }
+
+/**
+ * Global shared bad-debt customer record stored in top-level Firestore collection
+ * `sharedBadDebtCustomers/{recordId}`.
+ * - Readable by ALL authenticated Super Users, Users, and Kolektors across all workspaces.
+ * - Reportable (create) by any authenticated Super User, User, or Kolektor.
+ * - Deletable / editable STRICTLY ONLY by Super User Utama (`saputragadel@gmail.com`).
+ */
+@Keep
+@IgnoreExtraProperties
+data class SharedBadDebtCustomer(
+    @DocumentId val id: String = "",
+    val customerName: String = "",
+    val ktpNumber: String = "",
+    val ktpNormalized: String = "",
+    val phone: String = "",
+    val phoneNormalized: String = "",
+    val address: String = "",
+    val facePhotoBase64: String = "",
+    val ktpPhotoBase64: String = "",
+    val productOrLoanInfo: String = "",
+    val outstandingAmount: Long = 0L,
+    val overdueDays: Int = 0,
+    val reason: String = "",
+    val sourceType: String = "MANUAL",
+    val contractMode: String = "KREDIT",
+    val reportedByUid: String = "",
+    val reportedByEmail: String = "",
+    val reportedByName: String = "",
+    val reportedByRole: String = WorkspaceRole.SUPER_USER.name,
+    val reportedByStoreName: String = "",
+    val reportedAtMillis: Long = 0L,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    fun effectiveReportedAtMillis(): Long =
+        reportedAtMillis.takeIf { it > 0L } ?: createdAt?.toDate()?.time ?: 0L
+
+    fun reporterRoleLabel(): String = when (reportedByRole.uppercase()) {
+        WorkspaceRole.SUPER_USER.name -> "Super User"
+        WorkspaceRole.USER.name -> "User"
+        WorkspaceRole.COLEKTOR.name -> "Kolektor"
+        else -> reportedByRole.ifBlank { "Petugas" }
+    }
+}
+
+data class AutoOverdueBadDebtCandidate(
+    val creditId: String,
+    val customerId: String,
+    val customerName: String,
+    val ktpNumber: String,
+    val phone: String,
+    val address: String,
+    val facePhotoBase64: String,
+    val ktpPhotoBase64: String,
+    val productOrLoanInfo: String,
+    val outstandingAmount: Long,
+    val overdueDays: Int,
+    val contractMode: String
+)
+
+object BadDebtRegistryEngine {
+    const val AUTO_MACET_OVERDUE_DAYS = 90
+
+    /**
+     * Strictly enforces that ONLY Super User Utama (`saputragadel@gmail.com`) acting as SUPER_USER
+     * is permitted to delete (or edit) shared bad-debt customer records.
+     */
+    fun canDeleteRecord(
+        actorGoogleEmail: String?,
+        actorRole: WorkspaceRole
+    ): Boolean {
+        return actorRole == WorkspaceRole.SUPER_USER &&
+            StaffAuthConstants.isMasterGoogleAccount(actorGoogleEmail)
+    }
+
+    fun computeOverdueDays(
+        credit: CreditContract,
+        nowMillis: Long = System.currentTimeMillis()
+    ): Int {
+        if (credit.statusEnum() != CreditStatus.ACTIVE) return 0
+        if (credit.remainingBalance <= 0L || credit.nextDueDateMillis <= 0L) return 0
+        val diff = nowMillis - credit.nextDueDateMillis
+        if (diff <= 0L) return 0
+        return (diff / StaffAuthConstants.MILLIS_PER_DAY).toInt()
+    }
+
+    fun isAutoOverdueMacet(
+        credit: CreditContract,
+        nowMillis: Long = System.currentTimeMillis()
+    ): Boolean = computeOverdueDays(credit, nowMillis) > AUTO_MACET_OVERDUE_DAYS
+
+    /**
+     * Finds a matching record in [records] using strong identity keys first (normalized 16-digit NIK
+     * or normalized phone number). Never false-matches two distinct people who happen to share a name
+     * when their NIK or phone numbers differ.
+     */
+    fun findMatch(
+        records: List<SharedBadDebtCustomer>,
+        customerName: String = "",
+        ktpNumber: String = "",
+        phone: String = ""
+    ): SharedBadDebtCustomer? {
+        if (records.isEmpty()) return null
+        val targetNik = CustomerIdentityValidator.normalizeNik(ktpNumber)
+        val targetPhone = CustomerIdentityValidator.normalizePhone(phone)
+        val targetName = CustomerIdentityValidator.normalizeName(customerName)
+
+        if (targetNik.length >= 8) {
+            records.firstOrNull { rec ->
+                val recNik = rec.ktpNormalized.ifBlank { CustomerIdentityValidator.normalizeNik(rec.ktpNumber) }
+                recNik.length >= 8 && recNik == targetNik
+            }?.let { return it }
+        }
+
+        if (targetPhone.length >= 8) {
+            records.firstOrNull { rec ->
+                val recPhone = rec.phoneNormalized.ifBlank { CustomerIdentityValidator.normalizePhone(rec.phone) }
+                recPhone.length >= 8 && recPhone == targetPhone
+            }?.let { return it }
+        }
+
+        // Only match by exact normalized name if BOTH sides lack NIK and phone identifiers
+        if (targetNik.isEmpty() && targetPhone.isEmpty() && targetName.length >= 3) {
+            records.firstOrNull { rec ->
+                val recNik = rec.ktpNormalized.ifBlank { CustomerIdentityValidator.normalizeNik(rec.ktpNumber) }
+                val recPhone = rec.phoneNormalized.ifBlank { CustomerIdentityValidator.normalizePhone(rec.phone) }
+                recNik.isEmpty() && recPhone.isEmpty() &&
+                    CustomerIdentityValidator.normalizeName(rec.customerName) == targetName
+            }?.let { return it }
+        }
+        return null
+    }
+
+    /**
+     * Detects active local contracts overdue > 90 days that have not yet been published
+     * to the global shared bad-debt list, deduplicated per customer.
+     */
+    fun detectUnreportedAutoOverdueCandidates(
+        credits: List<CreditContract>,
+        customers: List<Customer>,
+        sharedRecords: List<SharedBadDebtCustomer>,
+        nowMillis: Long = System.currentTimeMillis()
+    ): List<AutoOverdueBadDebtCandidate> {
+        if (credits.isEmpty()) return emptyList()
+        val customersById = customers.associateBy { it.id }
+        val seenKeys = HashSet<String>()
+        val results = ArrayList<AutoOverdueBadDebtCandidate>()
+        credits
+            .asSequence()
+            .filter { isAutoOverdueMacet(it, nowMillis) }
+            .sortedByDescending { computeOverdueDays(it, nowMillis) }
+            .forEach { credit ->
+                val customer = customersById[credit.customerId]
+                val ktp = credit.customerKtpNumber.ifBlank { customer?.ktpNumber.orEmpty() }
+                val phone = credit.customerPhone.ifBlank { customer?.phone.orEmpty() }
+                val name = credit.customerName.ifBlank { customer?.name.orEmpty() }
+                val alreadyGlobal = findMatch(
+                    records = sharedRecords,
+                    customerName = name,
+                    ktpNumber = ktp,
+                    phone = phone
+                ) != null
+                if (!alreadyGlobal) {
+                    val dedupKey = CustomerIdentityValidator.normalizeNik(ktp).takeIf { it.length >= 8 }
+                        ?: CustomerIdentityValidator.normalizePhone(phone).takeIf { it.length >= 8 }
+                        ?: credit.customerId.ifBlank { credit.id }
+                    if (seenKeys.add(dedupKey)) {
+                        results.add(
+                            AutoOverdueBadDebtCandidate(
+                                creditId = credit.id,
+                                customerId = credit.customerId,
+                                customerName = name,
+                                ktpNumber = ktp,
+                                phone = phone,
+                                address = customer?.address.orEmpty(),
+                                facePhotoBase64 = customer?.facePhotoBase64.orEmpty(),
+                                ktpPhotoBase64 = customer?.ktpPhotoBase64.orEmpty(),
+                                productOrLoanInfo = credit.productName,
+                                outstandingAmount = credit.remainingBalance,
+                                overdueDays = computeOverdueDays(credit, nowMillis),
+                                contractMode = credit.contractTypeEnum().name
+                            )
+                        )
+                    }
+                }
+            }
+        return results
+    }
+}
+

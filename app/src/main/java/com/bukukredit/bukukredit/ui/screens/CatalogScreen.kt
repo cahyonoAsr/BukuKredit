@@ -93,6 +93,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.bukukredit.bukukredit.data.model.AppOperatingMode
+import com.bukukredit.bukukredit.data.model.BadDebtRegistryEngine
 import com.bukukredit.bukukredit.data.model.CreditContract
 import com.bukukredit.bukukredit.data.model.CreditStatus
 import com.bukukredit.bukukredit.data.model.Customer
@@ -104,6 +105,7 @@ import com.bukukredit.bukukredit.data.model.ProductItem
 import com.bukukredit.bukukredit.data.model.RegionCatalog
 import com.bukukredit.bukukredit.data.model.RegionItem
 import com.bukukredit.bukukredit.data.model.RegisteredIdentityEntry
+import com.bukukredit.bukukredit.data.model.SharedBadDebtCustomer
 import com.bukukredit.bukukredit.data.model.WorkspaceRole
 import com.bukukredit.bukukredit.data.preferences.CalculatorRatePreferences
 import com.bukukredit.bukukredit.service.AppIntelligenceGuardian
@@ -159,7 +161,8 @@ fun CatalogScreen(
     ) -> Unit,
     onDeleteProduct: (String) -> Unit,
     onStartCreditForCustomer: (Customer) -> Unit,
-    onStartCreditForProduct: (ProductItem) -> Unit
+    onStartCreditForProduct: (ProductItem) -> Unit,
+    onReportCustomerBadDebt: ((Customer) -> Unit)? = null
 ) {
     val isHutangMode = data.appMode == AppOperatingMode.HUTANG_PIUTANG
     var selectedTab by remember { mutableIntStateOf(0) } // 0 = Pelanggan/Debitur, 1 = Barang/Paket Pinjaman
@@ -290,8 +293,11 @@ fun CatalogScreen(
                 .padding(innerPadding),
             topHeader = {
                 Text(
-                    text = if (isHutangMode) "Debitur & Paket Pinjaman" else "Pelanggan & Katalog Barang",
-                    style = MaterialTheme.typography.headlineSmall
+                    text = if (isHutangMode) "Debitur & Pinjaman" else "Pelanggan & Barang",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
         ) {
@@ -472,18 +478,33 @@ fun CatalogScreen(
         val customerCredits = remember(data.credits, latest.id) {
             data.credits.filter { it.customerId == latest.id }
         }
+        val matchedGlobalBadDebt = remember(data.sharedBadDebtCustomers, latest.id, latest.ktpNumber, latest.phone, latest.name) {
+            BadDebtRegistryEngine.findMatch(
+                records = data.sharedBadDebtCustomers,
+                customerName = latest.name,
+                ktpNumber = latest.ktpNumber,
+                phone = latest.phone
+            )
+        }
         CustomerDetailDialog(
             customer = latest,
             isHutangMode = isHutangMode,
             ownerLabel = ownerLabel,
             availableRegions = data.availableRegions,
             customerCredits = customerCredits,
+            matchedGlobalBadDebt = matchedGlobalBadDebt,
             canEdit = canEditCustomer,
             canDelete = canDelete,
             canCreateCredit = canCreateCredit,
             onStartCredit = {
                 customerDetailTarget = null
                 onStartCreditForCustomer(latest)
+            },
+            onReportBadDebt = onReportCustomerBadDebt?.let { reporter ->
+                {
+                    customerDetailTarget = null
+                    reporter(latest)
+                }
             },
             onEdit = {
                 customerDetailTarget = null
@@ -1026,10 +1047,12 @@ private fun CustomerDetailDialog(
     ownerLabel: String?,
     availableRegions: List<RegionItem>,
     customerCredits: List<CreditContract>,
+    matchedGlobalBadDebt: SharedBadDebtCustomer? = null,
     canEdit: Boolean,
     canDelete: Boolean,
     canCreateCredit: Boolean,
     onStartCredit: () -> Unit,
+    onReportBadDebt: (() -> Unit)? = null,
     onEdit: () -> Unit,
     onRequestDelete: () -> Unit,
     onDismiss: () -> Unit
@@ -1398,6 +1421,51 @@ private fun CustomerDetailDialog(
                             )
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(if (isHutangMode) "Catat Hutang Baru" else "Buat Cicilan Baru")
+                        }
+                    }
+
+                    if (matchedGlobalBadDebt != null) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.errorContainer,
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.error),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.WarningAmber,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.error,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Text(
+                                    text = "TERDAFTAR PELANGGAN MACET GLOBAL (${matchedGlobalBadDebt.reportedByStoreName.ifBlank { matchedGlobalBadDebt.reportedByName }})",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onErrorContainer
+                                )
+                            }
+                        }
+                    } else if (onReportBadDebt != null) {
+                        OutlinedButton(
+                            onClick = onReportBadDebt,
+                            shape = MaterialTheme.shapes.small,
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                contentColor = MaterialTheme.colorScheme.error
+                            ),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.65f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(46.dp)
+                                .testTag("customer_detail_report_macet_button")
+                        ) {
+                            Icon(Icons.Rounded.WarningAmber, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Laporkan Pelanggan Macet Global")
                         }
                     }
 

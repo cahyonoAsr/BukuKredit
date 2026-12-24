@@ -183,6 +183,7 @@ import com.bukukredit.bukukredit.ui.components.TopNavigationMenuOverlay
 import com.bukukredit.bukukredit.ui.components.WorkspaceLoadingSkeleton
 import com.bukukredit.bukukredit.ui.screens.AppUpdatePromptDialog
 import com.bukukredit.bukukredit.ui.screens.AuthScreen
+import com.bukukredit.bukukredit.ui.screens.BadDebtCustomersModal
 import com.bukukredit.bukukredit.ui.screens.CatalogScreen
 import com.bukukredit.bukukredit.ui.screens.CreditAgreementHelper
 import com.bukukredit.bukukredit.ui.screens.CreditCalculatorSheet
@@ -216,7 +217,9 @@ import com.bukukredit.bukukredit.ui.theme.AppNavTabKey
 import com.bukukredit.bukukredit.ui.theme.BukuKreditTheme
 import com.bukukredit.bukukredit.ui.theme.CrystalBackdropState
 import com.bukukredit.bukukredit.ui.theme.DisplayRefreshCoordinator
+import com.bukukredit.bukukredit.ui.theme.LocalBadDebtCount
 import com.bukukredit.bukukredit.ui.theme.LocalCrystalBackdropState
+import com.bukukredit.bukukredit.ui.theme.LocalOpenBadDebtRegistry
 import com.bukukredit.bukukredit.ui.theme.LocalOpenTopNavigation
 import com.bukukredit.bukukredit.ui.theme.LocalScreenSecurityEnabled
 import com.bukukredit.bukukredit.ui.theme.SmoothKeepAliveTabHost
@@ -1066,6 +1069,8 @@ fun BukuKreditWorkspace(
     var regionDivisionInitialTab by remember { mutableStateOf(RegionDivisionTab.OVERVIEW) }
     var showTopNavMenu by remember { mutableStateOf(false) }
     var showSoundSettingsModal by remember { mutableStateOf(false) }
+    var showBadDebtRegistryModal by remember { mutableStateOf(false) }
+    var badDebtPreselectedCustomer by remember { mutableStateOf<com.bukukredit.bukukredit.data.model.Customer?>(null) }
     var filterOverdueOnCredits by remember { mutableStateOf(false) }
 
     // Auto-submit pre-login 7-day Super User registration immediately after Google authentication
@@ -1917,7 +1922,13 @@ fun BukuKreditWorkspace(
                 LocalOpenTopNavigation provides {
                     playAppSound(SoundEvent.NAVIGATION)
                     showTopNavMenu = true
-                }
+                },
+                LocalOpenBadDebtRegistry provides {
+                    playAppSound(SoundEvent.NAVIGATION)
+                    badDebtPreselectedCustomer = null
+                    showBadDebtRegistryModal = true
+                },
+                LocalBadDebtCount provides (activeWorkspaceData?.totalBadDebtBadgeCount ?: 0)
             ) {
             Box(modifier = Modifier.fillMaxSize()) {
                 Row(modifier = Modifier.fillMaxSize()) {
@@ -2346,6 +2357,10 @@ fun BukuKreditWorkspace(
                                                 preselectedProductId = product.id
                                                 openNewCreditOnCredits = true
                                                 currentTab = AppTab.CREDITS
+                                            },
+                                            onReportCustomerBadDebt = { customer ->
+                                                badDebtPreselectedCustomer = customer
+                                                showBadDebtRegistryModal = true
                                             }
                                         )
 
@@ -2643,11 +2658,7 @@ fun BukuKreditWorkspace(
                 val activeCreditsCountForMenu = remember(topNavData?.credits) {
                     topNavData?.credits?.count { it.statusEnum() == CreditStatus.ACTIVE } ?: 0
                 }
-                val overdueCustomersCountForMenu = remember(topNavData?.credits) {
-                    topNavData?.credits?.count {
-                        it.statusEnum() == CreditStatus.ACTIVE && it.dueUrgency() == DueUrgency.OVERDUE
-                    } ?: 0
-                }
+                val overdueCustomersCountForMenu = topNavData?.totalBadDebtBadgeCount ?: 0
                 val isDarkModeSelected = appearance.themeMode == AppThemeMode.DARK ||
                     appearance.themeMode == AppThemeMode.GLASS_DARK ||
                     appearance.themeMode == AppThemeMode.AMOLED ||
@@ -2676,8 +2687,8 @@ fun BukuKreditWorkspace(
                         AppTab.entries.firstOrNull { it.name == tabId }?.let(::selectTab)
                     },
                     onOpenOverdueCustomers = {
-                        filterOverdueOnCredits = true
-                        selectTab(AppTab.CREDITS)
+                        badDebtPreselectedCustomer = null
+                        showBadDebtRegistryModal = true
                     },
                     onOpenCalculator = {
                         if (topNavData?.permissions?.canUseCalculator == true) {
@@ -2746,6 +2757,44 @@ fun BukuKreditWorkspace(
                             }
                         },
                         onDismiss = { showSoundSettingsModal = false }
+                    )
+                }
+
+                if (showBadDebtRegistryModal && topNavData != null) {
+                    BadDebtCustomersModal(
+                        records = topNavData.sharedBadDebtCustomers,
+                        unreportedAutoOverdue = topNavData.unreportedAutoOverdueMacet,
+                        workspaceCustomers = topNavData.customers,
+                        workspaceCredits = topNavData.credits,
+                        activeAppMode = activeAppMode,
+                        canDelete = topNavData.canDeleteSharedBadDebt,
+                        isMutating = isMutating,
+                        preselectedCustomerForReport = badDebtPreselectedCustomer,
+                        onReportBadDebt = { name, ktp, phone, address, faceB64, ktpB64, product, amount, overdueDays, reason, sourceType, mode, onDone ->
+                            viewModel.reportSharedBadDebtCustomer(
+                                customerName = name,
+                                ktpNumber = ktp,
+                                phone = phone,
+                                address = address,
+                                facePhotoBase64 = faceB64,
+                                ktpPhotoBase64 = ktpB64,
+                                productOrLoanInfo = product,
+                                outstandingAmount = amount,
+                                overdueDays = overdueDays,
+                                reason = reason,
+                                sourceType = sourceType,
+                                contractMode = mode
+                            ) { ok, _ ->
+                                onDone(ok)
+                            }
+                        },
+                        onDeleteBadDebt = { recordId, custName ->
+                            viewModel.deleteSharedBadDebtCustomer(recordId, custName)
+                        },
+                        onDismiss = {
+                            showBadDebtRegistryModal = false
+                            badDebtPreselectedCustomer = null
+                        }
                     )
                 }
 

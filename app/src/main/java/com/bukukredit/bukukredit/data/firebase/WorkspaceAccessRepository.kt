@@ -2,8 +2,10 @@ package com.bukukredit.bukukredit.data.firebase
 
 import com.bukukredit.bukukredit.data.model.AppUpdateRelease
 import com.bukukredit.bukukredit.data.model.ChatMediaType
+import com.bukukredit.bukukredit.data.model.CustomerIdentityValidator
 import com.bukukredit.bukukredit.data.model.InviteStatus
 import com.bukukredit.bukukredit.data.model.JoinedWorkspace
+import com.bukukredit.bukukredit.data.model.SharedBadDebtCustomer
 import com.bukukredit.bukukredit.data.model.StaffAllowedAppMode
 import com.bukukredit.bukukredit.data.model.StaffAuthConstants
 import com.bukukredit.bukukredit.data.model.SuperUserBillingConfig
@@ -2207,6 +2209,199 @@ class WorkspaceAccessRepository(
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
+    }
+
+    // --- Global Shared Bad-Debt Customers (Pelanggan Macet Bersama) ---
+    // Readable by ALL signed-in Super Users, Users, and Kolektors across all workspaces.
+    // Reportable (create) by any signed-in Super User, User, or Kolektor.
+    // Deletable STRICTLY ONLY by Super User Utama (saputragadel@gmail.com).
+
+    fun observeSharedBadDebtCustomers(): Flow<List<SharedBadDebtCustomer>> = flow {
+        val uid = requireSignedInUid()
+        val path = "sharedBadDebtCustomers"
+        val colRef = db.collection("sharedBadDebtCustomers")
+        emitAll(
+            colRef.snapshots()
+                .map { snap ->
+                    snap.toObjects(
+                        SharedBadDebtCustomer::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    ).sortedByDescending { it.effectiveReportedAtMillis() }
+                }
+                .catchListWithLocalFallback(
+                    uid = uid,
+                    path = path,
+                    query = colRef,
+                    modelClass = SharedBadDebtCustomer::class.java,
+                    postProcess = { list -> list.sortedByDescending { it.effectiveReportedAtMillis() } }
+                )
+        )
+    }
+
+    suspend fun reportSharedBadDebtCustomer(
+        customerName: String,
+        ktpNumber: String,
+        phone: String,
+        address: String,
+        facePhotoBase64: String,
+        ktpPhotoBase64: String,
+        productOrLoanInfo: String,
+        outstandingAmount: Long,
+        overdueDays: Int,
+        reason: String,
+        sourceType: String,
+        contractMode: String,
+        reportedByName: String,
+        reportedByRole: WorkspaceRole,
+        reportedByStoreName: String
+    ): Result<String> {
+        val path = "sharedBadDebtCustomers"
+        return try {
+            val uid = requireSignedInUid()
+            val selfEmail = currentEmailNormalized().take(120)
+            val cleanName = customerName.trim().take(80)
+            require(cleanName.isNotEmpty()) { "Nama pelanggan macet wajib diisi." }
+            val cleanKtp = ktpNumber.trim().take(32)
+            val normalizedKtp = CustomerIdentityValidator.normalizeNik(cleanKtp).take(32)
+            val cleanPhone = phone.trim().take(30)
+            val normalizedPhone = CustomerIdentityValidator.normalizePhone(cleanPhone).take(30)
+            val cleanAddress = address.trim().take(240)
+            val cleanFace = facePhotoBase64.trim().takeIf { it.length <= 180_000 }.orEmpty()
+            val cleanKtpPhoto = ktpPhotoBase64.trim().takeIf { it.length <= 220_000 }.orEmpty()
+            val cleanProduct = productOrLoanInfo.trim().take(120)
+            val safeOutstanding = outstandingAmount.coerceIn(0L, 10_000_000_000L)
+            val safeOverdueDays = overdueDays.coerceIn(0, 36_500)
+            val cleanReason = reason.trim().take(500)
+            val safeSourceType = if (sourceType == "AUTO_OVERDUE_90D") "AUTO_OVERDUE_90D" else "MANUAL"
+            val safeContractMode = if (contractMode.equals("HUTANG", ignoreCase = true)) "HUTANG" else "KREDIT"
+            val cleanReporterName = reportedByName.trim().ifEmpty { selfEmail.substringBefore("@").ifBlank { "Petugas" } }.take(80)
+            val cleanStoreName = reportedByStoreName.trim().take(100)
+            val now = System.currentTimeMillis()
+            val docRef = db.collection("sharedBadDebtCustomers").document()
+            docRef.set(
+                mapOf(
+                    "customerName" to cleanName,
+                    "ktpNumber" to cleanKtp,
+                    "ktpNormalized" to normalizedKtp,
+                    "phone" to cleanPhone,
+                    "phoneNormalized" to normalizedPhone,
+                    "address" to cleanAddress,
+                    "facePhotoBase64" to cleanFace,
+                    "ktpPhotoBase64" to cleanKtpPhoto,
+                    "productOrLoanInfo" to cleanProduct,
+                    "outstandingAmount" to safeOutstanding,
+                    "overdueDays" to safeOverdueDays,
+                    "reason" to cleanReason,
+                    "sourceType" to safeSourceType,
+                    "contractMode" to safeContractMode,
+                    "reportedByUid" to uid,
+                    "reportedByEmail" to selfEmail,
+                    "reportedByName" to cleanReporterName,
+                    "reportedByRole" to reportedByRole.name,
+                    "reportedByStoreName" to cleanStoreName,
+                    "reportedAtMillis" to now,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(docRef.id)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteSharedBadDebtCustomer(recordId: String): Result<Unit> {
+        val path = "sharedBadDebtCustomers/$recordId"
+        return try {
+            requireSignedInUid()
+            val selfEmail = currentEmailNormalized()
+            require(StaffAuthConstants.isMasterGoogleAccount(selfEmail)) {
+                "Hanya Super User Utama (${StaffAuthConstants.SUPER_USER_ID}) yang dapat menghapus data pelanggan macet."
+            }
+            require(recordId.isNotBlank()) { "ID data pelanggan macet tidak valid." }
+            db.collection("sharedBadDebtCustomers").document(recordId).delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Silently ensures the signed-in operator's `/authorizedOperators/{uid}` record exists and
+     * stays synchronized with their unforgeable proof (`MASTER`, `LICENSE`, or `MEMBER`) so they
+     * pass strict Firestore Security Rules on `sharedBadDebtCustomers` and `superUserChats`.
+     */
+    suspend fun ensureAuthorizedOperatorRegistration(
+        workspaceId: String,
+        googleWorkspaceRole: WorkspaceRole,
+        ownLicense: SuperUserLicense?
+    ): Result<Unit> {
+        return try {
+            val uid = requireSignedInUid()
+            val selfEmail = currentEmailNormalized().take(120)
+            if (selfEmail.isBlank()) return Result.success(Unit)
+
+            val resolvedProof: Triple<String, String, WorkspaceRole> = when {
+                StaffAuthConstants.isMasterGoogleAccount(selfEmail) ->
+                    Triple("MASTER", uid, WorkspaceRole.SUPER_USER)
+                ownLicense != null && ownLicense.isUsable() ->
+                    Triple("LICENSE", StaffAuthConstants.licenseDocumentIdForEmail(selfEmail), WorkspaceRole.SUPER_USER)
+                workspaceId.isNotBlank() && workspaceId != uid ->
+                    Triple("MEMBER", workspaceId, googleWorkspaceRole)
+                else -> return Result.success(Unit)
+            }
+
+            val (proofType, proofId, resolvedRole) = resolvedProof
+            val docRef = db.collection("authorizedOperators").document(uid)
+            val snap = runCatching { docRef.get().await() }.getOrNull()
+            if (snap != null && snap.exists()) {
+                val existingActive = snap.getBoolean("active") ?: false
+                if (!existingActive && !StaffAuthConstants.isMasterGoogleAccount(selfEmail)) {
+                    return Result.success(Unit)
+                }
+                val sameProof = snap.getString("proofType") == proofType &&
+                    snap.getString("proofId") == proofId &&
+                    snap.getString("role") == resolvedRole.name &&
+                    existingActive
+                if (sameProof) return Result.success(Unit)
+
+                val updateFields = mutableMapOf<String, Any>(
+                    "role" to resolvedRole.name,
+                    "proofType" to proofType,
+                    "proofId" to proofId,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                if (StaffAuthConstants.isMasterGoogleAccount(selfEmail) && !existingActive) {
+                    updateFields["active"] = true
+                }
+                docRef.update(updateFields).await()
+            } else {
+                docRef.set(
+                    mapOf(
+                        "uid" to uid,
+                        "email" to selfEmail,
+                        "role" to resolvedRole.name,
+                        "proofType" to proofType,
+                        "proofId" to proofId,
+                        "active" to true,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // Non-blocking best-effort sync (e.g., offline or trial user awaiting license)
             Result.failure(e)
         }
     }

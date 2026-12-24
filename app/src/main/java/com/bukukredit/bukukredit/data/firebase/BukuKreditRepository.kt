@@ -451,12 +451,17 @@ class BukuKreditRepository(
             null
         }
 
+        var fallbackToPublicStoreConfig = false
         docRef.snapshots(MetadataChanges.INCLUDE)
             .catch { error ->
                 val firestoreError = generateSequence(error) { it.cause }
                     .filterIsInstance<FirebaseFirestoreException>()
                     .firstOrNull()
                 if (firestoreError == null && error is CancellationException) throw error
+                if (firestoreError?.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) {
+                    fallbackToPublicStoreConfig = true
+                    return@catch
+                }
                 if (com.bukukredit.bukukredit.service.OfflineAiConnectivity.isQuotaExhaustedError(error)) {
                     manualOfflineEnabled = true
                     com.bukukredit.bukukredit.service.OfflineAiConnectivity.onFirestoreQuotaExhausted(db)
@@ -502,6 +507,47 @@ class BukuKreditRepository(
                     send(parsed)
                 }
             }
+
+        if (fallbackToPublicStoreConfig) {
+            val publicConfigRef = db.collection("users").document(workspaceId)
+                .collection("storeConfig").document("public")
+            publicConfigRef.snapshots(MetadataChanges.INCLUDE)
+                .catch {
+                    if (!hasEmitted) {
+                        hasEmitted = true
+                        safetyFallbackJob?.cancel()
+                        send(lastEmitted)
+                    }
+                }
+                .collect { cfgSnap ->
+                    val cfgProfile = if (cfgSnap.exists()) {
+                        UserProfile(
+                            id = workspaceId,
+                            userId = workspaceId,
+                            storeName = cfgSnap.getString("storeName").orEmpty().ifBlank { "Usaha Kredit Saya" },
+                            storePhone = cfgSnap.getString("storePhone").orEmpty(),
+                            storeAddress = cfgSnap.getString("storeAddress").orEmpty(),
+                            storeLogoBase64 = cfgSnap.getString("storeLogoBase64").orEmpty(),
+                            receiptFooterNote = cfgSnap.getString("receiptFooterNote").orEmpty()
+                                .ifBlank { "Simpan kwitansi ini sebagai bukti sah" },
+                            agreementTemplate = cfgSnap.getString("agreementTemplate").orEmpty(),
+                            defaultRegionCodeForNewData = cfgSnap.getString("defaultRegionCodeForNewData").orEmpty(),
+                            kolektorFollowsParentRegion = cfgSnap.getBoolean("kolektorFollowsParentRegion") ?: true,
+                            allowSharedUnassignedProducts = cfgSnap.getBoolean("allowSharedUnassignedProducts") ?: false,
+                            strictRegionIsolation = cfgSnap.getBoolean("strictRegionIsolation") ?: true
+                        )
+                    } else null
+                    safetyFallbackJob?.cancel()
+                    if (cfgProfile != null) {
+                        LocalFirstDeltaSyncEngine.putCachedProfile(workspaceId, cfgProfile)
+                    }
+                    if (!hasEmitted || cfgProfile != lastEmitted) {
+                        hasEmitted = true
+                        lastEmitted = cfgProfile
+                        send(cfgProfile)
+                    }
+                }
+        }
     }
 
     fun observeStaffAccounts(workspaceId: String): Flow<List<StaffAccount>> = flow {
@@ -796,6 +842,41 @@ class BukuKreditRepository(
                 updates["defaultWitness2SignatureBase64"] = defaultWitness2SignatureBase64.take(120_000)
             }
             db.collection("users").document(workspaceId).update(updates).awaitOfflineSafe()
+            // Best-effort sync of non-sensitive store metadata for non-Super-User workspace members
+            runCatching {
+                val publicRef = db.collection("users").document(workspaceId)
+                    .collection("storeConfig").document("public")
+                val existingPublic = publicRef.get().await()
+                if (existingPublic.exists()) {
+                    val pubUpdates = mutableMapOf<String, Any>(
+                        "storeName" to cleanName,
+                        "storePhone" to storePhone.trim().take(30),
+                        "storeAddress" to storeAddress.trim().take(200),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                    if (storeLogoBase64 != null) pubUpdates["storeLogoBase64"] = storeLogoBase64.take(220_000)
+                    if (receiptFooterNote != null) pubUpdates["receiptFooterNote"] = receiptFooterNote.trim().take(200)
+                    publicRef.update(pubUpdates).awaitOfflineSafe()
+                } else {
+                    publicRef.set(
+                        mapOf(
+                            "userId" to workspaceId,
+                            "storeName" to cleanName,
+                            "storePhone" to storePhone.trim().take(30),
+                            "storeAddress" to storeAddress.trim().take(200),
+                            "storeLogoBase64" to storeLogoBase64.orEmpty().take(220_000),
+                            "receiptFooterNote" to (receiptFooterNote?.trim()?.take(200) ?: "Simpan kwitansi ini sebagai bukti sah"),
+                            "agreementTemplate" to "",
+                            "defaultRegionCodeForNewData" to "",
+                            "kolektorFollowsParentRegion" to true,
+                            "allowSharedUnassignedProducts" to false,
+                            "strictRegionIsolation" to true,
+                            "createdAt" to FieldValue.serverTimestamp(),
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    ).awaitOfflineSafe()
+                }
+            }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e

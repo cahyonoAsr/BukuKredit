@@ -1,6 +1,6 @@
-# Test Plan Lengkap — Aplikasi BukuKredit v2.38.0
+# Test Plan Lengkap — Aplikasi BukuKredit v2.39.0
 
-Dokumen rencana pengujian otomatis & manual (Positive, Negative, dan Edge Cases) untuk seluruh modul utama aplikasi **BukuKredit v2.38.0 (Build 49)**.
+Dokumen rencana pengujian otomatis & manual (Positive, Negative, dan Edge Cases) untuk seluruh modul utama aplikasi **BukuKredit v2.39.0 (Build 50)**.
 
 ---
 
@@ -17,22 +17,24 @@ Dokumen rencana pengujian otomatis & manual (Positive, Negative, dan Edge Cases)
 
 ---
 
-## Modul 2: Isolasi Multi-Tenant (RBAC), Pelanggan, Barang & Transaksi Kredit / Hutang Piutang
+## Modul 2: Pelanggan Macet Global (Lintas Akun), Isolasi Multi-Tenant (RBAC), Pelanggan, Barang & Transaksi
 
 | ID Tes | Nama Fitur | Prasyarat | Langkah Pengujian | Data Uji | Hasil yang Diharapkan (Expected Result) |
 |---|---|---|---|---|---|
+| TC-MACET-001 | Visibilitas & Pelaporan Pelanggan Macet Global Lintas Akun (Positive) | Akun Super User cabang, User, dan Kolektor masuk | 1. Ketuk tombol `▲ Macet (N)` di kanan atas (atau `Pelanggan Macet` di Navigasi Atas).<br>2. Laporkan pelanggan macet (dari data pelanggan atau input manual).<br>3. Cek dari akun Super User lain, User, dan Kolektor. | Koleksi global `sharedBadDebtCustomers`, nama/NIK/HP/foto/alasan | Laporan tersimpan ke koleksi global dan langsung terlihat real-time oleh seluruh Super User, User, dan Kolektor lainnya. |
+| TC-MACET-002 | Pembatasan Hapus Khusus Super User Utama (Negative/Security) | Terdapat data di `sharedBadDebtCustomers` | 1. Buka detail Pelanggan Macet sebagai Super User non-Master, User, dan Kolektor.<br>2. Uji `BadDebtRegistryEngine.canDeleteRecord(...)` dan aturan Firestore `delete`/`update`.<br>3. Ulangi sebagai Super User Utama (`saputragadel@gmail.com`). | Non-master vs `saputragadel@gmail.com` (`SUPER_USER` vs `USER`/`COLEKTOR`) | Tombol Hapus tidak tampil & API/Firestore Rules menolak keras semua akun selain Super User Utama (`saputragadel@gmail.com` peran `SUPER_USER`). |
+| TC-MACET-003 | Pencocokan NIK/HP, Anti-Salah-Sasaran & Peringatan Buat Kredit (Edge) | Pelanggan terdaftar di daftar macet global | 1. Pilih pelanggan dengan NIK bertanda hubung atau HP `+62` di `CreateCreditDialog`.<br>2. Uji pelanggan bernama sama dengan NIK & HP berbeda.<br>3. Uji batas auto-deteksi telat 90 hari vs 91 hari & kontrak lunas. | NIK `3201-1234 5678-0001`, HP `+62 812...`, telat 90 hr vs 91 hr | Banner merah `PERINGATAN: PELANGGAN MACET GLOBAL` muncul akurat; nama sama beda NIK/HP tidak terkena peringatan palsu; batas otomatis tepat `> 90` hari. |
 | TC-RBAC-001 | Isolasi Data Super User, User, & Kolektor (Positive/Edge) | Terdapat 2 User & 3 Kolektor dalam 1 workspace | 1. Filter data dengan peran `SUPER_USER`, `USER A`, `USER B`, dan `COLEKTOR A1`.<br>2. Uji `actorAccountId` kosong (fail-closed). | 4 pelanggan, 4 kontrak, 4 transaksi kas | Super User melihat semua; User A/B hanya melihat data & kolektornya; Kolektor hanya melihat tagihan tugasnya; ID kosong mengembalikan 0 data. |
-| TC-CUST-001 | Normalisasi KTP & Detail Kartu Pelanggan (Positive/Edge) | Berada di tab `Data` | 1. Masukkan NIK bertanda hubung & spasi.<br>2. Ketuk kartu pelanggan untuk melihat detail lengkap dengan tombol Edit & Hapus. | NIK: `3201-1234 5678 0001` | NIK dinormalisasi ke `3201123456780001`; tombol edit/hapus tampil rapi di detail pelanggan. |
-| TC-CRED-001 | Filter Pelanggan Macet & Pembayaran Cicilan (Positive) | Terdapat kontrak aktif jatuh tempo & terlewat | 1. Buka Navigasi Atas -> ketuk `Pelanggan Macet`.<br>2. Periksa filter tab Kredit.<br>3. Catat pembayaran cicilan terakhir. | Kontrak terlambat (> 0 hari) & angsuran terakhir | Tab Kredit otomatis menyaring kontrak jatuh tempo/terlambat; pembayaran terakhir mengubah status ke `LUNAS` dan memicu suara `LUNAS_FANFARE`. |
+| TC-CUST-001 | Normalisasi KTP & Detail Kartu Pelanggan (Positive/Edge) | Berada di tab `Data` | 1. Masukkan NIK bertanda hubung & spasi.<br>2. Ketuk kartu pelanggan untuk melihat detail lengkap dengan tombol Edit, Hapus, dan `Laporkan Pelanggan Macet Global`. | NIK: `3201-1234 5678 0001` | NIK dinormalisasi ke `3201123456780001`; tombol detail dan laporan macet tampil rapi. |
 | TC-MODE-001 | Beralih Mode Kredit <-> Hutang Piutang (Positive) | Berada di ruang kerja aktif | 1. Ubah mode ke `Hutang Piutang` lalu kembali ke `Kredit`.<br>2. Periksa label tab, struk, dan tala nada suara. | `AppOperatingMode.HUTANG_PIUTANG` <-> `KREDIT` | Label UI menyesuaikan (`Piutang`, `Debitur`) dan tala suara berbeda (`0.88f` vs `1.0f`) saat opsi pemisah nada aktif. |
 
 ---
 
-## Modul 3: Tampilan Kaca Kristal Nova Studio, Navigasi Atas, Latar Galeri & Penjajaran 1 mm
+## Modul 3: Tampilan Kaca Kristal Nova Studio, Navigasi Atas Kanan, Latar Galeri & Penjajaran 1 mm
 
 | ID Tes | Nama Fitur | Prasyarat | Langkah Pengujian | Data Uji | Hasil yang Diharapkan (Expected Result) |
 |---|---|---|---|---|---|
-| TC-UI-001 | Batas Atas Melayang & Navigasi Atas (Positive) | Berada di tab mana saja (Beranda..Akun) | 1. Periksa kapsul batas atas melayang kaca kristal.<br>2. Ketuk tombol menu hijau di kiri batas atas.<br>3. Cari `"Laporan"` di `Cari menu...` lalu klik. | Query `"Laporan"`, Light & Dark mode | Panel 3 kartu kaca Nova Studio terbuka, pencarian menyaring menu akurat, klik memindahkan tab dan menutup overlay. |
+| TC-UI-001 | Batas Atas Melayang, Tombol `Macet (N)` & Navigasi Atas Kanan Ikon Grid (Positive) | Berada di tab mana saja (Beranda..Akun) | 1. Periksa kapsul batas atas melayang: judul di kiri, pil merah muda `▲ Macet (N)` di kanan, dan tombol lingkaran ikon 4 kotak (`GridView`) di paling kanan.<br>2. Ketuk ikon 4 kotak kanan -> cari `"Laporan"` lalu klik. | Query `"Laporan"`, Light & Dark mode | Tombol Navigasi Atas berada di kanan paling ujung dengan ikon 4 kotak sesuai referensi; panel 3 kartu kaca terbuka dan menyaring menu akurat. |
 | TC-UI-002 | Mode Malam & Sembunyikan Navigasi Bawah (Positive) | Navigasi Atas terbuka | 1. Aktifkan sakelar `Mode Malam`.<br>2. Aktifkan sakelar `Sembunyikan Navigasi Bawah`.<br>3. Periksa dock bawah & ruang scroll bawah. | `themeMode = GLASS_DARK`, `hideBottomNavBar = true` | Tampilan berubah ke kaca kristal gelap, dock navigasi bawah hilang total, ruang scroll bawah penuh, dan Navigasi Atas tetap bisa diakses. |
 | TC-UI-003 | Ganti Latar Galeri Tajam Tanpa Blur + Auto-Tema (Positive) | Gambar tersedia di galeri perangkat | 1. Ketuk `Ganti Latar Belakang`.<br>2. Pilih foto dari galeri.<br>3. Inspeksi kejernihan latar vs kartu/popup/FAB/dock. | Foto galeri (warna zamrud / biru laut / gelap) | Latar belakang 100% tajam (tidak blur), hanya tombol melayang/popup/kartu/navigasi yang blur, dan warna aksen seluruh aplikasi otomatis mengikuti warna foto. |
 | TC-UI-004 | Kembali ke Default Tampilan (Positive/Edge) | Latar galeri kustom & `hideBottomNavBar = true` aktif | 1. Ketuk `Kembali ke Default Tampilan`.<br>2. Cek file latar kustom, palet, dan dock bawah. | `resetAppearanceToDefault()` | File latar kustom terhapus, latar kembali ke Nova Studio default, dock bawah tampil kembali, dan `blurBackdropEnabled` tetap `false`. |

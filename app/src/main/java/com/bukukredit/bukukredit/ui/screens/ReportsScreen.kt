@@ -407,8 +407,11 @@ fun ReportsScreen(
                 .padding(innerPadding),
             topHeader = {
                 Text(
-                    text = if (isHutangMode) "Laporan Arus Kas Hutang Piutang" else "Laporan Arus Kas",
-                    style = MaterialTheme.typography.headlineSmall
+                    text = if (isHutangMode) "Laporan Hutang" else "Laporan Arus Kas",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
         ) {

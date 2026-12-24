@@ -365,8 +365,11 @@ fun SettingsScreen(
         activeTabKey = "SETTINGS",
         topHeader = {
             Text(
-                text = "Pengaturan, Akun & Tampilan",
-                style = MaterialTheme.typography.headlineSmall
+                text = "Pengaturan & Akun",
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
         }
     ) {

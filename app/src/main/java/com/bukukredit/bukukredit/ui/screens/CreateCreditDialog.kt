@@ -68,6 +68,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.bukukredit.bukukredit.data.model.AppOperatingMode
+import com.bukukredit.bukukredit.data.model.BadDebtRegistryEngine
 import com.bukukredit.bukukredit.data.model.ContractType
 import com.bukukredit.bukukredit.data.model.CreditContract
 import com.bukukredit.bukukredit.data.model.Customer
@@ -77,6 +78,7 @@ import com.bukukredit.bukukredit.data.model.PaymentMethod
 import com.bukukredit.bukukredit.data.model.ProductItem
 import com.bukukredit.bukukredit.data.model.RegionCatalog
 import com.bukukredit.bukukredit.data.model.RegionItem
+import com.bukukredit.bukukredit.data.model.SharedBadDebtCustomer
 import com.bukukredit.bukukredit.data.model.StaffAccount
 import com.bukukredit.bukukredit.data.model.UserProfile
 import com.bukukredit.bukukredit.data.model.computeDefaultFinalDueDateMillis
@@ -96,6 +98,7 @@ fun CreateCreditDialog(
     existingCreditKtpSet: Set<String>,
     existingHutangKtpSet: Set<String> = emptySet(),
     existingCredits: List<CreditContract> = emptyList(),
+    sharedBadDebtCustomers: List<SharedBadDebtCustomer> = emptyList(),
     appMode: AppOperatingMode = AppOperatingMode.KREDIT,
     initialContractType: ContractType = ContractType.KREDIT,
     assignableCollectors: List<StaffAccount> = emptyList(),
@@ -656,6 +659,71 @@ fun CreateCreditDialog(
                         .fillMaxWidth()
                         .testTag("credit_ktp_input")
                 )
+
+                val matchedGlobalBadDebt = remember(
+                    sharedBadDebtCustomers,
+                    liveSelectedCustomer?.name,
+                    liveSelectedCustomer?.phone,
+                    customerKtpInput
+                ) {
+                    if (liveSelectedCustomer == null && customerKtpInput.length < 8) {
+                        null
+                    } else {
+                        BadDebtRegistryEngine.findMatch(
+                            records = sharedBadDebtCustomers,
+                            customerName = liveSelectedCustomer?.name.orEmpty(),
+                            ktpNumber = customerKtpInput.ifBlank { liveSelectedCustomer?.ktpNumber.orEmpty() },
+                            phone = liveSelectedCustomer?.phone.orEmpty()
+                        )
+                    }
+                }
+                if (matchedGlobalBadDebt != null) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.errorContainer,
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(1.2.dp, MaterialTheme.colorScheme.error),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("credit_global_macet_warning_banner")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(12.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = Alignment.Top
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Warning,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.size(22.dp)
+                            )
+                            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                Text(
+                                    text = "PERINGATAN: PELANGGAN MACET GLOBAL",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.error
+                                )
+                                Text(
+                                    text = buildString {
+                                        append("Terdaftar atas nama ${matchedGlobalBadDebt.customerName}")
+                                        if (matchedGlobalBadDebt.reportedByStoreName.isNotBlank()) {
+                                            append(" (Dilaporkan: ${matchedGlobalBadDebt.reportedByStoreName})")
+                                        }
+                                        if (matchedGlobalBadDebt.outstandingAmount > 0L) {
+                                            append(" • Tunggakan ${FormatUtils.formatRupiah(matchedGlobalBadDebt.outstandingAmount)}")
+                                        }
+                                        if (matchedGlobalBadDebt.reason.isNotBlank()) {
+                                            append("\nAlasan: ${matchedGlobalBadDebt.reason}")
+                                        }
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onErrorContainer
+                                )
+                            }
+                        }
+                    }
+                }
 
                 if (isKtpAlreadyUsed) {
                     val word = if (isHutang) "hutang" else "kredit"

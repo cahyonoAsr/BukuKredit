@@ -12,6 +12,8 @@ import com.bukukredit.bukukredit.data.firebase.SyncStatusInfo
 import com.bukukredit.bukukredit.data.firebase.WorkspaceAccessRepository
 import com.bukukredit.bukukredit.data.model.AppOperatingMode
 import com.bukukredit.bukukredit.data.model.AppUpdateRelease
+import com.bukukredit.bukukredit.data.model.AutoOverdueBadDebtCandidate
+import com.bukukredit.bukukredit.data.model.BadDebtRegistryEngine
 import com.bukukredit.bukukredit.data.model.CashDirection
 import com.bukukredit.bukukredit.data.model.CashflowEntry
 import com.bukukredit.bukukredit.data.model.ChatMediaType
@@ -21,6 +23,7 @@ import com.bukukredit.bukukredit.data.model.CreditStatus
 import com.bukukredit.bukukredit.data.model.Customer
 import com.bukukredit.bukukredit.data.model.CustomerIdentityValidator
 import com.bukukredit.bukukredit.data.model.RegisteredIdentityEntry
+import com.bukukredit.bukukredit.data.model.SharedBadDebtCustomer
 import com.bukukredit.bukukredit.data.model.DailyRemittance
 import com.bukukredit.bukukredit.data.model.DueUrgency
 import com.bukukredit.bukukredit.data.model.EffectivePermissions
@@ -184,10 +187,18 @@ data class LedgerWorkspaceData(
     val registeredLoginRole: WorkspaceRole = WorkspaceRole.SUPER_USER,
     val linkedStaffUsernameHint: String = "",
     val isLinkingGoogleInvite: Boolean = false,
-    val registeredIdentities: List<RegisteredIdentityEntry> = emptyList()
+    val registeredIdentities: List<RegisteredIdentityEntry> = emptyList(),
+    val sharedBadDebtCustomers: List<SharedBadDebtCustomer> = emptyList(),
+    val unreportedAutoOverdueMacet: List<AutoOverdueBadDebtCandidate> = emptyList()
 ) {
     val latestActiveAppUpdate: AppUpdateRelease?
         get() = appUpdateReleases.firstOrNull { it.active }
+
+    val totalBadDebtBadgeCount: Int
+        get() = sharedBadDebtCustomers.size + unreportedAutoOverdueMacet.size
+
+    val canDeleteSharedBadDebt: Boolean
+        get() = isMasterGoogleOwner && currentRole == WorkspaceRole.SUPER_USER
 }
 
 private data class LedgerCoreStreams(
@@ -218,6 +229,7 @@ private data class TeamMetaStreams(
     val allSuperUserRenewals: List<SuperUserRenewalRequest> = emptyList(),
     val ownSuperUserRenewals: List<SuperUserRenewalRequest> = emptyList(),
     val appUpdateReleases: List<AppUpdateRelease> = emptyList(),
+    val sharedBadDebtCustomers: List<SharedBadDebtCustomer> = emptyList(),
     val isOwnLicenseExpiredNow: Boolean = false
 )
 
@@ -324,9 +336,13 @@ class MainViewModel(
     private val allSuperUserRenewalsFlow = accessRepository.observeAllSuperUserRenewals(isMasterGoogleOwner).onStart { emit(emptyList()) }
     private val ownSuperUserRenewalsFlow = accessRepository.observeOwnSuperUserRenewals(currentUserId, isMasterGoogleOwner).onStart { emit(emptyList()) }
     private val appUpdateReleasesFlow = accessRepository.observeAppUpdateReleases().onStart { emit(emptyList()) }
+    private val sharedBadDebtCustomersFlow = accessRepository.observeSharedBadDebtCustomers().onStart { emit(emptyList()) }
 
     @Volatile
     private var lastObservedOnlineState: Boolean = networkMonitor.checkCurrentlyOnline()
+
+    @Volatile
+    private var lastSyncedOperatorProofKey: String = ""
 
     // Single shared ConnectivityManager callback (automatically released 5s after app backgrounds)
     private val onlineFlow: StateFlow<Boolean> = networkMonitor.observeOnlineState()
@@ -453,6 +469,22 @@ class MainViewModel(
                 ownSuperUserRequestsFlow,
                 _expiryRefreshTrigger
             ) { ownLic, ownReqs, _ ->
+                if (isMasterGoogleOwner || workspaceId != currentUserId || ownLic?.isUsable() == true) {
+                    val syncKey = "$workspaceId|${googleWorkspaceRole.name}|${ownLic?.id.orEmpty()}|${ownLic?.active == true}"
+                    if (lastSyncedOperatorProofKey != syncKey) {
+                        lastSyncedOperatorProofKey = syncKey
+                        viewModelScope.launch {
+                            val res = accessRepository.ensureAuthorizedOperatorRegistration(
+                                workspaceId = workspaceId,
+                                googleWorkspaceRole = googleWorkspaceRole,
+                                ownLicense = ownLic
+                            )
+                            if (res.isFailure) {
+                                lastSyncedOperatorProofKey = ""
+                            }
+                        }
+                    }
+                }
                 StaffAuthConstants.resolveEffectiveSuperUserLicense(
                     ownLicense = ownLic,
                     ownLatestRequest = ownReqs.firstOrNull()
@@ -533,6 +565,8 @@ class MainViewModel(
                 )
             }.combine(appUpdateReleasesFlow) { teamMeta, releases ->
                 teamMeta.copy(appUpdateReleases = releases)
+            }.combine(sharedBadDebtCustomersFlow) { teamMeta, badDebtList ->
+                teamMeta.copy(sharedBadDebtCustomers = badDebtList)
             }.distinctUntilChanged()
 
             val syncStatusFlow = combine(
@@ -1197,7 +1231,13 @@ class MainViewModel(
             registeredLoginRole = registeredLoginRole,
             linkedStaffUsernameHint = linkedStaffUsernameHint,
             isLinkingGoogleInvite = isLinkingGoogleInvite,
-            registeredIdentities = registeredIdentities
+            registeredIdentities = registeredIdentities,
+            sharedBadDebtCustomers = team.sharedBadDebtCustomers,
+            unreportedAutoOverdueMacet = BadDebtRegistryEngine.detectUnreportedAutoOverdueCandidates(
+                credits = scopedCredits,
+                customers = scopedCustomers,
+                sharedRecords = team.sharedBadDebtCustomers
+            )
         )
     }
 
@@ -5135,6 +5175,123 @@ class MainViewModel(
                 "Anti-screenshot seluruh aplikasi diaktifkan (FLAG_SECURE)"
             } else {
                 "Anti-screenshot kembali khusus halaman informasi kredit"
+            }
+        }
+    }
+
+    /**
+     * Reports a bad-debt customer to the global shared registry (`sharedBadDebtCustomers`)
+     * visible to ALL Super Users, Users, and Kolektors across all workspaces.
+     */
+    fun reportSharedBadDebtCustomer(
+        customerName: String,
+        ktpNumber: String,
+        phone: String,
+        address: String,
+        facePhotoBase64: String,
+        ktpPhotoBase64: String,
+        productOrLoanInfo: String,
+        outstandingAmount: Long,
+        overdueDays: Int,
+        reason: String,
+        sourceType: String = "MANUAL",
+        contractMode: String = currentAppMode().name,
+        onResult: (Boolean, String) -> Unit = { _, _ -> }
+    ) {
+        val cleanName = InputSanitizer.sanitizeText(customerName, maxLength = 80, allowNewlines = false)
+        if (cleanName.isBlank()) {
+            emitSound(SoundEvent.WARNING_ERROR)
+            val msg = "Nama pelanggan macet wajib diisi."
+            _snackbarMessage.value = msg
+            onResult(false, msg)
+            return
+        }
+        val data = currentSuccessData()
+        val reporterRole = data?.currentRole ?: currentRole()
+        val reporterName = currentActorDisplayName()
+        val reporterStore = data?.profile?.storeName?.takeIf { it.isNotBlank() } ?: "BukuKredit"
+
+        // Check duplicate in current global list by NIK or phone so users get clean feedback
+        val existingMatch = BadDebtRegistryEngine.findMatch(
+            records = data?.sharedBadDebtCustomers.orEmpty(),
+            customerName = cleanName,
+            ktpNumber = ktpNumber,
+            phone = phone
+        )
+        if (existingMatch != null && (ktpNumber.isNotBlank() || phone.isNotBlank())) {
+            emitSound(SoundEvent.WARNING_ERROR)
+            val msg = "Pelanggan \"${existingMatch.customerName}\" sudah terdaftar di Daftar Pelanggan Macet Global."
+            _snackbarMessage.value = msg
+            onResult(false, msg)
+            return
+        }
+
+        viewModelScope.launch {
+            _isMutating.value = true
+            val result = accessRepository.reportSharedBadDebtCustomer(
+                customerName = cleanName,
+                ktpNumber = InputSanitizer.sanitizeText(ktpNumber, maxLength = 32, allowNewlines = false),
+                phone = InputSanitizer.sanitizeText(phone, maxLength = 30, allowNewlines = false),
+                address = InputSanitizer.sanitizeText(address, maxLength = 240, allowNewlines = false),
+                facePhotoBase64 = facePhotoBase64,
+                ktpPhotoBase64 = ktpPhotoBase64,
+                productOrLoanInfo = InputSanitizer.sanitizeText(productOrLoanInfo, maxLength = 120, allowNewlines = false),
+                outstandingAmount = outstandingAmount.coerceAtLeast(0L),
+                overdueDays = overdueDays.coerceAtLeast(0),
+                reason = InputSanitizer.sanitizeText(reason, maxLength = 500, allowNewlines = true),
+                sourceType = sourceType,
+                contractMode = if (contractMode.contains("HUTANG", ignoreCase = true)) "HUTANG" else "KREDIT",
+                reportedByName = reporterName,
+                reportedByRole = reporterRole,
+                reportedByStoreName = reporterStore
+            )
+            _isMutating.value = false
+            result.onSuccess {
+                emitSound(SoundEvent.RECORD_SAVED)
+                val msg = "\"$cleanName\" berhasil dilaporkan ke Daftar Pelanggan Macet Global."
+                _snackbarMessage.value = msg
+                onResult(true, msg)
+            }.onFailure { err ->
+                emitSound(SoundEvent.WARNING_ERROR)
+                val msg = err.localizedMessage ?: "Gagal melaporkan pelanggan macet."
+                _snackbarMessage.value = msg
+                onResult(false, msg)
+            }
+        }
+    }
+
+    /**
+     * Deletes a record from the global shared bad-debt registry.
+     * STRICTLY permitted ONLY for Super User Utama (`saputragadel@gmail.com`) acting as SUPER_USER.
+     */
+    fun deleteSharedBadDebtCustomer(
+        recordId: String,
+        customerName: String = "",
+        onResult: (Boolean, String) -> Unit = { _, _ -> }
+    ) {
+        val data = currentSuccessData()
+        if (!BadDebtRegistryEngine.canDeleteRecord(currentUserEmail, data?.currentRole ?: currentRole())) {
+            emitSound(SoundEvent.WARNING_ERROR)
+            val msg = "Akses ditolak: hanya Super User Utama (${StaffAuthConstants.SUPER_USER_ID}) yang dapat menghapus data pelanggan macet."
+            _snackbarMessage.value = msg
+            onResult(false, msg)
+            return
+        }
+        viewModelScope.launch {
+            _isMutating.value = true
+            val result = accessRepository.deleteSharedBadDebtCustomer(recordId)
+            _isMutating.value = false
+            result.onSuccess {
+                emitSound(SoundEvent.RECORD_SAVED)
+                val label = customerName.ifBlank { "Data pelanggan macet" }
+                val msg = "\"$label\" dihapus dari Daftar Pelanggan Macet Global."
+                _snackbarMessage.value = msg
+                onResult(true, msg)
+            }.onFailure { err ->
+                emitSound(SoundEvent.WARNING_ERROR)
+                val msg = err.localizedMessage ?: "Gagal menghapus data pelanggan macet."
+                _snackbarMessage.value = msg
+                onResult(false, msg)
             }
         }
     }

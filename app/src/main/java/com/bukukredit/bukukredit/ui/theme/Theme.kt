@@ -38,6 +38,8 @@ val LocalBottomNavOverlayClearance = compositionLocalOf { 0.dp }
 val LocalTopCurvedBoundaryClearance = compositionLocalOf { 0.dp }
 val LocalFloatingTopHeaderClearance = compositionLocalOf { 0.dp }
 val LocalOpenTopNavigation = compositionLocalOf<(() -> Unit)?> { null }
+val LocalOpenBadDebtRegistry = compositionLocalOf<(() -> Unit)?> { null }
+val LocalBadDebtCount = compositionLocalOf { 0 }
 
 private fun hsvToColor(hue: Float, sat: Float, value: Float): Color {
     val wrappedHue = ((hue % 360f) + 360f) % 360f
