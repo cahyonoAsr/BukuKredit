@@ -170,6 +170,41 @@ internal fun sortCreditsAlphabetically(credits: List<CreditContract>): List<Cred
     }
 }
 
+internal fun isCreditPaidOff(credit: CreditContract): Boolean =
+    credit.statusEnum() == CreditStatus.PAID_OFF || credit.remainingBalance <= 0L
+
+internal fun filterCreditsByCategory(
+    credits: List<CreditContract>,
+    selectedFilter: CreditFilter,
+    query: String = "",
+    nowMillis: Long = System.currentTimeMillis()
+): List<CreditContract> {
+    val trimmedQuery = query.trim()
+    val matched = credits.filter { credit ->
+        val matchesQuery = trimmedQuery.isBlank() ||
+            credit.customerName.contains(trimmedQuery, ignoreCase = true) ||
+            credit.customerKtpNumber.contains(trimmedQuery, ignoreCase = true) ||
+            credit.productName.contains(trimmedQuery, ignoreCase = true)
+        val paidOff = isCreditPaidOff(credit)
+        val matchesFilter = when (selectedFilter) {
+            CreditFilter.ALL -> !paidOff
+            CreditFilter.DUE -> {
+                if (paidOff) false
+                else {
+                    val u = credit.dueUrgency(nowMillis)
+                    u == DueUrgency.OVERDUE || u == DueUrgency.DUE_TODAY || u == DueUrgency.DUE_SOON
+                }
+            }
+            CreditFilter.DAILY -> !paidOff && credit.frequencyEnum() == InstallmentFrequency.DAILY
+            CreditFilter.WEEKLY -> !paidOff && credit.frequencyEnum() == InstallmentFrequency.WEEKLY
+            CreditFilter.MONTHLY -> !paidOff && credit.frequencyEnum() == InstallmentFrequency.MONTHLY
+            CreditFilter.PAID_OFF -> paidOff
+        }
+        matchesQuery && matchesFilter
+    }
+    return sortCreditsAlphabetically(matched)
+}
+
 private const val CREDITS_UI_STATE_BUCKET = "credits_ui_state_v1"
 
 @Composable
@@ -295,43 +330,45 @@ fun CreditsScreen(
     var payDialogCredit by remember(initialPayCredit) { mutableStateOf(initialPayCredit) }
     var detailCredit by remember { mutableStateOf<CreditContract?>(null) }
 
+    val unpaidCount = remember(data.credits) {
+        data.credits.count { !isCreditPaidOff(it) }
+    }
     val dueCount = remember(data.credits) {
+        val now = System.currentTimeMillis()
         data.credits.count {
-            val u = it.dueUrgency()
-            u == DueUrgency.OVERDUE || u == DueUrgency.DUE_TODAY || u == DueUrgency.DUE_SOON
+            if (isCreditPaidOff(it)) false
+            else {
+                val u = it.dueUrgency(now)
+                u == DueUrgency.OVERDUE || u == DueUrgency.DUE_TODAY || u == DueUrgency.DUE_SOON
+            }
         }
     }
+    val dailyUnpaidCount = remember(data.credits) {
+        data.credits.count { !isCreditPaidOff(it) && it.frequencyEnum() == InstallmentFrequency.DAILY }
+    }
+    val weeklyUnpaidCount = remember(data.credits) {
+        data.credits.count { !isCreditPaidOff(it) && it.frequencyEnum() == InstallmentFrequency.WEEKLY }
+    }
+    val monthlyUnpaidCount = remember(data.credits) {
+        data.credits.count { !isCreditPaidOff(it) && it.frequencyEnum() == InstallmentFrequency.MONTHLY }
+    }
     val paidOffCount = remember(data.credits) {
-        data.credits.count { it.statusEnum() == CreditStatus.PAID_OFF }
+        data.credits.count { isCreditPaidOff(it) }
     }
 
     val filtered = remember(data.credits, debouncedQuery, selectedFilter) {
-        val matched = data.credits.filter { credit ->
-            val matchesQuery = debouncedQuery.isBlank() ||
-                credit.customerName.contains(debouncedQuery, ignoreCase = true) ||
-                credit.customerKtpNumber.contains(debouncedQuery, ignoreCase = true) ||
-                credit.productName.contains(debouncedQuery, ignoreCase = true)
-            val matchesFilter = when (selectedFilter) {
-                CreditFilter.ALL -> true
-                CreditFilter.DUE -> {
-                    val u = credit.dueUrgency()
-                    u == DueUrgency.OVERDUE || u == DueUrgency.DUE_TODAY || u == DueUrgency.DUE_SOON
-                }
-                CreditFilter.DAILY -> credit.frequencyEnum() == InstallmentFrequency.DAILY && credit.statusEnum() == CreditStatus.ACTIVE
-                CreditFilter.WEEKLY -> credit.frequencyEnum() == InstallmentFrequency.WEEKLY && credit.statusEnum() == CreditStatus.ACTIVE
-                CreditFilter.MONTHLY -> credit.frequencyEnum() == InstallmentFrequency.MONTHLY && credit.statusEnum() == CreditStatus.ACTIVE
-                CreditFilter.PAID_OFF -> credit.statusEnum() == CreditStatus.PAID_OFF
-            }
-            matchesQuery && matchesFilter
-        }
-        sortCreditsAlphabetically(matched)
+        filterCreditsByCategory(
+            credits = data.credits,
+            selectedFilter = selectedFilter,
+            query = debouncedQuery
+        )
     }
 
     val filteredRows = remember(filtered, data.ownerNamesByAccountId, data.currentRole) {
         val now = System.currentTimeMillis()
         filtered.map { credit ->
             val urgency = credit.dueUrgency(now)
-            val isPaidOff = credit.statusEnum() == CreditStatus.PAID_OFF
+            val isPaidOff = isCreditPaidOff(credit)
             val freqLabel = credit.frequencyEnum().labelId
             val stepUnit = if (credit.isHutang()) "angsuran" else "cicilan"
             val stepLabel = if (credit.isHutang()) "Angsuran" else "Cicilan"
@@ -528,10 +565,19 @@ fun CreditsScreen(
                                 )
                                 Spacer(modifier = Modifier.height(10.dp))
                                 Text(
-                                    text = if (data.credits.isEmpty()) {
-                                        if (isHutangMode) "Belum ada catatan hutang piutang" else "Belum ada kontrak kredit"
-                                    } else {
-                                        if (isHutangMode) "Tidak ada hutang piutang yang cocok" else "Tidak ada kredit yang cocok"
+                                    text = when {
+                                        data.credits.isEmpty() -> {
+                                            if (isHutangMode) "Belum ada catatan hutang piutang" else "Belum ada kontrak kredit"
+                                        }
+                                        debouncedQuery.isBlank() && selectedFilter == CreditFilter.ALL -> {
+                                            if (isHutangMode) "Semua hutang piutang sudah lunas" else "Semua kredit sudah lunas"
+                                        }
+                                        debouncedQuery.isBlank() && selectedFilter == CreditFilter.PAID_OFF -> {
+                                            if (isHutangMode) "Belum ada hutang piutang yang lunas" else "Belum ada kredit yang lunas"
+                                        }
+                                        else -> {
+                                            if (isHutangMode) "Tidak ada hutang piutang yang cocok" else "Tidak ada kredit yang cocok"
+                                        }
                                     },
                                     style = MaterialTheme.typography.titleMedium
                                 )
@@ -616,11 +662,11 @@ fun CreditsScreen(
                         extraFilterSlot = {
                             CreditFilterInlineDropdown(
                                 selectedFilter = selectedFilter,
-                                totalCount = data.credits.size,
+                                unpaidCount = unpaidCount,
                                 dueCount = dueCount,
-                                dailyCount = data.dailyActiveCount,
-                                weeklyCount = data.weeklyActiveCount,
-                                monthlyCount = data.monthlyActiveCount,
+                                dailyCount = dailyUnpaidCount,
+                                weeklyCount = weeklyUnpaidCount,
+                                monthlyCount = monthlyUnpaidCount,
                                 paidOffCount = paidOffCount,
                                 onSelectFilter = { selectedFilter = it }
                             )
@@ -1011,7 +1057,7 @@ private fun CreditContractCard(
 @Composable
 private fun CreditFilterInlineDropdown(
     selectedFilter: CreditFilter,
-    totalCount: Int,
+    unpaidCount: Int,
     dueCount: Int,
     dailyCount: Int,
     weeklyCount: Int,
@@ -1102,8 +1148,14 @@ private fun CreditFilterInlineDropdown(
                 modifier = Modifier.padding(bottom = 4.dp)
             )
             CreditFilter.entries.forEach { filter ->
+                if (filter == CreditFilter.PAID_OFF) {
+                    HorizontalDivider(
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
+                        modifier = Modifier.padding(vertical = 4.dp)
+                    )
+                }
                 val count = when (filter) {
-                    CreditFilter.ALL -> (totalCount - paidOffCount).coerceAtLeast(0)
+                    CreditFilter.ALL -> unpaidCount
                     CreditFilter.DUE -> dueCount
                     CreditFilter.DAILY -> dailyCount
                     CreditFilter.WEEKLY -> weeklyCount
