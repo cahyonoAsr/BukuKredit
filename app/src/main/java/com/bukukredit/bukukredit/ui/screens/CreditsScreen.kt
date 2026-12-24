@@ -52,13 +52,19 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -79,6 +85,7 @@ import com.bukukredit.bukukredit.data.model.RegionCatalog
 import com.bukukredit.bukukredit.data.model.RegionItem
 import com.bukukredit.bukukredit.data.model.WorkspaceRole
 import com.bukukredit.bukukredit.data.preferences.CalculatorRatePreferences
+import com.bukukredit.bukukredit.data.preferences.MmkvEngine
 import com.bukukredit.bukukredit.ui.LedgerWorkspaceData
 import com.bukukredit.bukukredit.ui.theme.Android17UpwardDrawerLayout
 import com.bukukredit.bukukredit.ui.theme.BindScrollPerformanceGate
@@ -115,6 +122,55 @@ enum class CreditFilter(val label: String, val compactLabel: String) {
     MONTHLY("Bulanan", "Bulanan"),
     PAID_OFF("Lunas", "Lunas")
 }
+
+/**
+ * Case-insensitive natural alphabetical comparator (A -> Z) where numeric suffixes sort
+ * numerically (e.g. "tes 2" comes before "tes 10").
+ */
+internal fun naturalAlphaCompare(rawA: String, rawB: String): Int {
+    val a = rawA.trim().lowercase()
+    val b = rawB.trim().lowercase()
+    var ia = 0
+    var ib = 0
+    while (ia < a.length && ib < b.length) {
+        val ca = a[ia]
+        val cb = b[ib]
+        if (ca.isDigit() && cb.isDigit()) {
+            var ea = ia
+            while (ea < a.length && a[ea].isDigit()) ea++
+            var eb = ib
+            while (eb < b.length && b[eb].isDigit()) eb++
+            val na = a.substring(ia, ea).trimStart('0').ifEmpty { "0" }
+            val nb = b.substring(ib, eb).trimStart('0').ifEmpty { "0" }
+            if (na.length != nb.length) return na.length.compareTo(nb.length)
+            val numCmp = na.compareTo(nb)
+            if (numCmp != 0) return numCmp
+            ia = ea
+            ib = eb
+        } else {
+            val chCmp = ca.compareTo(cb)
+            if (chCmp != 0) return chCmp
+            ia++
+            ib++
+        }
+    }
+    return (a.length - ia).compareTo(b.length - ib)
+}
+
+internal fun sortCreditsAlphabetically(credits: List<CreditContract>): List<CreditContract> {
+    if (credits.size <= 1) return credits
+    return credits.sortedWith { a, b ->
+        val byName = naturalAlphaCompare(a.customerName, b.customerName)
+        if (byName != 0) return@sortedWith byName
+        val byProduct = naturalAlphaCompare(a.productName, b.productName)
+        if (byProduct != 0) return@sortedWith byProduct
+        val byDue = a.nextDueDateMillis.compareTo(b.nextDueDateMillis)
+        if (byDue != 0) return@sortedWith byDue
+        a.id.compareTo(b.id)
+    }
+}
+
+private const val CREDITS_UI_STATE_BUCKET = "credits_ui_state_v1"
 
 @Composable
 fun CreditsScreen(
@@ -207,6 +263,10 @@ fun CreditsScreen(
     val isHutangMode = data.appMode == AppOperatingMode.HUTANG_PIUTANG
     val modeContractType = if (isHutangMode) ContractType.HUTANG else ContractType.KREDIT
 
+    val context = LocalContext.current
+    val prefsBucket = remember(context) { MmkvEngine.bucket(context, CREDITS_UI_STATE_BUCKET) }
+    val modeKey = data.appMode.name
+
     var searchQuery by remember { mutableStateOf("") }
     var debouncedQuery by remember { mutableStateOf("") }
     LaunchedEffect(searchQuery) {
@@ -217,7 +277,14 @@ fun CreditsScreen(
             debouncedQuery = searchQuery
         }
     }
-    var selectedFilter by remember { mutableStateOf(CreditFilter.ALL) }
+
+    var selectedFilter by remember(modeKey) {
+        val savedFilterName = prefsBucket.getString("filter_$modeKey", CreditFilter.ALL.name)
+        mutableStateOf(
+            if (initialFilterOverdue) CreditFilter.DUE
+            else CreditFilter.entries.firstOrNull { it.name == savedFilterName } ?: CreditFilter.ALL
+        )
+    }
     LaunchedEffect(initialFilterOverdue) {
         if (initialFilterOverdue) {
             selectedFilter = CreditFilter.DUE
@@ -239,7 +306,7 @@ fun CreditsScreen(
     }
 
     val filtered = remember(data.credits, debouncedQuery, selectedFilter) {
-        data.credits.filter { credit ->
+        val matched = data.credits.filter { credit ->
             val matchesQuery = debouncedQuery.isBlank() ||
                 credit.customerName.contains(debouncedQuery, ignoreCase = true) ||
                 credit.customerKtpNumber.contains(debouncedQuery, ignoreCase = true) ||
@@ -257,6 +324,7 @@ fun CreditsScreen(
             }
             matchesQuery && matchesFilter
         }
+        sortCreditsAlphabetically(matched)
     }
 
     val filteredRows = remember(filtered, data.ownerNamesByAccountId, data.currentRole) {
@@ -300,18 +368,82 @@ fun CreditsScreen(
     val scrollState = rememberScrollState()
     BindScrollPerformanceGate(scrollState)
 
-    var pageSize by remember { mutableIntStateOf(DEFAULT_DATA_PAGE_SIZE) }
-    var visibleLimit by remember(debouncedQuery, selectedFilter, data.appMode, pageSize) {
-        mutableIntStateOf(pageSize)
+    var pageSize by remember(modeKey) {
+        mutableIntStateOf(
+            prefsBucket.getInt("page_size_$modeKey", DEFAULT_DATA_PAGE_SIZE).takeIf { it > 0 }
+                ?: DEFAULT_DATA_PAGE_SIZE
+        )
     }
+    var visibleLimit by remember(modeKey) {
+        val savedLimit = prefsBucket.getInt("visible_limit_$modeKey", pageSize)
+        mutableIntStateOf(savedLimit.coerceAtLeast(pageSize))
+    }
+    var pendingRestoreScrollY by remember(modeKey) {
+        mutableIntStateOf(prefsBucket.getInt("scroll_y_$modeKey", 0).coerceAtLeast(0))
+    }
+    var hasRestoredScroll by remember(modeKey) { mutableStateOf(false) }
+    var lastResetSignature by remember(modeKey) {
+        mutableStateOf(Triple(debouncedQuery, selectedFilter, pageSize))
+    }
+
     val visibleRows = remember(filteredRows, visibleLimit, pageSize) {
         val effectiveCap = if (pageSize == Int.MAX_VALUE) 200 else visibleLimit
         if (filteredRows.size <= effectiveCap) filteredRows
         else filteredRows.take(effectiveCap)
     }
 
-    LaunchedEffect(debouncedQuery, selectedFilter, data.appMode, pageSize) {
-        if (scrollState.value > 0) scrollState.scrollTo(0)
+    // Restore remembered scroll position once content is laid out for this mode
+    LaunchedEffect(modeKey, filteredRows.isNotEmpty(), visibleRows.size) {
+        if (!hasRestoredScroll && filteredRows.isNotEmpty()) {
+            val targetY = pendingRestoreScrollY
+            if (targetY > 0) {
+                // Wait one layout frame so scrollState.maxValue reflects the restored visibleRows
+                withFrameNanos { }
+                val clamped = targetY.coerceIn(0, scrollState.maxValue)
+                scrollState.scrollTo(clamped)
+            }
+            hasRestoredScroll = true
+        }
+    }
+
+    // Only reset scroll position when user actively changes search/filter/pageSize after restore
+    LaunchedEffect(debouncedQuery, selectedFilter, pageSize, modeKey) {
+        val currentSig = Triple(debouncedQuery, selectedFilter, pageSize)
+        if (currentSig != lastResetSignature) {
+            lastResetSignature = currentSig
+            visibleLimit = pageSize
+            pendingRestoreScrollY = 0
+            if (scrollState.value > 0) scrollState.scrollTo(0)
+            withContext(Dispatchers.IO) {
+                prefsBucket.write {
+                    putString("filter_$modeKey", selectedFilter.name)
+                    putInt("page_size_$modeKey", pageSize)
+                    putInt("visible_limit_$modeKey", pageSize)
+                    putInt("scroll_y_$modeKey", 0)
+                }
+            }
+        }
+    }
+
+    // Persist scroll offset & visible limit off the main thread whenever scrolling settles
+    LaunchedEffect(modeKey, scrollState, hasRestoredScroll) {
+        if (!hasRestoredScroll) return@LaunchedEffect
+        snapshotFlow {
+            Triple(scrollState.isScrollInProgress, scrollState.value, visibleLimit)
+        }
+            .distinctUntilChanged()
+            .collect { (isScrolling, scrollY, currentLimit) ->
+                if (!isScrolling && debouncedQuery.isBlank()) {
+                    withContext(Dispatchers.IO) {
+                        prefsBucket.write {
+                            putString("filter_$modeKey", selectedFilter.name)
+                            putInt("page_size_$modeKey", pageSize)
+                            putInt("visible_limit_$modeKey", currentLimit)
+                            putInt("scroll_y_$modeKey", scrollY.coerceAtLeast(0))
+                        }
+                    }
+                }
+            }
     }
 
     val bottomClearance = LocalBottomNavOverlayClearance.current
