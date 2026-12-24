@@ -16,8 +16,8 @@ android {
     applicationId = "com.bukukredit.bukukredit"
     minSdk = 24
     targetSdk = 36
-    versionCode = 56
-    versionName = "2.40.2"
+    versionCode = 57
+    versionName = "2.41.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
@@ -29,7 +29,7 @@ android {
       val keystorePath = System.getenv("KEYSTORE_PATH") ?: "${rootDir}/my-upload-key.jks"
       storeFile = file(keystorePath)
       storePassword = System.getenv("STORE_PASSWORD")
-      keyAlias = "upload"
+      keyAlias = System.getenv("KEY_ALIAS") ?: "upload"
       keyPassword = System.getenv("KEY_PASSWORD")
     }
     create("debugConfig") {
@@ -42,9 +42,15 @@ android {
 
   buildTypes {
     release {
+      isDebuggable = false
+      isJniDebuggable = false
+      isPseudoLocalesEnabled = false
       isCrunchPngs = true
       isMinifyEnabled = true
       isShrinkResources = true
+      vcsInfo {
+        include = false
+      }
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
       // Do not remove or modify this signingConfig assignment. It is necessary for Android apps in
       // AI Studio.
@@ -59,6 +65,10 @@ android {
       initWith(getByName("release"))
       signingConfig = signingConfigs.getByName("debugConfig")
       matchingFallbacks += listOf("release", "debug")
+      // Trim emulator x86/x86_64 native libs for phone-targeted R8 APK (release AAB retains all ABIs)
+      ndk {
+        abiFilters += listOf("arm64-v8a", "armeabi-v7a")
+      }
     }
   }
   androidResources {
@@ -75,9 +85,16 @@ android {
         "META-INF/AL2.0",
         "META-INF/LGPL2.1",
         "META-INF/LICENSE*",
+        "META-INF/**/LICENSE*",
         "META-INF/NOTICE*",
+        "META-INF/**/NOTICE*",
         "META-INF/DEPENDENCIES",
+        "META-INF/CHANGES",
+        "META-INF/README*",
+        "META-INF/proguard/**",
+        "META-INF/maven/**",
         "META-INF/*.version",
+        "**/*.proto",
         "DebugProbesKt.bin",
         "kotlin-tooling-metadata.json"
       )

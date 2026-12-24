@@ -1,7 +1,14 @@
-# BukuKredit Release R8 Optimization & Safe Keep Rules
-# Menjaga model Firestore, MMKV, Coroutines & Compose tetap aman saat R8 shrinking/obfuscation aktif.
+# BukuKredit Advanced Release R8 Optimization & Safe Keep Rules
+# Full-Mode R8 optimization dengan shrinking, obfuscation, repacking & log stripping agresif
+# namun tetap menjaga Firestore, MMKV, Coroutines, Credentials, Biometric & Compose 100% aman.
 
--keepattributes Signature,InnerClasses,EnclosingMethod,RuntimeVisibleAnnotations,AnnotationDefault
+# 0. Advanced R8 Optimization Directives
+-optimizationpasses 5
+-allowaccessmodification
+-mergeinterfacesaggressively
+-repackageclasses 'o'
+-renamesourcefileattribute SourceFile
+-keepattributes Signature,InnerClasses,EnclosingMethod,RuntimeVisibleAnnotations,AnnotationDefault,SourceFile,LineNumberTable
 
 # 1. Pertahankan semua data model Firestore & serialisasi (@Keep, @DocumentId, @ServerTimestamp, @IgnoreExtraProperties)
 -keep @androidx.annotation.Keep class * { *; }
@@ -14,6 +21,10 @@
 }
 -keep class com.bukukredit.bukukredit.data.model.** { *; }
 -keep class com.bukukredit.bukukredit.data.preferences.** { *; }
+-keepclassmembers enum com.bukukredit.bukukredit.** {
+    public static **[] values();
+    public static ** valueOf(java.lang.String);
+}
 
 # 2. Firebase & Google Play Services (Firestore, Auth, Messaging, Remote Config, App Check)
 -dontwarn com.google.firebase.**
@@ -43,11 +54,12 @@
 -keep class com.bukukredit.bukukredit.service.BackupBundle { *; }
 -keep class com.bukukredit.bukukredit.service.SdCardBackupPreferences { *; }
 
-# 6. Strip verbose & debug Log calls in Release/R8 builds untuk kecepatan runtime & keamanan
+# 6. Strip verbose, debug & info Log calls in Release/R8 builds (simpan w/e untuk diagnostik error)
 -assumenosideeffects class android.util.Log {
     public static boolean isLoggable(java.lang.String, int);
     public static int v(...);
     public static int d(...);
+    public static int i(...);
 }
 
 # 7. Tencent MMKV native JNI bridge (memory-mapped key-value storage)

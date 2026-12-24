@@ -1,0 +1,235 @@
+name: Build Advanced R8 & GitHub Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      build_target:
+        description: 'Target build yang dihasilkan'
+        required: true
+        default: 'r8_apk'
+        type: choice
+        options:
+          - r8_apk
+          - release_aab
+          - all
+      create_github_release:
+        description: 'Publikasikan ke GitHub Releases'
+        required: false
+        default: false
+        type: boolean
+      release_notes:
+        description: 'Catatan rilis opsional'
+        required: false
+        default: ''
+        type: string
+
+concurrency:
+  group: build-r8-release-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+
+jobs:
+  build-advanced-r8:
+    name: Build, Verify & Release (Advanced R8)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          java-version: '21'
+          distribution: 'temurin'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Make scripts executable
+        run: chmod +x gradlew scripts/build-r8-advanced.sh
+
+      - name: Determine version & target
+        id: meta
+        run: |
+          VERSION_NAME="$(grep -E '^\s*versionName\s*=' app/build.gradle.kts | head -n1 | sed -E 's/.*"([^"]+)".*/\1/')"
+          VERSION_CODE="$(grep -E '^\s*versionCode\s*=' app/build.gradle.kts | head -n1 | sed -E 's/.*=\s*([0-9]+).*/\1/')"
+          TARGET="${{ github.event_name == 'workflow_dispatch' && inputs.build_target || 'r8_apk' }}"
+          PUBLISH_REL="false"
+          if [ "${{ github.event_name }}" = "push" ] || [ "${{ inputs.create_github_release }}" = "true" ]; then
+            PUBLISH_REL="true"
+          fi
+          echo "version_name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
+          echo "version_code=${VERSION_CODE}" >> "$GITHUB_OUTPUT"
+          echo "build_target=${TARGET}" >> "$GITHUB_OUTPUT"
+          echo "publish_release=${PUBLISH_REL}" >> "$GITHUB_OUTPUT"
+          echo "Version: v${VERSION_NAME} (Build ${VERSION_CODE}), Target: ${TARGET}, Release: ${PUBLISH_REL}"
+
+      - name: Decode Firebase google-services.json
+        env:
+          GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
+        run: |
+          if [ -z "$GOOGLE_SERVICES_JSON_BASE64" ]; then
+            echo "::error::Secret GOOGLE_SERVICES_JSON_BASE64 belum diisi di GitHub Repository Settings -> Secrets and variables -> Actions."
+            exit 1
+          fi
+          printf '%s' "$GOOGLE_SERVICES_JSON_BASE64" | base64 --decode > app/google-services.json
+
+      - name: Decode debug.keystore (for R8 APK signing)
+        if: steps.meta.outputs.build_target == 'r8_apk' || steps.meta.outputs.build_target == 'all'
+        env:
+          DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
+        run: |
+          if [ -z "$DEBUG_KEYSTORE_BASE64" ]; then
+            echo "::error::Secret DEBUG_KEYSTORE_BASE64 belum diisi di GitHub Repository Settings -> Secrets and variables -> Actions."
+            exit 1
+          fi
+          printf '%s' "$DEBUG_KEYSTORE_BASE64" | base64 --decode > debug.keystore
+
+      - name: Decode optional Play Store release keystore
+        id: relkey
+        if: steps.meta.outputs.build_target == 'release_aab' || steps.meta.outputs.build_target == 'all'
+        env:
+          RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          if [ -n "$RELEASE_KEYSTORE_BASE64" ] && [ -n "$STORE_PASSWORD" ] && [ -n "$KEY_PASSWORD" ]; then
+            printf '%s' "$RELEASE_KEYSTORE_BASE64" | base64 --decode > my-upload-key.jks
+            echo "available=true" >> "$GITHUB_OUTPUT"
+            echo "Release keystore restored to my-upload-key.jks."
+          elif [ "${{ steps.meta.outputs.build_target }}" = "release_aab" ]; then
+            echo "::error::RELEASE_KEYSTORE_BASE64, STORE_PASSWORD, dan KEY_PASSWORD wajib diisi untuk target release_aab."
+            exit 1
+          else
+            echo "available=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::Release keystore tidak ditemukan; melewati build release AAB."
+          fi
+
+      - name: Write optional .env (App Check debug token)
+        env:
+          FIREBASE_APPCHECK_DEBUG_TOKEN: ${{ secrets.FIREBASE_APPCHECK_DEBUG_TOKEN }}
+        run: |
+          if [ -n "$FIREBASE_APPCHECK_DEBUG_TOKEN" ]; then
+            printf 'FIREBASE_APPCHECK_DEBUG_TOKEN=%s\n' "$FIREBASE_APPCHECK_DEBUG_TOKEN" > .env
+          fi
+
+      - name: Security & Policy Static Guard
+        run: |
+          if grep -rnE '(AIza[0-9A-Za-z_-]{20,}|sk-[0-9A-Za-z]{20,}|ghp_[0-9A-Za-z]{20,})' app/src/main/java; then
+            echo "ERROR: Hardcoded API key detected!"
+            exit 1
+          fi
+          if grep -rnE '(DexClassLoader|PathClassLoader|InMemoryDexClassLoader|System\.load\()' app/src/main/java; then
+            echo "ERROR: Dynamic Code Loading prohibited!"
+            exit 1
+          fi
+          if grep -rnE '(FOREGROUND_SERVICE|SuperUserRealtimeAlertService)' app/src/main/AndroidManifest.xml app/src/main/java; then
+            echo "ERROR: Persistent foreground service detected!"
+            exit 1
+          fi
+          echo "Static security guard passed."
+
+      - name: Run Unit Tests
+        run: ./gradlew :app:testDebugUnitTest --console=plain --stacktrace
+
+      - name: Build & Verify Advanced R8 APK
+        if: steps.meta.outputs.build_target == 'r8_apk' || steps.meta.outputs.build_target == 'all'
+        run: ./scripts/build-r8-advanced.sh
+
+      - name: Build Signed Play Store Release AAB & APK
+        if: (steps.meta.outputs.build_target == 'release_aab' || steps.meta.outputs.build_target == 'all') && steps.relkey.outputs.available == 'true'
+        env:
+          KEYSTORE_PATH: ${{ github.workspace }}/my-upload-key.jks
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS || 'upload' }}
+        run: |
+          ./gradlew :app:bundleRelease :app:assembleRelease --console=plain --stacktrace
+          VER="${{ steps.meta.outputs.version_name }}"
+          cp -f app/build/outputs/bundle/release/app-release.aab "app/build/outputs/bundle/release/BukuKredit-v${VER}-release.aab"
+          sha256sum "app/build/outputs/bundle/release/BukuKredit-v${VER}-release.aab" > "app/build/outputs/bundle/release/BukuKredit-v${VER}-release.aab.sha256"
+          cp -f app/build/outputs/apk/release/app-release.apk "app/build/outputs/apk/release/BukuKredit-v${VER}-release.apk"
+          sha256sum "app/build/outputs/apk/release/BukuKredit-v${VER}-release.apk" > "app/build/outputs/apk/release/BukuKredit-v${VER}-release.apk.sha256"
+
+      - name: Write Build Summary
+        run: |
+          VER="${{ steps.meta.outputs.version_name }}"
+          CODE="${{ steps.meta.outputs.version_code }}"
+          {
+            echo "## BukuKredit Advanced R8 Build — v${VER} (Build ${CODE})"
+            echo ""
+            echo "| Artefak | Ukuran | SHA-256 |"
+            echo "| :--- | :--- | :--- |"
+            if [ -f "app/build/outputs/apk/r8/BukuKredit-v${VER}-r8.apk" ]; then
+              SZ="$(du -h "app/build/outputs/apk/r8/BukuKredit-v${VER}-r8.apk" | cut -f1)"
+              SHA="$(cut -d' ' -f1 "app/build/outputs/apk/r8/BukuKredit-v${VER}-r8.apk.sha256")"
+              echo "| \`BukuKredit-v${VER}-r8.apk\` | ${SZ} | \`${SHA}\` |"
+            fi
+            if [ -f "app/build/outputs/apk/r8/BukuKredit-v${VER}-r8-mapping.zip" ]; then
+              SZ="$(du -h "app/build/outputs/apk/r8/BukuKredit-v${VER}-r8-mapping.zip" | cut -f1)"
+              echo "| \`BukuKredit-v${VER}-r8-mapping.zip\` | ${SZ} | arsip mapping.txt |"
+            fi
+            if [ -f "app/build/outputs/bundle/release/BukuKredit-v${VER}-release.aab" ]; then
+              SZ="$(du -h "app/build/outputs/bundle/release/BukuKredit-v${VER}-release.aab" | cut -f1)"
+              SHA="$(cut -d' ' -f1 "app/build/outputs/bundle/release/BukuKredit-v${VER}-release.aab.sha256")"
+              echo "| \`BukuKredit-v${VER}-release.aab\` | ${SZ} | \`${SHA}\` |"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload R8 APK, Checksum & Mapping Artifacts
+        if: steps.meta.outputs.build_target == 'r8_apk' || steps.meta.outputs.build_target == 'all'
+        uses: actions/upload-artifact@v4
+        with:
+          name: BukuKredit-v${{ steps.meta.outputs.version_name }}-r8
+          path: |
+            app/build/outputs/apk/r8/BukuKredit-v${{ steps.meta.outputs.version_name }}-r8.apk
+            app/build/outputs/apk/r8/BukuKredit-v${{ steps.meta.outputs.version_name }}-r8.apk.sha256
+            app/build/outputs/apk/r8/BukuKredit-v${{ steps.meta.outputs.version_name }}-r8-mapping.zip
+          retention-days: 30
+
+      - name: Upload Release AAB Artifacts
+        if: (steps.meta.outputs.build_target == 'release_aab' || steps.meta.outputs.build_target == 'all') && steps.relkey.outputs.available == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: BukuKredit-v${{ steps.meta.outputs.version_name }}-release-aab
+          path: |
+            app/build/outputs/bundle/release/BukuKredit-v${{ steps.meta.outputs.version_name }}-release.aab
+            app/build/outputs/bundle/release/BukuKredit-v${{ steps.meta.outputs.version_name }}-release.aab.sha256
+            app/build/outputs/apk/release/BukuKredit-v${{ steps.meta.outputs.version_name }}-release.apk
+            app/build/outputs/apk/release/BukuKredit-v${{ steps.meta.outputs.version_name }}-release.apk.sha256
+          retention-days: 30
+
+      - name: Create or Update GitHub Release
+        if: steps.meta.outputs.publish_release == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CUSTOM_NOTES: ${{ inputs.release_notes }}
+        run: |
+          VER="${{ steps.meta.outputs.version_name }}"
+          CODE="${{ steps.meta.outputs.version_code }}"
+          TAG="${GITHUB_REF_NAME}"
+          if [[ "$TAG" != v* ]]; then
+            TAG="v${VER}"
+          fi
+          NOTES="${CUSTOM_NOTES:-Rilis otomatis Advanced R8 BukuKredit ${TAG} (Build ${CODE}).}"
+          ASSETS=()
+          for f in \
+            "app/build/outputs/apk/r8/BukuKredit-v${VER}-r8.apk" \
+            "app/build/outputs/apk/r8/BukuKredit-v${VER}-r8.apk.sha256" \
+            "app/build/outputs/apk/r8/BukuKredit-v${VER}-r8-mapping.zip" \
+            "app/build/outputs/bundle/release/BukuKredit-v${VER}-release.aab" \
+            "app/build/outputs/bundle/release/BukuKredit-v${VER}-release.aab.sha256"; do
+            if [ -f "$f" ]; then
+              ASSETS+=("$f")
+            fi
+          done
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "${ASSETS[@]}" --clobber
+          else
+            gh release create "$TAG" "${ASSETS[@]}" --title "BukuKredit ${TAG} (Build ${CODE})" --notes "$NOTES"
+          fi
